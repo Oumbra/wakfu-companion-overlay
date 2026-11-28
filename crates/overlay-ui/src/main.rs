@@ -1807,6 +1807,20 @@ impl App {
                 test.log_memory(label);
                 Vec::new()
             }
+            Step::Alt(held) => {
+                test.log(if *held {
+                    "Alt maintenu"
+                } else {
+                    "Alt relâché"
+                });
+                // egui garde les touches de modification jusqu'au changement suivant.
+                let modifiers = if *held {
+                    egui::Modifiers::ALT
+                } else {
+                    egui::Modifiers::NONE
+                };
+                vec![vec![egui::Event::ModifiersChanged(modifiers)]]
+            }
             Step::Pause(duration) => {
                 test.delay(*duration);
                 event_loop.set_control_flow(ControlFlow::WaitUntil(test.next_at()));
@@ -1828,6 +1842,7 @@ impl App {
                 | Step::Type(_)
                 | Step::Scroll { .. }
                 | Step::Capture(_)
+                | Step::Alt(_)
         );
         if needs_window && history_id.is_none() {
             test.fail(format!(

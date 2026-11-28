@@ -448,8 +448,12 @@ const NAV_WIDTH: f32 = super::CONTROL_HEIGHT;
 /// La période entre précédent et suivant : place fixe, le libellé le plus long (« septembre 2026 »)
 /// compris — le sélecteur ne s'étire pas sur la ligne.
 const PERIOD_LABEL_WIDTH: f32 = 170.0;
-/// Ligne d'en-tête d'un groupe (`.dungeon-row` : vignette de 24 px), dans sa boîte.
-const GROUP_ROW: f32 = 26.0;
+/// Ligne d'en-tête d'un groupe (`.dungeon-row` : vignette de 24 px sur le site), dans sa boîte —
+/// rehaussée pour une vignette de 64 × 32 (2026-11-28 : les illustrations de donjon, en 2 : 1,
+/// étaient minuscules).
+const GROUP_ROW: f32 = 36.0;
+/// La vignette d'une ligne de groupe.
+const GROUP_THUMB: egui::Vec2 = egui::vec2(64.0, 32.0);
 /// La boîte d'un groupe (`.group-item` du site) : fond, bordure, marges intérieures, et l'écart
 /// entre deux boîtes (`.group-list`, `gap: 6px`).
 const GROUP_FILL: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
@@ -1312,10 +1316,10 @@ fn group_content(
         open,
         dim(caret_color),
     );
-    // Vignette de 24 px de haut (`.dungeon-thumb`), 9 px après le chevron (`gap: 9px`).
+    // La vignette (`.dungeon-thumb`), 9 px après le chevron (`gap: 9px`).
     let thumb = Rect::from_min_size(
-        egui::pos2(row.left() + 19.0, row.center().y - 13.0),
-        egui::vec2(34.0, 26.0),
+        egui::pos2(row.left() + 19.0, row.center().y - GROUP_THUMB.y / 2.0),
+        GROUP_THUMB,
     );
     paint_thumb(ui, &painter, thumb, group, ctx, textures);
     let count = painter.text(
@@ -1623,7 +1627,7 @@ mod tests {
             "tri par compte décroissant"
         );
         let types = type_rows(&stats, &dungeons);
-        // Sept types grisés (l'arcade vide est omise), puis « Autres ».
+        // Sept types grisés (l'arcade et le faux donjon vides sont omis), puis « Autres ».
         assert_eq!(types.len(), 8);
         assert!(types[..7].iter().all(|t| t.disabled));
         assert_eq!(types[7].label, "Autres");

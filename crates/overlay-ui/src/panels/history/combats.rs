@@ -23,10 +23,10 @@ use egui::{Align2, Color32, Rect, Sense, Ui};
 use overlay_engine::roster::normalize_wakfu_name;
 use overlay_engine::{CatalogIndex, DungeonIndex, IconRef, WakfuDungeonType, WakfuRarity};
 use overlay_history::read::{FightRow, ItemLine, ParticipantRow, SpellColumn, SpellLine};
-use overlay_history::HistoryStore;
+use overlay_history::{EntryKind, HistoryStore};
 
 use super::items::{self, CompactRow, ListState};
-use super::{format, reattribution, HistoryContext};
+use super::{format, reattribution, suppression, HistoryContext};
 use crate::design::{self, text, tokens};
 use crate::remote_icons::RemoteIconTextures;
 
@@ -109,7 +109,9 @@ pub fn matches(fight: &FightRow, query: &str, catalog: &CatalogIndex) -> bool {
 }
 
 /// L'illustration d'un combat (`resolveFightImageInfo`) : le boss d'un donjon, sinon un
-/// archimonstre, sinon l'ennemi le plus nombreux, sinon celui qui a fait le plus de dégâts.
+/// archimonstre, sinon l'ennemi le plus nombreux, sinon celui qui a fait le plus de dégâts — à
+/// égalité de dégâts, un ennemi qui a une icône (2026-11-28 : un combat où personne n'avait
+/// frappé montrait le dernier ennemi, un Tristepin sans image, plutôt qu'un monstre).
 pub fn illustration<'a>(
     fight: &'a FightRow,
     catalog: &CatalogIndex,
@@ -139,7 +141,12 @@ pub fn illustration<'a>(
             .find(|p| counts[p.name.as_str()] == most)
             .copied();
     }
-    enemies.into_iter().max_by_key(|p| p.damage)
+    enemies.into_iter().max_by_key(|p| {
+        (
+            p.damage,
+            catalog.find_monster_icon(&p.name, p.monster_id).is_some(),
+        )
+    })
 }
 
 /// Le regroupement de la liste.
@@ -536,14 +543,15 @@ pub struct CombatsState {
     pub expanded_runs: HashSet<i64>,
 }
 
-const SUMMARY_HEIGHT: f32 = 40.0;
+const SUMMARY_HEIGHT: f32 = 44.0;
 /// Le switch de tri du butin (`.loot-sort-switch` du site : 78 × 32, libellés 0,62 rem).
 const LOOT_SWITCH_WIDTH: f32 = 96.0;
 const LOOT_SWITCH_TEXT: f32 = 11.0;
 /// Retrait d'un combat sous son run de donjon — le détail déplié le garde aussi.
 const RUN_INDENT: f32 = 24.0;
-/// Côté de la vignette d'une ligne de groupe (`.fight-group-image`, 18 px sur le site).
-const GROUP_IMAGE: f32 = 18.0;
+/// La vignette d'une ligne de groupe (`.fight-group-image`, 18 px sur le site) : élargie au format
+/// des illustrations de donjon (2 : 1), trop petites à 18 px dans la fenêtre (2026-11-28).
+const GROUP_IMAGE: egui::Vec2 = egui::vec2(48.0, 24.0);
 /// Ligne d'un groupe (`.fight-group-row` : `padding: 8px 15px`), son fond, son survol, son filet
 /// et le corps de son libellé (0,72 rem à l'échelle).
 const GROUP_ROW_HEIGHT: f32 = 32.0;
@@ -551,7 +559,10 @@ const GROUP_ROW_FILL: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
 const GROUP_ROW_HOVER: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
 const GROUP_ROW_BORDER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 const GROUP_LABEL_TEXT: f32 = 12.5;
-const IMAGE_SIZE: f32 = 28.0;
+/// La place de l'illustration d'une ligne de résumé : au format d'une illustration de donjon
+/// (2 : 1, 391 × 194), une icône carrée y est centrée. 28 px de côté jusqu'au 2026-11-28 : un
+/// donjon y était plus petit qu'un monstre.
+const IMAGE_SIZE: egui::Vec2 = egui::vec2(72.0, 36.0);
 /// Côté du bouton « Tout replier » / « Tout déplier ».
 const TOGGLE_ALL_SIZE: f32 = super::CONTROL_HEIGHT;
 const MODE_SWITCH_WIDTH: f32 = 320.0;
@@ -857,8 +868,8 @@ fn group_row(
     let mut left = rect.left() + 15.0 + 18.0;
     if let Some(image) = &group.image {
         let image_rect = Rect::from_min_size(
-            egui::pos2(left, rect.center().y - GROUP_IMAGE / 2.0),
-            egui::vec2(GROUP_IMAGE, GROUP_IMAGE),
+            egui::pos2(left, rect.center().y - GROUP_IMAGE.y / 2.0),
+            GROUP_IMAGE,
         );
         super::paint_remote_icon(ui, &painter, image_rect, image, ctx.remote_icons, textures);
         left = image_rect.right() + 8.0;
@@ -957,6 +968,7 @@ fn summary_frame(
     stone: Option<i64>,
     tooltip: Option<String>,
     id: egui::Id,
+    delete: impl FnOnce() -> suppression::PendingDelete,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
 ) -> (Rect, f32, egui::Response) {
@@ -976,23 +988,40 @@ fn summary_frame(
         egui::Stroke::new(1.0, Color32::from_rgba_premultiplied(0, 0, 0, 70)),
     );
     let left = rect.left() + 12.0 + indent;
+    // Mode suppression : la corbeille devant l'horloge, qui se décale d'autant.
+    suppression::trash(
+        ui,
+        egui::pos2(left + 8.0, rect.center().y),
+        id.with("suppression"),
+        delete,
+    );
+    let left = left + suppression::gutter(ui.ctx());
     items::entry_clock(ui, egui::pos2(left + 8.0, rect.center().y), started_at, id);
     let image = Rect::from_center_size(
-        egui::pos2(left + 26.0 + IMAGE_SIZE / 2.0, rect.center().y),
-        egui::vec2(IMAGE_SIZE, IMAGE_SIZE),
+        egui::pos2(left + 26.0 + IMAGE_SIZE.x / 2.0, rect.center().y),
+        IMAGE_SIZE,
     );
+    let mut drawn = image;
     if let Some(icon) = &icon {
-        super::paint_remote_icon(ui, &painter, image, icon, ctx.remote_icons, textures);
+        if let Some(rect) =
+            super::paint_remote_icon(ui, &painter, image, icon, ctx.remote_icons, textures)
+        {
+            drawn = rect;
+        }
         if let Some(tooltip) = tooltip {
             ui.interact(image, id.with("illustration"), Sense::hover())
                 .on_hover_text(tooltip);
         }
     }
-    // La pierre du donjon, obtenue : en badge sur le coin haut droit de l'illustration
-    // (`.dungeon-stone-badge` du site : 16 px, décalé de 4 px vers le haut et la droite, ombre).
+    // La pierre du donjon, obtenue : en badge sur le coin haut droit de l'image peinte — pas de
+    // sa place, plus large qu'une icône carrée (`.dungeon-stone-badge` du site : 16 px, décalé de
+    // 4 px vers le haut et la droite, ombre).
     if let Some(stone) = stone.and_then(|id| ctx.catalog.find_item_icon("", Some(id))) {
         let badge = Rect::from_min_size(
-            egui::pos2(image.right() + 4.0 - STONE_BADGE, image.top() - 4.0),
+            egui::pos2(
+                drawn.right() + 4.0 - STONE_BADGE,
+                (drawn.top() - 4.0).max(rect.top()),
+            ),
             egui::vec2(STONE_BADGE, STONE_BADGE),
         );
         painter.circle_filled(
@@ -1061,6 +1090,11 @@ fn fight_summary(
         stone,
         face.map(|p| p.name.clone()),
         ui.id().with(("combat-horloge", fight.id)),
+        || suppression::PendingDelete {
+            kind: EntryKind::Fight,
+            ids: vec![fight.id],
+            question: "Supprimer ce combat de l'historique ?".to_string(),
+        },
         ctx,
         textures,
     );
@@ -1139,6 +1173,14 @@ fn run_summary(
         stone,
         dungeon.map(|d| d.fr.clone()),
         ui.id().with(("run-horloge", representative.id)),
+        || suppression::PendingDelete {
+            kind: EntryKind::Fight,
+            ids: fights.iter().map(|fight| fight.id).collect(),
+            question: format!(
+                "Supprimer ce donjon et ses {} de l'historique ?",
+                fight_count(fights.len())
+            ),
+        },
         ctx,
         textures,
     );
@@ -2453,5 +2495,20 @@ mod tests {
         assert!(!matches(&crowd, "tofu", &catalog));
         assert_eq!(duration(65_400), "1 min 5sec.");
         assert_eq!(fight_count(1), "1 combat");
+    }
+
+    /// Personne n'a frappé : l'ennemi qui a une icône l'emporte sur celui qui n'en a pas (un
+    /// Tristepin passait devant le Maine Cooyne, 2026-11-28).
+    #[test]
+    fn a_degats_egaux_l_ennemi_avec_icone() {
+        let catalog = CatalogIndex::from_json(&serde_json::json!({
+            "monsters": [[1816, "Maine Cooyne", "117601816", 20, 0, 0, 0]],
+        }));
+        let dungeons = DungeonIndex::default();
+        let calm = fight(3, 0, None, &[("Maine Cooyne", 0), ("Tristepin", 0)]);
+        assert_eq!(
+            illustration(&calm, &catalog, &dungeons).map(|p| p.name.as_str()),
+            Some("Maine Cooyne")
+        );
     }
 }

@@ -16,7 +16,7 @@ use overlay_history::HistoryStore;
 
 pub use super::items::SortOrder;
 use super::items::{self, DayTail, ListState};
-use super::{corrections, format, HistoryContext};
+use super::{corrections, format, suppression, HistoryContext};
 use crate::design::{self, text, tokens};
 use crate::rarity_bridge::rarity_color;
 use crate::remote_icons::RemoteIconTextures;
@@ -291,6 +291,23 @@ fn purchase_row(
             },
         );
     }
+    // Mode suppression : la corbeille dans la marge, devant l'icône — tous les achats cumulés
+    // sur la ligne. Posée après la zone de correction, qui couvre la ligne et prendrait le clic.
+    suppression::trash(
+        ui,
+        egui::pos2(rect.left() + ROW_PAD_LEFT / 2.0, rect.center().y),
+        ui.id().with(("achat-suppression", row.last_ms, index)),
+        || suppression::PendingDelete {
+            kind: overlay_history::EntryKind::Purchase,
+            ids: row.records.iter().map(|record| record.id).collect(),
+            question: match (row.is_hdv_sale, row.records.len()) {
+                (true, 1) => "Supprimer cette récupération de kamas de l'historique ?".to_string(),
+                (true, n) => format!("Supprimer ces {n} récupérations de kamas de l'historique ?"),
+                (false, 1) => "Supprimer cet achat de l'historique ?".to_string(),
+                (false, n) => format!("Supprimer ces {n} achats de l'historique ?"),
+            },
+        },
+    );
     let cost = if row.is_hdv_sale {
         format!("+{}", format::thousands(row.total_cost))
     } else {

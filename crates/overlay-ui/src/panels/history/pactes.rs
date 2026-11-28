@@ -9,7 +9,7 @@ use overlay_history::read::PactRow;
 use overlay_history::HistoryStore;
 
 use super::items::{self, CompactRow, DayTail, ListState};
-use super::{format, HistoryContext};
+use super::{format, suppression, HistoryContext};
 use crate::design::{self, text, tokens};
 use crate::remote_icons::RemoteIconTextures;
 
@@ -154,14 +154,26 @@ fn pact_entry(
         open,
         ui.id().with(("pacte-repli", pact.id)),
     );
-    items::entry_clock(
+    // Mode suppression : la corbeille devant l'horloge, qui se décale d'autant.
+    suppression::trash(
         ui,
         egui::pos2(inner.left() + 8.0, header_center),
+        ui.id().with(("pacte-suppression", pact.id)),
+        || suppression::PendingDelete {
+            kind: overlay_history::EntryKind::Pact,
+            ids: vec![pact.id],
+            question: "Supprimer ce pacte de l'historique ?".to_string(),
+        },
+    );
+    let gutter = suppression::gutter(ui.ctx());
+    items::entry_clock(
+        ui,
+        egui::pos2(inner.left() + gutter + 8.0, header_center),
         pact.occurred_at,
         ui.id().with(("pacte-horloge", pact.id)),
     );
     painter.text(
-        egui::pos2(inner.left() + 26.0, header_center),
+        egui::pos2(inner.left() + gutter + 26.0, header_center),
         Align2::LEFT_CENTER,
         format!("{} OBJET(S)", format::thousands(pact.items.len() as i64)),
         text::label_strong_font(ui.ctx(), 12.0),
