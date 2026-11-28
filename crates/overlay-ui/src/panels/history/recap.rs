@@ -328,7 +328,12 @@ pub fn type_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Rec
             .filter(|(t, _, _)| *t == dungeon_type)
             .map(|(_, id, totals)| (*id, *totals))
             .collect();
-        if dungeon_type == WakfuDungeonType::Arcade && bucket.is_empty() {
+        // L'arcade et le faux donjon (Donjon Chacha) ne paraissent que joués.
+        if matches!(
+            dungeon_type,
+            WakfuDungeonType::Arcade | WakfuDungeonType::PseudoThreeRooms
+        ) && bucket.is_empty()
+        {
             continue;
         }
         let mut tiles: Vec<Tile> = bucket

@@ -192,7 +192,7 @@ pub fn day_groups<'e, 'a>(entries: &[&'e Entry<'a>], today: NaiveDate) -> Vec<Fi
 }
 
 /// Ordre des sections de donjon (`DUNGEON_TYPE_ORDER`) et leurs titres.
-pub(super) const DUNGEON_SECTIONS: [(WakfuDungeonType, &str); 8] = [
+pub(super) const DUNGEON_SECTIONS: [(WakfuDungeonType, &str); 9] = [
     (WakfuDungeonType::TwoRooms, "Donjon 2 salles"),
     (WakfuDungeonType::ThreeRooms, "Donjon 3 salles"),
     (WakfuDungeonType::FourRooms, "Donjon 4 salles"),
@@ -201,6 +201,8 @@ pub(super) const DUNGEON_SECTIONS: [(WakfuDungeonType, &str); 8] = [
     (WakfuDungeonType::Breach, "Brèche"),
     (WakfuDungeonType::UltimateBreach, "Brèche ultime"),
     (WakfuDungeonType::Arcade, "Donjon arcade"),
+    // Faux donjon (Donjon Chacha) : à part des vrais donjons à salles, sans pierre.
+    (WakfuDungeonType::PseudoThreeRooms, "Donjon hors classement"),
 ];
 
 /// Groupes « Donjons & familles » (`buildTypeGroups` du site) : un groupe par donjon, rangé sous

@@ -59,6 +59,9 @@ pub enum HistoryError {
 /// pas toujours classé ses combats) : quelques lots suffisent à tout rattraper.
 const UNTYPED_FIGHTS_PER_RECORD: i64 = 500;
 
+/// Rattrapage des runs déjà fait pour ce référentiel de donjons — changer la clé le relance.
+const DUNGEON_BACKFILL_KEY: &str = "dungeon_backfill:2026-11-28";
+
 fn import_done_key(uid: &str) -> String {
     format!("import_done:{uid}")
 }
@@ -156,6 +159,17 @@ impl HistoryStore {
         )?;
         report.dungeon_attached = attached.len();
         touched.extend(attached);
+        // Une fois par version du référentiel des donjons : les combats de boss déjà en base qu'un
+        // donjon ajouté depuis réclame (le faux « Donjon Chacha », 2026-11-28).
+        if !referentiels.dungeons.is_empty()
+            && account::meta_get(&tx, DUNGEON_BACKFILL_KEY)?.is_none()
+        {
+            let attached =
+                derive::backfill_dungeon_runs(&tx, referentiels.catalog, referentiels.dungeons)?;
+            report.dungeon_attached += attached.len();
+            touched.extend(attached);
+            account::meta_set(&tx, DUNGEON_BACKFILL_KEY, "1")?;
+        }
         let untyped: Vec<i64> = tx
             .prepare_cached("SELECT id FROM fights WHERE fight_type IS NULL LIMIT ?1")?
             .query_map([UNTYPED_FIGHTS_PER_RECORD], |row| row.get(0))?
