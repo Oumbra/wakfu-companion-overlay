@@ -1140,8 +1140,8 @@ fn paint_confirm(
 ) {
     let CardConfirm::Disconnect = confirm;
     let question = "Déconnecter le compte de l'overlay ?";
-    // Ce qu'efface la déconnexion, historique non envoyé compris — texte partagé avec la fenêtre
-    // Options (`a_propos_tab::DISCONNECT_INFO`, 2026-09-25).
+    // Ce qu'efface la déconnexion — texte partagé avec la fenêtre Options
+    // (`a_propos_tab::DISCONNECT_INFO`, 2026-09-25).
     let body = format!(
         "{} L'overlay revient à son écran de connexion, et il faudra réappairer l'application \
          pour le réutiliser.",
@@ -1918,8 +1918,8 @@ fn paint_settings_content(
             left,
             inner,
             y,
-            "L'overlay ne fonctionne qu'avec un compte connecté : c'est lui qui porte la liste \
-             suivie, les alertes et l'historique synchronisé. Vous déconnecter ramène l'overlay \
+            "L'overlay ne fonctionne qu'avec un compte connecté : jusqu'en janvier 2027, il \
+             récupère l'historique que le site gardait. Vous déconnecter ramène l'overlay \
              à son écran de connexion, et il faudra réappairer l'application pour le réutiliser.",
         );
         y = set_note(
@@ -2109,7 +2109,8 @@ fn set_check_num(
 }
 
 /// Comme [`set_check_num`], avec une disponibilité en plus : la fermeture automatique des alertes
-/// vit sur le compte, et la ligne entière est inerte tant qu'elle n'est pas descendue.
+/// vit dans le profil d'alertes, et la ligne entière est inerte tant que le thread Engine ne l'a
+/// pas publié (réglages locaux lus au démarrage).
 #[allow(clippy::too_many_arguments)]
 fn set_check_num_enabled(
     ui: &mut egui::Ui,
@@ -2931,8 +2932,8 @@ fn paint_body(
                     Pos2::new(body_left, y),
                     body_width,
                     "L'overlay va effacer de cet ordinateur ce qu'il y a écrit : votre \
-                 historique (combats, achats, échanges, pactes), réglages, combats en cours, \
-                 file d'envoi, gabarits de tour, journaux, caches, session \
+                 historique (combats, achats, échanges, pactes), réglages, compteurs de suivi, \
+                 combats en cours, gabarits de tour, journaux, caches, session \
                  enregistrée, inscription au démarrage de l'ordinateur et entrées du registre \
                  (Windows).",
                     &p_font,
@@ -3026,9 +3027,10 @@ fn paint_body(
                     ui,
                     Pos2::new(body_left, y),
                     body_width,
-                    "Vos combats, vos achats et vos échanges partent vers wakfu-companion.com au \
-                     fil de la session. L'overlay ne détient qu'un jeton de session : ni votre \
-                     adresse électronique, ni votre mot de passe.",
+                    "Vos combats, vos achats et vos échanges restent sur cet ordinateur. Jusqu'en \
+                     janvier 2027, l'overlay y récupère aussi l'historique que le site gardait. \
+                     Il ne détient qu'un jeton de session : ni votre adresse électronique, ni \
+                     votre mot de passe.",
                     &p_font,
                     TEXT_MUTED,
                     P_LINE,

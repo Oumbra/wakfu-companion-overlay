@@ -329,10 +329,10 @@ pub struct OptionsModalState {
     /// Ce que l'onglet « Suivi » garde entre deux frames — saisie, mode, quantité, sélection
     /// multiple, fenêtre de recette ouverte. **Pas la liste** : celle-ci est le brouillon ci-dessous.
     pub suivi: suivi_tab::SuiviTabState,
-    /// **Le brouillon de suivi** — une copie des entrées du compte, modifiée librement, et prise en
+    /// **Le brouillon de suivi** — une copie des entrées en vigueur, modifiée librement, et prise en
     /// compte seulement à « Valider ».
     ///
-    /// `None` tant que les réglages ne sont pas descendus du compte, même raison que pour les
+    /// `None` tant que le thread Engine n'a pas publié la liste, même raison que pour les
     /// alertes : l'onglet affiche alors son rouage plutôt qu'une liste provisoire que la réponse
     /// démentirait.
     pub suivi_draft: Option<Vec<overlay_engine::WatchlistEntry>>,
@@ -364,10 +364,10 @@ pub struct OptionsModalState {
     /// cours de frappe, confirmation de retrait ouverte. **Pas le profil** : celui-ci est le
     /// brouillon ci-dessous.
     pub alerts: AlertsTabState,
-    /// **Le brouillon d'alertes** — une copie du profil du compte, modifiée librement, et prise en
+    /// **Le brouillon d'alertes** — une copie du profil en vigueur, modifiée librement, et prise en
     /// compte seulement à « Valider » (§5.1 du plan, comme le chemin de log).
     ///
-    /// `None` tant que les réglages ne sont pas descendus du compte : l'onglet affiche alors son
+    /// `None` tant que le thread Engine n'a pas publié le profil : l'onglet affiche alors son
     /// rouage plutôt qu'une liste provisoire que la réponse écraserait.
     pub alerts_draft: Option<overlay_engine::AlertProfile>,
     /// D'où vient la liste d'alertes, et si elle est modifiable — posé par l'hôte à l'ouverture de
@@ -1235,7 +1235,7 @@ pub fn show(
                 design::checkbox(&mut state.features.combat, "Activer le détail des combats")
                     .tooltip(
                         "Décoché, le panneau de combat ne s'affiche plus du tout. Les combats \
-                         continuent d'être mesurés et envoyés à votre historique.",
+                         continuent d'être mesurés et enregistrés dans votre historique.",
                     )
                     .log_name("options-combat-actif"),
             );
@@ -1424,7 +1424,7 @@ pub fn show(
                 .enabled(state.features.suivi)
                 .tooltip(
                     "Un décompte arrivé à 0 ou un objectif atteint a fini son travail : son \
-                     élément disparaît du bandeau ET du compte. Décochée, il reste, compteur à sa \
+                     élément disparaît du bandeau ET de la liste. Décochée, il reste, compteur à sa \
                      cible.",
                 )
                 .log_name("options-suivi-retrait"),
@@ -1696,8 +1696,8 @@ pub fn show(
             ui.add(design::heading("Compte"));
             ui.add(
                 design::info_text(
-                    "L'overlay ne fonctionne qu'avec un compte connecté : c'est lui qui porte la liste \
-                     suivie, les alertes et l'historique synchronisé. Vous déconnecter ramène l'overlay \
+                    "L'overlay ne fonctionne qu'avec un compte connecté : jusqu'en janvier 2027, il \
+                     récupère l'historique que le site gardait. Vous déconnecter ramène l'overlay \
                      à son écran de connexion, et il faudra réappairer l'application pour le réutiliser.",
                 )
                 .tone(design::InfoTone::Info)
@@ -1706,7 +1706,7 @@ pub fn show(
             );
             // **Ce qu'efface la déconnexion** (2026-09-25) : la confirmation qui suit n'a pas de
             // corps (`design::confirm_dialog`), c'est donc ici qu'on le lit avant de cliquer —
-            // l'historique pas encore envoyé en fait partie, voir `a_propos_tab::DISCONNECT_INFO`.
+            // voir `a_propos_tab::DISCONNECT_INFO`.
             ui.add_space(INFO_GAP);
             ui.add(
                 design::info_text(a_propos_tab::DISCONNECT_INFO)
@@ -1745,8 +1745,7 @@ pub fn show(
                 .size(ButtonSize::Height(ROW_HEIGHT))
                 .enabled(state.account_connected)
                 .tooltip(if state.account_connected {
-                    "Effacer la session et l'historique pas encore envoyé, puis revenir à l'écran \
-                     de connexion"
+                    "Effacer la session, puis revenir à l'écran de connexion"
                 } else {
                     "Aucun compte connecté"
                 })
