@@ -414,9 +414,16 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
   `HistoryStore::reassign_trade_item`), même menu que le butin. Le mode « Origine » du site
   (session ou compte) n'a pas d'objet en local. Les objets de pacte sans image sont des objets
   antérieurs au référentiel : pas un écart à combler.
+- **Corriger un combattant** (`history::reattribution`, migration 5) : clic droit sur un allié
+  (colonne Alliés ou ligne d'expérience) pour choisir sa classe — petites icônes ou grands
+  portraits, sexe des portraits —, valable pour tous ses combats (`class_overrides`, appliquée à
+  la lecture, comme `setManualClass` du site) ; clic droit sur un sort, vue Dégâts, pour le
+  réattribuer à un autre allié ou ennemi du combat (`HistoryStore::reassign_spell`, fusion par
+  élément et par tour). Un combattant corrigé garde ses sorts et ses dégâts quand le log est relu.
+  La classe choisie ne vaut que pour la fenêtre d'historique : le panneau Combat en direct garde
+  le roster et la détection.
 - Reste :
-  - autres corrections au clic droit du site : la classe d'un personnage (ligne d'XP), un sort à
-    un autre combattant ; suivre un objet ou un ennemi ;
+  - suivre un objet ou un ennemi (clic droit du site sur un ennemi ou un objet) ;
   - Linux : ramener une fenêtre déjà ouverte au premier plan ; essai à l'écran.
 
 ## 8. Import de l'historique en ligne
