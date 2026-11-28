@@ -3,8 +3,8 @@
 Overlay de jeu natif (Rust) pour [Wakfu](https://www.wakfu.com/), portage de
 [`Oumbra/wakfu-companion`](https://github.com/Oumbra/wakfu-companion) : lecture en direct de
 `wakfu.log`, affichage par-dessus le jeu des dégâts de combat, du suivi d'objets/ennemis et des
-alertes de drop, avec synchronisation de l'historique (combats, achats et récupérations de kamas à
-l'Hôtel de Vente, échanges, extractions de pacte) vers le même compte que l'application web.
+alertes de drop, avec un historique local (combats, achats et récupérations de kamas à l'Hôtel de
+Vente, échanges, extractions de pacte) qui ne quitte pas la machine.
 
 **Plateformes visées : Windows et Linux (X11 / XWayland).**
 
@@ -190,7 +190,7 @@ Un binaire de Release vise toujours l'API de prod ; un binaire compilé avec tou
 | [`overlay-engine`](crates/overlay-engine/) | L2 ✅ | QuickJS + `LogParser` vendu depuis `wakfu-companion` → `LogEntry` → `SessionSnapshot` (agrégation Rust). `cargo test -p overlay-engine`. |
 | [`overlay-ui`](crates/overlay-ui/) | L2 ✅ | Premier overlay réel : fenêtre S1 + panneaux Dégâts du combat/Récap de session, ancré sur la fenêtre du jeu, sur un vrai `wakfu.log`. `.\preview.ps1` (Windows) ou `preview.sh` (Linux) depuis le dossier du crate. |
 | [`overlay-platform`](crates/overlay-platform/) | L2 ✅ | Primitives spécifiques à l'OS pour `overlay-ui` : découverte de la fenêtre du jeu, décision topmost, clic-traversant. |
-| [`overlay-sync`](crates/overlay-sync/) | L3–L5 ✅ | Réseau : appairage/auth native, catalogue (fetch + cache disque + repli embarqué), file de synchro SQLite idempotente vers l'API. |
+| [`overlay-sync`](crates/overlay-sync/) | L3–L5 ✅ | Réseau : mise à jour signée, icônes et, jusqu'en janvier 2027, appairage et lecture de l'historique en ligne pour l'import. La file d'envoi est retirée depuis le 2026-11-29. |
 | [`overlay-testkit`](crates/overlay-testkit/) | L7 | Harnais de rendu offscreen des panneaux `overlay-ui` (153 captures de référence, voir « Captures de référence » plus haut). |
 
 ## Spikes (`spikes/`)
@@ -235,19 +235,19 @@ utiliser cet overlay relève de l'appréciation et de la seule responsabilité d
 Le détail est dans l'onglet « À propos » de l'overlay (section « Vos données ») et dans la
 politique de confidentialité du site. L'essentiel :
 
-- **Ce qui part au compte**, une fois l'overlay appairé à un compte `wakfu-companion.com` :
-  l'historique lu dans `wakfu.log` (combats, achats et ventes récupérées à l'Hôtel des ventes,
-  échanges avec le nom du partenaire, extractions de pacte), vos personnages, votre Suivi, vos
-  alertes et vos recherches de chat. Ce que `wakfu.log` contient déjà au lancement part au moment
-  de l'appairage. Les messages de chat ne sont jamais envoyés, et `wakfu.log` n'est jamais
-  téléversé.
-- **Les autres connexions** : GitHub à chaque lancement (vérification de mise à jour, sans
-  identifiant), et la liste publique des serveurs de jeu sur `wakfu-companion.com`, sans
-  authentification.
-- **Ce qui reste sur la machine** : configuration, jeton de session (trousseau du système quand il
-  existe), combats en cours, file d'envoi, journaux techniques (14 derniers jours d'utilisation),
-  caches, et quelques entrées de registre sous Windows. Se déconnecter efface la session, les
-  combats en cours, l'historique pas encore envoyé et le contenu des journaux ; le bouton
+- **Rien ne part au site** : l'historique lu dans `wakfu.log` (combats, achats et ventes
+  récupérées à l'Hôtel des ventes, échanges avec le nom du partenaire, extractions de pacte), vos
+  personnages, votre Suivi, vos alertes et vos recherches de chat restent sur la machine.
+  `wakfu.log` n'est jamais téléversé.
+- **La connexion à un compte `wakfu-companion.com`**, jusqu'en janvier 2027, ne sert qu'à
+  récupérer l'historique et les réglages que le site gardait ; l'overlay signale ensuite au site
+  que la récupération est faite.
+- **Les autres connexions** : GitHub, à chaque lancement (vérification de mise à jour, sans
+  identifiant) et pour les icônes du jeu pas encore en cache.
+- **Ce qui reste sur la machine** : historique, configuration et réglages, jeton de session
+  (trousseau du système quand il existe), combats en cours, journaux techniques (14 derniers jours
+  d'utilisation), caches, et quelques entrées de registre sous Windows. Se déconnecter efface la
+  session, les combats en cours, l'image des noms et le contenu des journaux ; le bouton
   « Supprimer les données locales » efface tout le reste.
 
 ## Licence

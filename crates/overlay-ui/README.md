@@ -152,23 +152,25 @@ du mainteneur, voir §9 du plan) — pas de repositionnement manuel des panneaux
 §9 du plan) — pas de thème ni de mode daltonien, un overlay colle au design du jeu plutôt que
 d'offrir un réglage ; palette fixe assumée.
 
-## Compte lié (roster + suivi) — lot L4
+## Compte lié — période d'import (jusqu'en janvier 2027)
 
-Au démarrage, un thread `overlay-auth` dédié (`spawn_auth_thread`, `main.rs`) tente de récupérer
-les réglages du compte web (`overlay_sync::client::fetch_settings`, un seul `GET /api/v1/settings`
-— roster de personnages ET liste des entrées suivies, deux clés du même objet `data`), **jamais
-bloquant** pour le reste de l'overlay :
+Au démarrage, un thread `overlay-auth` dédié (`spawn_auth_thread`, `background.rs`) relie le poste
+au compte web, **jamais bloquant** pour le reste de l'overlay :
 
 1. Jeton natif déjà stocké (trousseau OS, repli fichier — voir `overlay-sync::token_store`) →
-   `GET /api/v1/settings` directement.
+   validé par `GET /api/v1/auth/me`, puis renouvelé s'il a plus de 7 jours.
 2. Sinon (ou jeton devenu invalide) → appairage par code (`overlay_sync::pair_and_wait`) : le code
-   et l'URL de confirmation (`<domaine>/pair?code=...`) sont affichés en **console**, le navigateur
-   par défaut est ouvert en best-effort. Sans confirmation (ou sans réseau), l'overlay continue
-   simplement sans roster ni suivi — repli entier sur `breed` (voir `overlay_engine::class_breed`),
-   comme le mode invité du web.
+   et l'URL de confirmation (`<domaine>/pair?code=...`) sont affichés sur la Carte, le navigateur
+   par défaut est ouvert en best-effort.
 
-Les réglages récupérés sont poussés à l'`Engine` (thread dédié) via un canal, appliqués de façon
-non bloquante entre deux lots de lignes — jamais en attendant dessus. Domaine de l'API configurable
+Une fois le compte prêt, l'overlay importe l'historique en ligne dans `history.sqlite3` (une fois,
+puis `POST /api/v1/history/imported`). Le roster, le profil d'alertes et les recherches de chat
+vivent dans `local-settings.json` (`overlay_engine::local_settings`) ; s'il n'existe pas encore,
+il est rempli **une fois** depuis `GET /api/v1/settings`. Plus rien n'est écrit au compte depuis le
+2026-11-29.
+
+Les réglages sont poussés à l'`Engine` (thread dédié) via un canal, appliqués de façon non
+bloquante entre deux lots de lignes — jamais en attendant dessus. Domaine de l'API configurable
 via `WAKFU_COMPANION_API_URL` (utile contre un `wrangler pages dev` local du dépôt
 `wakfu-companion`) ; repli par défaut sur `claude-dev.wakfu-companion.com`, **pas** la prod — voir
 `overlay-sync/README.md`.

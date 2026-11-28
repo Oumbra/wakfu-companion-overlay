@@ -26,7 +26,7 @@
 | Lieu des données | **Tout reste sur le poste.** Aucune donnée d'historique ne quitte la machine. |
 | Stockage local | **SQLite, en clair.** Pas de chiffrement local : ce sont des données de jeu, déjà présentes en clair dans `wakfu.log`, et le chiffrement n'apporterait qu'un coût d'écriture et de lecture. |
 | Chiffrement | **Uniquement** pour la future sauvegarde vers un stockage tiers (phase 2, §11) : chiffré avant l'envoi, déchiffré à la récupération. |
-| Compte et connexion | **Supprimés** : appairage, jeton, file d'envoi, fenêtre de connexion, synchronisation des réglages. |
+| Compte et connexion | **Supprimés** : appairage, jeton, file d'envoi, fenêtre de connexion, synchronisation des réglages. Le mort (file d'envoi, synchronisation des réglages) est retiré le 2026-11-29 ; l'appairage et l'import restent jusqu'à la fin de la période d'import, en janvier 2027 (§9). |
 | Langue | **Français uniquement.** Le parseur ne lit que des logs en français ; le catalogue embarqué ne garde que les noms français ; aucune internationalisation n'est portée depuis le site. |
 | Images du jeu | **wakassets + un petit CDN sur le dépôt GitHub de l'overlay** pour ce que wakassets n'a pas (§5). |
 | Interface d'historique | **Une vraie fenêtre autonome**, distincte des fenêtres overlay, navigable comme une application. |
@@ -44,8 +44,9 @@
   (`FightPayload`, `PurchasePayload` — récupération de kamas HDV comprise via
   `__hdv_kamas_sale__` —, `TradePayload`, `PactExtractionPayload`), chacun avec sa signature de
   contenu, livrés par `Engine::drain_sync_events()`.
-- Ils partent aujourd'hui dans une **file d'envoi** SQLite (`overlay-sync/src/queue.rs`,
-  `rusqlite` bundled) puis sont **supprimés** dès que le serveur les accepte. Rien n'est relu pour
+- Ils partaient alors dans une **file d'envoi** SQLite (`overlay-sync/src/queue.rs`,
+  `rusqlite` bundled, retirée le 2026-11-29 — §9.1) puis étaient **supprimés** dès que le serveur
+  les acceptait. Rien n'est relu pour
   être affiché ; le moteur ne garde que 20 combats en mémoire (`MAX_TRACKED_FIGHTS`).
 - Le regroupement de runs de donjon est déjà porté (`overlay-engine/src/dungeon_run.rs`).
 - Dépendances utiles déjà présentes : `rusqlite`, `serde_json`, `ureq`, `image` (png, webp),
@@ -526,14 +527,58 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
 
 ## 9. Retrait du compte et de la connexion
 
-À faire **après** la période d'import (l'import a besoin de la connexion une dernière fois).
+En deux temps (décision du mainteneur, 2026-11-29) : le site se réduit à une page de présentation,
+aux pages légales et à `/pair` ; la période d'import dure **jusqu'en janvier 2027**. Côté overlay,
+on retire tout de suite ce qui est mort, et on garde l'appairage et l'import jusqu'à la fin de la
+période.
+
+### 9.1 Fait le 2026-11-29 — retrait du mort
+
+| Zone | Retiré | Gardé |
+| --- | --- | --- |
+| `overlay-sync` | `queue.rs` (file d'envoi SQLite) et `rusqlite` ; les `PATCH /api/v1/settings` (`patch_settings`, `patch_roster`, `patch_profile`, `patch_chat_filters`, `patch_watchlist`) ; `AccountSettings`/`fetch_settings` ; la lecture de `Retry-After` | `pairing.rs`, `token_store.rs` (`keyring`), rotation et suppression de la session native, `GET /api/v1/auth/me`, lecture paginée des quatre historiques, `POST /api/v1/history/imported`, mise à jour signée, icônes |
+| `overlay-ui` | Le thread Sync (`spawn_sync_thread`, `SyncCommand`) ; les écritures au compte à la validation des onglets Personnages, Alertes et Chat ; la relecture du compte à l'ouverture des Options et au rafraîchissement ; `AuthCommand::SessionExpired` | Le thread Auth (appairage, validation du jeton, rotation, déconnexion), l'import automatique, la porte de connexion des deux hôtes |
+| Moteur | `RosterPatch`/`patch_against`, `*_patch_entry`, le suivi « à répliquer » de la liste suivie (`dirty`, `drain_pending_sync`, `drain_watchlist_sync`), `HistoryEventKind::endpoint_path` | — |
+| `local_data.rs` | `watchlist-counts.json` ne fait plus partie d'`OnDisconnect` ; `sync-queue.sqlite3` (et `-wal`, `-shm`) est supprimé au démarrage, ce qu'il retenait étant déjà dans `history.sqlite3` | `OnDisconnect` (jeton, combats en cours, image des noms, journal), `Everything` |
+| Textes | Plus aucun texte n'annonce un envoi au site (carte de connexion, « À propos » > « Vos données », Options > Compte, Alertes, Chat) ; plus de page « Mon compte » citée | Liens vers `/privacy-policy` et `/terms-of-service` |
+
+**Correction de ce plan** : la ligne « Moteur » d'origine disait le roster, la liste de suivi et le
+profil d'alertes « déjà locaux (`config.toml`) ». C'était faux pour le roster, le profil d'alertes
+et les recherches de chat, qui ne vivaient que sur le compte (seule la liste suivie, par ses
+groupes, était dans `config.toml`). Ils sont désormais dans **`local-settings.json`**
+(`overlay_engine::local_settings`), écrit par le thread Engine à chaque validation. À la première
+connexion d'une version qui ne trouve pas ce fichier, l'overlay le remplit **une fois** depuis
+`GET /api/v1/settings` (roster, profil, recherches, et la liste suivie si elle n'est pas vide) ;
+un 404 enregistre les valeurs par défaut, toute autre erreur réessaie à la connexion suivante.
+
+**Ce que le site doit garder pendant la période d'import** :
+
+- `GET /api/v1/settings` **en lecture**, pour cette copie unique. Les overlays déjà installés
+  (antérieurs au 2026-11-29) valident en plus leur jeton par cette route : la retirer avant leur
+  mise à jour les bloquerait à la connexion (« Réponse inattendue du serveur »), et un utilisateur
+  qui met à jour après son retrait perdrait son roster, ses alertes et ses recherches.
+- Les anciens overlays envoient encore `POST /api/v1/history/*` et `PATCH /api/v1/settings` tant
+  qu'ils ne sont pas à jour : ces routes peuvent répondre une erreur, l'historique est déjà local.
+
+**Appels restants vers `wakfu-companion.com`** : `POST /api/v1/auth/native/pair` et `poll`,
+`POST`/`DELETE /api/v1/auth/native/session`, `GET /api/v1/auth/me`,
+`GET /api/v1/history/{fights,purchases,trades,pacts}`, `POST /api/v1/history/imported`,
+`GET /api/v1/settings` (une fois par poste) ; la page `/pair?code=` ouverte dans le navigateur.
+La mise à jour et les icônes passent par GitHub.
+
+**Non retiré, et pourquoi** : la connexion persistante et la porte de connexion. Dans les deux
+hôtes, l'overlay ne s'affiche qu'avec un compte connecté ; la retirer, c'est refaire le démarrage
+(`panels/login.rs`, écran de chargement réduit à la mise à jour, captures), c'est-à-dire le §9.2,
+pas du code mort.
+
+### 9.2 Reste à faire après la période d'import (janvier 2027)
 
 | Zone | Contenu retiré |
 | --- | --- |
-| `overlay-sync` | `pairing.rs`, `token_store.rs`, `session.rs`, `queue.rs`, l'authentification de `client.rs`, `catalog_cache.rs`, `reference_data_cache.rs` ; le crate se réduit à la mise à jour signée et au téléchargement d'icônes |
-| `overlay-ui` | `panels/login.rs` (connexion, appairage ; l'écran de chargement ne survit que pour le téléchargement et la vérification d'une nouvelle version — décision du 2026-11-27 —, le démarrage ouvre directement les fenêtres overlay), les threads Auth / Sync / Catalogue / Donjons de `background.rs`, les branches compte de `main.rs`, du binaire X11, d'`engine_thread.rs`, de `render_content.rs`, d'`options_modal.rs` (l'onglet « À propos » de la modale reste : décision du 2026-11-27) |
+| `overlay-sync` | `pairing.rs`, `token_store.rs`, l'authentification de `client.rs` (dont `fetch_account_settings_data`) ; le crate se réduit à la mise à jour signée et au téléchargement d'icônes |
+| `overlay-ui` | `panels/login.rs` (connexion, appairage ; l'écran de chargement ne survit que pour le téléchargement et la vérification d'une nouvelle version — décision du 2026-11-27 —, le démarrage ouvre directement les fenêtres overlay), le thread Auth de `background.rs` et l'import automatique, `AccountReady`/`AccountSettingsImport` et l'ingestion différée d'`engine_thread.rs`, les branches compte de `main.rs`, du binaire X11, de `render_content.rs`, d'`options_modal.rs` (l'onglet « À propos » de la modale reste : décision du 2026-11-27) |
 | `local_data.rs` | Le périmètre `OnDisconnect` disparaît ; `Everything` reste |
-| Moteur | Roster, liste de suivi et profil d'alertes ne viennent plus de `GET /api/v1/settings` : ils sont déjà locaux (`config.toml`), les branches de fusion avec le compte disparaissent |
+| Textes | « Vos données » et la carte ne parlent plus de la période d'import |
 | Dépendances | `keyring` (et `secret-service` sous Linux) |
 | Build | `overlay-sync/build.rs` (base d'API par profil), `WAKFU_COMPANION_API_URL` |
 
@@ -577,7 +622,7 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
 | **1 — Stockage** ✅ | `history.sqlite3`, écriture depuis le moteur, recalcul runs de donjon et type de combat | Rejeu 10× du même log : aucun doublon ✅ ; totaux identiques au site sur un même log : vérifiés contre le moteur, la comparaison avec le site se fait sur un import réel (phase 2) |
 | **2 — Import** ✅ | Import de l'historique en ligne, automatique à la connexion ; bouton et progression dans la fenêtre (phase 3) | Historique d'un compte réel importé ✅ (1 562 entrées, 4,6 s, 3,2 Mo), totaux et lignes identiques au site ✅ |
 | **3 — Fenêtre** | Fenêtre application, 5 composants, vues Récap / Combats / Achats / Échanges / Pactes, Windows et X11 | Parité fonctionnelle avec le site sur le périmètre §3.1 ; captures de référence |
-| **4 — Nettoyage** | Retrait compte et connexion (§9), du multilingue du catalogue, mise à jour de `plan-architecture.md` | Plus aucun appel à `wakfu-companion.com` hors liens ouverts dans le navigateur |
+| **4 — Nettoyage** | Retrait du mort ✅ (§9.1, 2026-11-29) ; retrait compte et connexion après la période d'import (§9.2), du multilingue du catalogue, mise à jour de `plan-architecture.md` | Plus aucun appel à `wakfu-companion.com` hors liens ouverts dans le navigateur |
 | **5 — Site** | Page statique, pages légales réécrites, arrêt des Functions (sauf téléchargement) et de Neon | Coût d'hébergement nul hors domaine |
 | Plus tard | Sauvegarde chiffrée (§11) | — |
 
