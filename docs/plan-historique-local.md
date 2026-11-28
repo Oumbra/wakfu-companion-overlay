@@ -422,8 +422,21 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
   élément et par tour). Un combattant corrigé garde ses sorts et ses dégâts quand le log est relu.
   La classe choisie ne vaut que pour la fenêtre d'historique : le panneau Combat en direct garde
   le roster et la détection.
+- **Suivre un ennemi** (`overlay_engine::watch_requests`) : clic droit sur un ennemi du détail
+  d'un combat, comme `addWatchedEnemy` du site (le site a retiré « Suivre » du menu du butin : seul
+  l'ennemi reste). La fenêtre d'historique n'a pas de moteur ; elle dépose la demande dans
+  `suivi-demandes.json`, à côté de la base, et le thread moteur de l'overlay la reprend au plus une
+  fois par seconde, **après** l'application de la liste du compte (qui l'écraserait sinon) : ajout
+  en mode incrémental, doublon ignoré (même id, sinon même nom). Overlay fermé : la demande attend
+  son prochain démarrage. Un avis bref confirme l'ajout dans la fenêtre.
+- **Trois portes** : entrée « Historique » de la zone de notification, raccourci
+  `Ctrl+Shift+H` (`ShortcutAction::History`, section « Overlay », Windows et Linux) et bouton
+  « Ouvrir l'historique » sous « Vos données » de l'onglet « À propos ». Le bouton « Détails » du
+  suivi et `Ctrl+Shift+S` ouvrent toujours le site.
 - Reste :
-  - suivre un objet ou un ennemi (clic droit du site sur un ennemi ou un objet) ;
+  - bouton « Récupérer mon historique en ligne » et sa progression (§8) : transitoire, il demande
+    le jeton et l'uid dans le processus d'historique, qui n'a ni compte ni connexion ;
+  - captures de référence de la fenêtre dans le harnais `overlay-testkit` ;
   - Linux : ramener une fenêtre déjà ouverte au premier plan ; essai à l'écran.
 
 ## 8. Import de l'historique en ligne
