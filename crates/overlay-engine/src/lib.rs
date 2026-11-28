@@ -21,7 +21,6 @@ pub mod referentiel;
 pub mod roster;
 pub mod session;
 pub mod spells;
-pub mod watch_requests;
 pub mod watchlist;
 
 pub use catalog::{

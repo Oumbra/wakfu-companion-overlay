@@ -96,7 +96,6 @@ fn main() {
             dungeons: &referentiel.dungeons,
             portraits: None,
             avatars: None,
-            watch_requests: None,
             remote_icons: &remote_icons,
             today,
         };

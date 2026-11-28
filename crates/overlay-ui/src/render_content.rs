@@ -1011,7 +1011,6 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                                 dungeons: &dungeons,
                                 portraits: Some(portraits),
                                 avatars,
-                                watch_requests: host.watch_requests.as_deref(),
                                 remote_icons,
                                 today: chrono::Local::now().date_naive(),
                             },

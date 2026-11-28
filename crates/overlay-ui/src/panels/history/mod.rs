@@ -139,65 +139,6 @@ pub(crate) fn search_field<'a>(query: &'a mut String, placeholder: &str) -> desi
         .placeholder_color(design::tokens::OVERLAY_TEXT_MUTED)
 }
 
-fn notice_id() -> egui::Id {
-    egui::Id::new("historique-avis")
-}
-
-/// Combien de temps un avis reste affiché.
-const NOTICE_SECONDS: f64 = 3.0;
-
-/// Affiche un avis bref en bas de la fenêtre (« Royal Skouale ajouté au suivi. »).
-pub(crate) fn notify(ctx: &egui::Context, text: impl Into<String>) {
-    let until = ctx.input(|input| input.time) + NOTICE_SECONDS;
-    ctx.data_mut(|data| data.insert_temp(notice_id(), (text.into(), until)));
-}
-
-/// L'avis en cours, centré au-dessus du bas de `area`, en pastille sombre bordée de bleu.
-fn paint_notice(ui: &Ui, area: egui::Rect) {
-    let Some((text, until)) = ui
-        .ctx()
-        .data(|data| data.get_temp::<(String, f64)>(notice_id()))
-    else {
-        return;
-    };
-    let now = ui.ctx().input(|input| input.time);
-    if now >= until {
-        ui.ctx()
-            .data_mut(|data| data.remove::<(String, f64)>(notice_id()));
-        return;
-    }
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
-    let painter = ui
-        .ctx()
-        .layer_painter(egui::LayerId::new(egui::Order::Foreground, notice_id()));
-    let galley = painter.layout_no_wrap(
-        text,
-        design::text::label_font(ui.ctx(), 13.0),
-        egui::Color32::WHITE,
-    );
-    let rect = egui::Rect::from_center_size(
-        egui::pos2(area.center().x, area.bottom() - 64.0),
-        galley.size() + egui::vec2(28.0, 14.0),
-    );
-    painter.rect_filled(
-        rect,
-        rect.height() / 2.0,
-        egui::Color32::from_rgb(0x26, 0x26, 0x26),
-    );
-    painter.rect_stroke(
-        rect,
-        rect.height() / 2.0,
-        egui::Stroke::new(1.0, design::tokens::OVERLAY_ACCENT),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        egui::Color32::WHITE,
-    );
-}
-
 /// **Le switch de la fenêtre** : le socle bleu de premier plan (celui de Dégâts / Armure / Soins)
 /// et les libellés au corps du site. Les menus, eux, sont des onglets (`design::tabs`).
 pub(crate) fn switch<T: PartialEq + Copy>(value: &mut T) -> design::Switch<'_, T> {
@@ -367,8 +308,6 @@ pub struct HistoryContext<'a> {
     pub portraits: Option<&'a crate::portraits::PortraitAtlas>,
     /// Bustes de classe (mode « grands portraits » du choix de classe) ; `None` : icônes seules.
     pub avatars: Option<&'a crate::avatars::AvatarAtlas>,
-    /// Où déposer une demande de suivi ; `None` : le clic droit sur un ennemi ne fait rien.
-    pub watch_requests: Option<&'a std::path::Path>,
     /// Icônes d'objets (wakassets, puis le CDN de l'overlay), partagées par le processus.
     pub remote_icons: &'a RemoteIconStore,
     /// Jour local courant (« Aujourd'hui », « Hier »…), fourni par l'hôte pour que les captures
@@ -395,10 +334,6 @@ pub struct HistoryHost {
     pub store: Option<HistoryStore>,
     /// Référentiel des donjons (noms des runs), publié par le thread Référentiel.
     pub dungeons: std::sync::Arc<arc_swap::ArcSwap<DungeonIndex>>,
-    /// Où déposer les demandes de suivi (`overlay_engine::watch_requests`) : à côté de la base,
-    /// donc dans le dossier de données de l'overlay — ou dans celui de l'essai automatique, qui ne
-    /// touche jamais la liste réelle.
-    pub watch_requests: Option<std::path::PathBuf>,
     /// Dernier `data_version` vu, et quand : voir [`Self::refresh_if_changed`].
     seen_version: Option<i64>,
     checked_at: Option<std::time::Instant>,
@@ -424,10 +359,6 @@ impl HistoryHost {
         path: Result<std::path::PathBuf, overlay_history::HistoryError>,
         dungeons: std::sync::Arc<arc_swap::ArcSwap<DungeonIndex>>,
     ) -> Self {
-        let watch_requests = path
-            .as_ref()
-            .ok()
-            .map(|path| path.with_file_name("suivi-demandes.json"));
         let store = path
             .and_then(|path| HistoryStore::open(&path))
             .map_err(|err| tracing::warn!(%err, "historique : base inaccessible"))
@@ -437,7 +368,6 @@ impl HistoryHost {
             state: HistoryWindowState::new(tab),
             store,
             dungeons,
-            watch_requests,
             seen_version,
             checked_at: None,
         }
@@ -639,7 +569,6 @@ pub fn show(
     if reattribution::show(ui, &mut state.reattribution, ctx, textures) {
         state.invalidate();
     }
-    paint_notice(ui, chrome.content);
     outcome.close = chrome.close;
     // Poignée de déplacement : la bannière, croix exceptée (elle garde ses clics).
     let close_reserve =
