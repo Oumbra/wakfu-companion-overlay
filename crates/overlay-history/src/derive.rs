@@ -81,6 +81,72 @@ pub(crate) fn recompute_dungeon_runs(
     catalog: &CatalogIndex,
     dungeons: &DungeonIndex,
 ) -> rusqlite::Result<Vec<i64>> {
+    recompute_runs_in(tx, touched, Lookback::Latest, catalog, dungeons)
+}
+
+/// Les combats relus autour de ceux à rattacher.
+enum Lookback {
+    /// Les [`LOOKBACK_FIGHTS`] plus récents : un lot vient d'être écrit.
+    Latest,
+    /// Ceux d'une plage de dates (ms) : rattrapage d'un combat ancien.
+    Window(i64, i64),
+}
+
+/// Avant un combat de boss, la plage relue par [`backfill_dungeon_runs`] : bien plus qu'un run.
+const BACKFILL_WINDOW_MS: i64 = 3 * 60 * 60 * 1000;
+
+/// **Rattrapage des runs** (2026-11-28) : les combats de boss déjà en base qu'aucun donjon ne
+/// réclamait — un donjon ajouté au référentiel après coup, comme le faux « Donjon Chacha » — sont
+/// rattachés avec leurs salles, en relisant les combats des trois heures qui précèdent chacun.
+/// Rend les combats rattachés.
+pub(crate) fn backfill_dungeon_runs(
+    tx: &Transaction<'_>,
+    catalog: &CatalogIndex,
+    dungeons: &DungeonIndex,
+) -> rusqlite::Result<Vec<i64>> {
+    if dungeons.is_empty() {
+        return Ok(Vec::new());
+    }
+    let candidates: Vec<(i64, i64, i64)> = {
+        let mut statement = tx.prepare_cached(
+            "SELECT f.id, f.started_at, p.monster_id
+             FROM fights f JOIN fight_participants p ON p.fight_id = f.id
+             WHERE f.dungeon_id IS NULL AND p.side = 'enemy' AND p.monster_id IS NOT NULL",
+        )?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    let mut bosses: Vec<(i64, i64)> = candidates
+        .into_iter()
+        .filter(|(_, _, monster)| dungeons.find_by_boss_monster_id(*monster).is_some())
+        .map(|(id, started_at, _)| (id, started_at))
+        .collect();
+    bosses.sort_unstable();
+    bosses.dedup();
+    let mut attached = Vec::new();
+    for (id, started_at) in bosses {
+        attached.extend(recompute_runs_in(
+            tx,
+            &[id],
+            Lookback::Window(started_at - BACKFILL_WINDOW_MS, started_at),
+            catalog,
+            dungeons,
+        )?);
+    }
+    attached.sort_unstable();
+    attached.dedup();
+    Ok(attached)
+}
+
+fn recompute_runs_in(
+    tx: &Transaction<'_>,
+    touched: &[i64],
+    lookback_mode: Lookback,
+    catalog: &CatalogIndex,
+    dungeons: &DungeonIndex,
+) -> rusqlite::Result<Vec<i64>> {
     if touched.is_empty() || dungeons.is_empty() {
         return Ok(Vec::new());
     }
@@ -95,13 +161,26 @@ pub(crate) fn recompute_dungeon_runs(
         return Ok(Vec::new());
     }
 
-    let lookback: Vec<i64> = {
-        let mut statement =
-            tx.prepare_cached("SELECT id FROM fights ORDER BY started_at DESC, id DESC LIMIT ?1")?;
-        let ids = statement
-            .query_map([LOOKBACK_FIGHTS], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()?;
-        ids
+    let lookback: Vec<i64> = match lookback_mode {
+        Lookback::Latest => {
+            let mut statement = tx.prepare_cached(
+                "SELECT id FROM fights ORDER BY started_at DESC, id DESC LIMIT ?1",
+            )?;
+            let ids = statement
+                .query_map([LOOKBACK_FIGHTS], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            ids
+        }
+        Lookback::Window(from, to) => {
+            let mut statement = tx.prepare_cached(
+                "SELECT id FROM fights WHERE started_at BETWEEN ?1 AND ?2
+                 ORDER BY started_at DESC, id DESC LIMIT ?3",
+            )?;
+            let ids = statement
+                .query_map(params![from, to, LOOKBACK_FIGHTS], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            ids
+        }
     };
     for id in lookback {
         if let std::collections::hash_map::Entry::Vacant(slot) = rows.entry(id) {
@@ -269,6 +348,7 @@ fn fight_type(
             WakfuDungeonType::TwoRooms => rooms("TWO_ROOMS"),
             WakfuDungeonType::ThreeRooms => rooms("THREE_ROOMS"),
             WakfuDungeonType::FourRooms => rooms("FOUR_ROOMS"),
+            WakfuDungeonType::PseudoThreeRooms => rooms("PSEUDO_THREE_ROOMS"),
             WakfuDungeonType::Arcade => None,
         };
     }

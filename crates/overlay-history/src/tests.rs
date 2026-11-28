@@ -469,3 +469,57 @@ fn compte_rendu_note_par_compte() {
     assert!(store.import_reported("a").unwrap());
     assert!(!store.import_reported("b").unwrap());
 }
+
+/// Une entrée supprimée à la main ne revient pas quand le log est relu.
+#[test]
+fn une_entree_supprimee_ne_revient_pas() {
+    let mut store = store();
+    let event = fight("supprime", 0, &[("Bouftou", 1)]);
+    record(&mut store, std::slice::from_ref(&event));
+    let id: i64 = store
+        .connection()
+        .query_row("SELECT id FROM fights", [], |row| row.get(0))
+        .unwrap();
+    assert!(store.delete_entry(EntryKind::Fight, id, 1).unwrap());
+    assert!(
+        !store.delete_entry(EntryKind::Fight, id, 2).unwrap(),
+        "déjà supprimée"
+    );
+    let report = record(&mut store, &[event]);
+    assert_eq!(report.fights_inserted, 0);
+    assert_eq!(store.counts().unwrap().fights, 0);
+    assert_eq!(store.counts().unwrap().fight_participants, 0, "cascade");
+}
+
+/// Un donjon ajouté au référentiel après coup réclame ses combats déjà en base, salles comprises.
+#[test]
+fn un_donjon_ajoute_apres_coup_rattache_les_combats_anciens() {
+    let mut store = store();
+    let catalog = catalog();
+    let empty = DungeonIndex::from_json(&serde_json::json!([]));
+    store
+        .record(
+            &[
+                fight("salle-1", 0, &[("Bouftou", 1)]),
+                fight("salle-2", 5, &[("Bouftou Noir", 3)]),
+                fight("boss", 10, &[("Bouftou Royal", 2)]),
+            ],
+            Referentiels {
+                catalog: &catalog,
+                dungeons: &empty,
+            },
+        )
+        .unwrap();
+    assert_eq!(fight_row(&store, "boss").0, None);
+    record(&mut store, &[fight("plus-tard", 50, &[("Bouftou", 1)])]);
+    for signature in ["salle-1", "salle-2", "boss"] {
+        let (dungeon, key, _) = fight_row(&store, signature);
+        assert_eq!(dungeon, Some(100), "{signature}");
+        assert_eq!(key.as_deref(), Some("boss"), "{signature}");
+    }
+    assert_eq!(
+        fight_row(&store, "boss").2.as_deref(),
+        Some("DUNGEON_THREE_ROOMS")
+    );
+    assert_eq!(fight_row(&store, "plus-tard").0, None);
+}

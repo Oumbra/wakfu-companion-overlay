@@ -11,7 +11,7 @@ use overlay_history::read::{ItemLine, TradeRow};
 use overlay_history::{HistoryStore, TradeSide};
 
 use super::items::{self, CompactRow, DayTail, ListState};
-use super::{corrections, format, HistoryContext};
+use super::{corrections, format, suppression, HistoryContext};
 use crate::design::{self, text, tokens};
 use crate::remote_icons::RemoteIconTextures;
 
@@ -233,14 +233,26 @@ fn trade_entry(
         open,
         ui.id().with(("echange-repli", trade.id)),
     );
-    items::entry_clock(
+    // Mode suppression : la corbeille devant l'horloge, qui se décale d'autant.
+    suppression::trash(
         ui,
         egui::pos2(inner.left() + 8.0, header_center),
+        ui.id().with(("echange-suppression", trade.id)),
+        || suppression::PendingDelete {
+            kind: overlay_history::EntryKind::Trade,
+            ids: vec![trade.id],
+            question: "Supprimer cet échange de l'historique ?".to_string(),
+        },
+    );
+    let gutter = suppression::gutter(ui.ctx());
+    items::entry_clock(
+        ui,
+        egui::pos2(inner.left() + gutter + 8.0, header_center),
         trade.occurred_at,
         ui.id().with(("echange-horloge", trade.id)),
     );
     let names_rect = Rect::from_min_max(
-        egui::pos2(inner.left() + 26.0, y),
+        egui::pos2(inner.left() + gutter + 26.0, y),
         egui::pos2(inner.right() - 20.0, y + HEADER_HEIGHT),
     );
     // « moi ⇄ lui » : la police du design system n'a pas la flèche, elle est dessinée.

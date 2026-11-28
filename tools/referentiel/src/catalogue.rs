@@ -27,6 +27,23 @@ use serde_json::{json, Value};
 
 use crate::lire_json;
 
+/// **Faux donjons** ajoutés au référentiel (2026-11-28, demande utilisateur) : des combats de boss
+/// que le jeu ne range dans aucun donjon, mais qui se jouent comme un donjon à salles. Le
+/// « Donjon Chacha » : trois salles de Chachas, Maine Cooyne en boss, ni pierre ni classement.
+/// Type `PSEUDO_THREE_ROOMS` (`overlay_engine::WakfuDungeonType::PseudoThreeRooms`) : regroupé en
+/// runs comme un donjon de trois salles, mais rangé dans sa propre section. Pas d'illustration de
+/// boss dans `bossIllustrations` : l'image est celle du boss (`monsters/{gfxId}.png`, 200 px chez
+/// wakassets). Le boss est aussi marqué `isBoss` dans les monstres.
+///
+/// `(id, nom, id du boss, famille, image)` — ids au-delà de ceux du jeu.
+const FAUX_DONJONS: &[(i64, &str, i64, i64, &str)] = &[(
+    900_001,
+    "Donjon Chacha",
+    1816,
+    20,
+    "monsters/117601816.png",
+)];
+
 /// Miroir de `RARITY_SORT_ORDER` (`compact-index.ts`).
 fn rarete_ordre(rarete: &str) -> i64 {
     match rarete {
@@ -200,7 +217,12 @@ pub fn run(repository: &Path, sortie: &Path) -> Result<(), String> {
                     .as_str()
                     .map_or_else(|| monstre["gfxId"].to_string(), str::to_string),
                 monstre["family"].as_i64().unwrap_or(-1),
-                i64::from(monstre["isBoss"].as_bool() == Some(true)),
+                i64::from(
+                    monstre["isBoss"].as_bool() == Some(true)
+                        || FAUX_DONJONS
+                            .iter()
+                            .any(|(_, _, boss, _, _)| monstre["id"].as_i64() == Some(*boss)),
+                ),
                 i64::from(monstre["isArchi"].as_bool() == Some(true)),
                 i64::from(monstre["isDominant"].as_bool() == Some(true))
             ])
@@ -254,7 +276,7 @@ pub fn run(repository: &Path, sortie: &Path) -> Result<(), String> {
 
     let mut donjons: Vec<&Value> = donjons.as_array().into_iter().flatten().collect();
     donjons.sort_by_key(|donjon| donjon["id"].as_i64().unwrap_or(0));
-    let lignes: Vec<String> = donjons
+    let mut lignes: Vec<String> = donjons
         .iter()
         .map(|donjon| {
             json!({
@@ -271,6 +293,20 @@ pub fn run(repository: &Path, sortie: &Path) -> Result<(), String> {
             .to_string()
         })
         .collect();
+    lignes.extend(FAUX_DONJONS.iter().map(|(id, nom, boss, famille, image)| {
+        json!({
+            "id": id,
+            "fr": nom,
+            "level": Value::Null,
+            "bracket": Value::Null,
+            "type": "PSEUDO_THREE_ROOMS",
+            "bossMonsterId": [boss],
+            "monsterFamilyId": [famille],
+            "hasPreBossArchi": false,
+            "picture": image,
+        })
+        .to_string()
+    }));
     texte.push_str("\n],\n\"dungeons\": [\n");
     texte.push_str(&lignes.join(",\n"));
 

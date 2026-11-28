@@ -49,7 +49,7 @@ use crate::history::{
     PactExtractionPayload, PurchasePayload, SyncEvent, TradeDirection, TradeItemPayload,
     TradePayload, HDV_KAMAS_SALE_ITEM,
 };
-use crate::log_time::{format_iso_utc, time_of_day_ms, LogDateTracker};
+use crate::log_time::{format_iso_utc, time_of_day_ms, LogClock, LogDateTracker};
 use crate::model::{DamageElement, FightResult, LogEntry};
 use crate::roster::{normalize_wakfu_name, Gender, RosterIndex};
 use crate::watchlist::{WatchlistEntry, WatchlistKind, WatchlistState};
@@ -790,11 +790,15 @@ struct SessionState {
     /// `pendingItemLoss` : `(heure du jour en ms)`. Même rôle que `pending_purchase`, mais pour
     /// exclure du butin de combat seulement, sans rien enregistrer.
     pending_item_loss: Option<i64>,
-    /// Heure du jour (ms) au-delà de laquelle la fenêtre d'extraction de pacte courante est
-    /// considérée expirée — posée/prolongée à chaque `InteractiveWalkon` ET à chaque ramassage qui
-    /// rejoint le lot (voir `PACT_EXTRACTION_WINDOW_MS`, `check_pact_window_expiry`). `None` =
-    /// aucune fenêtre ouverte. Miroir de `pactWindowExpiresAtMs`.
+    /// Instant ([`Self::pact_clock`], ms) au-delà duquel la fenêtre d'extraction de pacte
+    /// courante est considérée expirée — posée/prolongée à chaque `InteractiveWalkon` ET à chaque
+    /// ramassage qui rejoint le lot (voir `PACT_EXTRACTION_WINDOW_MS`,
+    /// `check_pact_window_expiry`). `None` = aucune fenêtre ouverte. Miroir de
+    /// `pactWindowExpiresAtMs` — mais sur une horloge qui compte les jours, jamais l'heure du jour
+    /// seule (voir `LogClock`).
     pact_window_expires_at_ms: Option<i64>,
+    /// L'horloge de la fenêtre de pacte, nourrie de chaque ligne par `check_pact_window_expiry`.
+    pact_clock: LogClock,
     /// Objets accumulés depuis l'ouverture de la fenêtre de pacte courante — flushés en un
     /// `SyncEvent` `Pact` dès qu'une ligne arrive après expiration, **jamais forcés en fin de lot**
     /// (contrairement à `pending_hdv_kama_gain`) : une fenêtre de plusieurs minutes peut
@@ -1597,10 +1601,13 @@ impl SessionState {
         ctx: ApplyContext<'_>,
         sync_events: &mut Vec<SyncEvent>,
     ) {
+        // Chaque ligne nourrit l'horloge, fenêtre ouverte ou non : c'est ainsi qu'elle voit passer
+        // minuit.
+        let now = self.pact_clock.monotonic_ms(entry.time());
         let Some(expires_at) = self.pact_window_expires_at_ms else {
             return;
         };
-        if time_of_day_ms(entry.time()).is_some_and(|ms| ms > expires_at) {
+        if now.is_some_and(|ms| ms > expires_at) {
             self.flush_pending_pact_batch(ctx, sync_events);
         }
     }
@@ -1610,7 +1617,9 @@ impl SessionState {
     /// (`add_to_pact_batch`), pour ne pas couper un lot qui s'étale sur plus que la fenêtre.
     /// Miroir d'`openOrExtendPactWindow`.
     fn open_or_extend_pact_window(&mut self, time: &str) {
-        if let Some(time_ms) = time_of_day_ms(time) {
+        // La ligne courante a déjà nourri l'horloge (`check_pact_window_expiry`, en tête
+        // d'`apply`) : la relire ne compte aucun jour de plus.
+        if let Some(time_ms) = self.pact_clock.monotonic_ms(time) {
             self.pact_window_expires_at_ms = Some(time_ms + PACT_EXTRACTION_WINDOW_MS);
         }
     }
@@ -2900,6 +2909,10 @@ impl Engine {
                     tracing::warn!(fight_id, %err, "le parser n'a pas pu oublier ce combat");
                 }
             }
+            // Une extraction de pacte ne survit pas au client fermé (incident du 2026-11-28 : une
+            // fenêtre ouverte juste avant « UI Closed » captait le butin des combats du
+            // surlendemain) — son lot part tel quel, la fenêtre se ferme.
+            self.flush_pact_window(batch.is_initial_load);
             run_start = index + 1;
         }
         let run = self.parser.parse_lines(&batch.lines[run_start..])?;
@@ -2965,6 +2978,22 @@ impl Engine {
         CLIENT_CUT_MARKERS
             .iter()
             .any(|marker| line.contains(marker))
+    }
+
+    /// Committe le lot d'extraction de pacte en cours et ferme sa fenêtre — à une coupure du
+    /// client (voir `is_client_cut_line`).
+    fn flush_pact_window(&mut self, is_initial_load: bool) {
+        let game_server = self.current_game_server();
+        let ctx = ApplyContext {
+            roster: self.roster.as_ref(),
+            catalog: self.catalog.as_deref(),
+            dungeons: self.dungeons.as_deref(),
+            game_server: game_server.as_deref(),
+            in_initial_sweep: is_initial_load,
+        };
+        let mut events = Vec::new();
+        self.state.flush_pending_pact_batch(ctx, &mut events);
+        self.pending_sync_events.extend(events);
     }
 
     /// Heure `HH:MM:SS,mmm` d'une ligne brute de `wakfu.log` (` INFO 22:40:59,637 [...] - ...`),

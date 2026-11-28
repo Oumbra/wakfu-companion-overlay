@@ -961,9 +961,12 @@ struct App {
     standalone: bool,
 }
 
-/// L'icône de zone de notification (`tray-icon`, même auteurs que `global-hotkey`) et les quatre
-/// entrées de son menu — gardées pour reconnaître leurs clics (`MenuEvent::id`) et pour activer
-/// ou griser « Options » et « Déconnecter » selon qu'un compte est lié (voir `sync_tray_menu`).
+/// L'icône de zone de notification (`tray-icon`, même auteurs que `global-hotkey`) et les
+/// entrées de son menu — gardées pour reconnaître leurs clics (`MenuEvent::id`).
+///
+/// **Depuis le 2026-11-28** : Historique, Paramètres, Mise à jour, À propos, séparateur, Quitter
+/// (« À propos » remplace « Se connecter » / « Se déconnecter »). L'historique ci-dessous dit
+/// d'où vient chaque entrée.
 ///
 /// **Menu validé par l'utilisateur (2026-09-14)** : Options / Déconnecter / Quitter, rien d'autre
 /// — puis **« Mise à jour » ajoutée après « Options » à sa demande (2026-09-15)** : un clic lance
@@ -982,11 +985,10 @@ struct TrayMenu {
     options: MenuItem,
     history: MenuItem,
     update: MenuItem,
-    disconnect: MenuItem,
+    /// « À propos » (2026-11-28) — remplace « Se connecter » / « Se déconnecter » : voir
+    /// `App::open_about`.
+    about: MenuItem,
     quit: MenuItem,
-    /// Dernier état appliqué à « Options » et « Déconnecter » — évite un aller-retour Win32 par
-    /// tick quand rien n'a changé.
-    enabled_for_account: bool,
 }
 
 /// Écrit une durée d'alerte dans le champ de l'onglet « Alertes » — sans décimale inutile, et à la
@@ -1356,7 +1358,6 @@ impl App {
                 }
             }
         }
-        self.sync_tray_menu(connected);
     }
 
     /// Crée la fenêtre de connexion (`OverlayKind::Login`, `panels::login`) : une **fenêtre
@@ -1484,19 +1485,20 @@ impl App {
             return;
         }
         let menu = Menu::new();
-        // Toutes les entrées naissent actives ; celle du compte dit « Se connecter » tant
-        // qu'aucun compte n'est lié (voir `sync_tray_menu`).
-        let options = MenuItem::new("Paramètres", true, None);
+        // **Ordre et séparateur** (2026-11-28, demande utilisateur) : Historique, Paramètres,
+        // Mise à jour, À propos d'un bloc, un seul séparateur, puis Quitter. « À propos »
+        // remplace « Se connecter » / « Se déconnecter » : l'historique est local, le compte ne
+        // se règle plus depuis ce menu.
         let history = MenuItem::new("Historique", true, None);
+        let options = MenuItem::new("Paramètres", true, None);
         let update = MenuItem::new("Mise à jour", true, None);
-        let disconnect = MenuItem::new("Se connecter", true, None);
+        let about = MenuItem::new("À propos", true, None);
         let quit = MenuItem::new("Quitter", true, None);
         if let Err(err) = menu.append_items(&[
-            &options,
             &history,
+            &options,
             &update,
-            &PredefinedMenuItem::separator(),
-            &disconnect,
+            &about,
             &PredefinedMenuItem::separator(),
             &quit,
         ]) {
@@ -1519,38 +1521,52 @@ impl App {
         {
             Ok(tray) => {
                 tracing::info!(
-                    "[zone de notification] icône posée — menu Options / Mise à jour / Déconnecter / Quitter."
+                    "[zone de notification] icône posée — menu Historique / Paramètres / Mise à jour / À propos / Quitter."
                 );
                 self.tray = Some(TrayMenu {
                     _icon: tray,
                     options,
                     history,
                     update,
-                    disconnect,
+                    about,
                     quit,
-                    enabled_for_account: false,
                 });
             }
             Err(err) => tracing::warn!("[zone de notification] icône refusée : {err}"),
         }
     }
 
-    /// Active ou grise « Options » et « Déconnecter » selon qu'un compte est lié — appelé à
-    /// chaque tick par `sync_session_windows`, effectif seulement à la transition.
-    fn sync_tray_menu(&mut self, connected: bool) {
-        if let Some(tray) = &mut self.tray {
-            if tray.enabled_for_account != connected {
-                // **Plus aucune entrée grisée** (2026-09-22) : « Paramètres » ouvre la Carte, dont
-                // cinq sections sur neuf se règlent sans compte, et « Déconnecter » devient
-                // « Se connecter » plutôt que de s'éteindre — une entrée grisée sans explication
-                // n'apprend rien, et c'est le seul menu de l'overlay.
-                tray.disconnect.set_text(if connected {
-                    "Se déconnecter"
-                } else {
-                    "Se connecter"
-                });
-                tray.enabled_for_account = connected;
+    /// **Entrée « À propos »** (2026-11-28, demande utilisateur) : en jeu, la fenêtre Options sur
+    /// son onglet À propos ; hors jeu, la fenêtre de l'overlay (la Carte) sur son écran À propos.
+    fn open_about(&mut self, event_loop: &ActiveEventLoop) {
+        let in_game = self.session_ready()
+            && self.windows.values().any(|w| {
+                !w.is_detached()
+                    && matches!(
+                        w.kind,
+                        OverlayKind::Combat | OverlayKind::Watchlist | OverlayKind::Recap
+                    )
+            });
+        if in_game {
+            tracing::info!(">>> À propos (zone de notification) — fenêtre Options.");
+            if let Some(options) = self
+                .windows
+                .values_mut()
+                .find(|w| w.kind == OverlayKind::Options)
+            {
+                if let Some(state) = options.options_state.as_mut() {
+                    state.tab = options_modal::OptionsTab::APropos;
+                }
+                options.window.focus_window();
+            } else {
+                self.open_options_modal(event_loop, None, options_modal::OptionsTab::APropos);
             }
+        } else {
+            tracing::info!(">>> À propos (zone de notification) — fenêtre de l'overlay.");
+            self.login_dismissed = false;
+            self.account_card = true;
+            self.sync_session_windows(event_loop);
+            self.focus_card(panels::login::CardPanel::About, None);
         }
     }
 
@@ -1807,6 +1823,20 @@ impl App {
                 test.log_memory(label);
                 Vec::new()
             }
+            Step::Alt(held) => {
+                test.log(if *held {
+                    "Alt maintenu"
+                } else {
+                    "Alt relâché"
+                });
+                // egui garde les touches de modification jusqu'au changement suivant.
+                let modifiers = if *held {
+                    egui::Modifiers::ALT
+                } else {
+                    egui::Modifiers::NONE
+                };
+                vec![vec![egui::Event::ModifiersChanged(modifiers)]]
+            }
             Step::Pause(duration) => {
                 test.delay(*duration);
                 event_loop.set_control_flow(ControlFlow::WaitUntil(test.next_at()));
@@ -1828,6 +1858,7 @@ impl App {
                 | Step::Type(_)
                 | Step::Scroll { .. }
                 | Step::Capture(_)
+                | Step::Alt(_)
         );
         if needs_window && history_id.is_none() {
             test.fail(format!(
@@ -1915,28 +1946,6 @@ impl App {
         self.focus_card(panels::login::CardPanel::Settings, None);
     }
 
-    /// **Entrée « Déconnecter »** — elle envoyait `AuthCommand::Disconnect` sans rien demander
-    /// (2026-09-22, retour utilisateur). Elle ouvre maintenant la Carte sur son écran de compte,
-    /// la question par-dessus, et « Annuler » y laisse l'utilisateur.
-    fn open_disconnect_card(&mut self, event_loop: &ActiveEventLoop) {
-        tracing::info!(">>> Déconnexion demandée (zone de notification) — confirmation.");
-        self.login_dismissed = false;
-        self.account_card = true;
-        self.sync_session_windows(event_loop);
-        self.focus_card(
-            panels::login::CardPanel::None,
-            Some(panels::login::CardConfirm::Disconnect),
-        );
-    }
-
-    /// **Entrée « Se connecter »** — ce que devient « Déconnecter » quand aucun compte n'est lié.
-    fn open_login_card(&mut self, event_loop: &ActiveEventLoop) {
-        tracing::info!(">>> Écran de connexion demandé (zone de notification).");
-        self.login_dismissed = false;
-        self.sync_session_windows(event_loop);
-        self.focus_card(panels::login::CardPanel::None, None);
-    }
-
     /// Pose la Carte sur l'écran demandé et la met au premier plan.
     fn focus_card(
         &mut self,
@@ -1991,13 +2000,8 @@ impl App {
                 launch_history_process("zone de notification");
             } else if event.id == *tray.update.id() {
                 self.open_manual_update_window(event_loop);
-            } else if event.id == *tray.disconnect.id() {
-                // Une entrée, deux destinations selon l'état du compte — voir `sync_tray_menu`.
-                if self.auth_status.load().is_connected() {
-                    self.open_disconnect_card(event_loop);
-                } else {
-                    self.open_login_card(event_loop);
-                }
+            } else if event.id == *tray.about.id() {
+                self.open_about(event_loop);
             } else if event.id == *tray.quit.id() {
                 logging::log_session_end("Quitter (zone de notification)");
                 event_loop.exit();

@@ -51,6 +51,16 @@ impl ImportKind {
         }
     }
 
+    /// Table de la base locale.
+    pub(crate) fn table(self) -> &'static str {
+        match self {
+            ImportKind::Fights => "fights",
+            ImportKind::Purchases => "purchases",
+            ImportKind::Trades => "trades",
+            ImportKind::Pacts => "pact_extractions",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ImportKind::Fights => "combats",
@@ -271,6 +281,15 @@ impl HistoryStore {
         let tx = self.conn.transaction()?;
         let mut report = PageReport::default();
         for entry in page.entries {
+            // Supprimée à la main (`delete`) : l'import ne la recrée pas.
+            let deleted = match entry.get("clientKey").and_then(Value::as_str) {
+                Some(key) => crate::delete::is_deleted(&tx, kind.table(), key)?,
+                None => false,
+            };
+            if deleted {
+                report.present += 1;
+                continue;
+            }
             let written = match kind {
                 ImportKind::Fights => parse(entry).map(|e| import_fight(&tx, e)),
                 ImportKind::Purchases => parse(entry).map(|e| import_purchase(&tx, e)),

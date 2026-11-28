@@ -437,10 +437,6 @@ mod linux_main {
         /// Par où les clics du menu du tray arrivent, sondé sans bloquer comme `hotkey_events` —
         /// voir `handle_tray_menu`.
         tray_rx: Option<mpsc::Receiver<overlay_ui::linux_tray::TrayEvent>>,
-        /// Dernier état (connecté/non) communiqué au tray — évite d'invoquer `Handle::update`
-        /// (aller-retour vers le thread DBus du service) à chaque tick alors que rien n'a changé,
-        /// voir `sync_session_windows`.
-        tray_synced_connected: bool,
         /// Référentiel des donjons (noms des runs), publié par le thread Référentiel — lu par la
         /// fenêtre d'historique (`panels::history::HistoryHost`), comme
         /// `main.rs::App::dungeons`.
@@ -845,7 +841,6 @@ mod linux_main {
                 pairing_seen: false,
                 tray: None,
                 tray_rx: None,
-                tray_synced_connected: false,
                 dungeons,
                 history: None,
                 history_on_start: None,
@@ -1024,12 +1019,6 @@ mod linux_main {
                     }
                 }
             }
-            if let Some(tray) = &self.tray {
-                if self.tray_synced_connected != connected {
-                    overlay_ui::linux_tray::sync_tray_menu(tray, connected);
-                    self.tray_synced_connected = connected;
-                }
-            }
         }
 
         /// Pose l'icône de zone de notification — voir `overlay_ui::linux_tray::install_tray`,
@@ -1079,24 +1068,38 @@ mod linux_main {
             self.focus_card(panels::login::CardPanel::Settings, None);
         }
 
-        /// Voir `main.rs::App::open_disconnect_card`.
-        fn open_disconnect_card(&mut self, event_loop: &ActiveEventLoop) {
-            tracing::info!(">>> Déconnexion demandée (zone de notification) — confirmation.");
-            self.login_dismissed = false;
-            self.account_card = true;
-            self.sync_session_windows(event_loop);
-            self.focus_card(
-                panels::login::CardPanel::None,
-                Some(panels::login::CardConfirm::Disconnect),
-            );
-        }
-
-        /// Voir `main.rs::App::open_login_card`.
-        fn open_login_card(&mut self, event_loop: &ActiveEventLoop) {
-            tracing::info!(">>> Écran de connexion demandé (zone de notification).");
-            self.login_dismissed = false;
-            self.sync_session_windows(event_loop);
-            self.focus_card(panels::login::CardPanel::None, None);
+        /// Voir `main.rs::App::open_about` — en jeu, la fenêtre Options sur À propos ; hors jeu,
+        /// la Carte sur son écran À propos.
+        fn open_about(&mut self, event_loop: &ActiveEventLoop) {
+            let in_game = self.session_ready()
+                && self.windows.values().any(|w| {
+                    !w.is_detached()
+                        && matches!(
+                            w.kind,
+                            OverlayKind::Combat | OverlayKind::Watchlist | OverlayKind::Recap
+                        )
+                });
+            if in_game {
+                tracing::info!(">>> À propos (zone de notification) — fenêtre Options.");
+                if let Some(options) = self
+                    .windows
+                    .values_mut()
+                    .find(|w| w.kind == OverlayKind::Options)
+                {
+                    if let Some(state) = options.options_state.as_mut() {
+                        state.tab = options_modal::OptionsTab::APropos;
+                    }
+                    options.window.focus_window();
+                } else {
+                    self.open_options_modal(event_loop, None, options_modal::OptionsTab::APropos);
+                }
+            } else {
+                tracing::info!(">>> À propos (zone de notification) — fenêtre de l'overlay.");
+                self.login_dismissed = false;
+                self.account_card = true;
+                self.sync_session_windows(event_loop);
+                self.focus_card(panels::login::CardPanel::About, None);
+            }
         }
 
         /// Voir `main.rs::App::focus_card`.
@@ -1147,14 +1150,8 @@ mod linux_main {
                     overlay_ui::linux_tray::TrayEvent::ManualUpdate => {
                         self.open_manual_update_window(event_loop);
                     }
-                    overlay_ui::linux_tray::TrayEvent::Account => {
-                        // Une entrée, deux destinations selon l'état du compte — voir
-                        // `linux_tray::LinuxTray::menu`.
-                        if self.auth_status.load().is_connected() {
-                            self.open_disconnect_card(event_loop);
-                        } else {
-                            self.open_login_card(event_loop);
-                        }
+                    overlay_ui::linux_tray::TrayEvent::About => {
+                        self.open_about(event_loop);
                     }
                     overlay_ui::linux_tray::TrayEvent::Quit => {
                         logging::log_session_end("Quitter (zone de notification)");

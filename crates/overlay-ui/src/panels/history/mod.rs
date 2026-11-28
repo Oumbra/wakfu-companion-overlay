@@ -16,6 +16,7 @@ pub mod pactes;
 pub mod pager;
 pub mod reattribution;
 pub mod recap;
+pub mod suppression;
 
 use chrono::NaiveDate;
 use egui::{Sense, Ui};
@@ -275,6 +276,8 @@ pub struct HistoryWindowState {
     pub corrections: corrections::CorrectionState,
     /// Le choix de la classe d'un allié ou du lanceur d'un sort, s'il est ouvert.
     pub reattribution: reattribution::ReattributionState,
+    /// Le mode suppression caché (Alt maintenu cinq secondes).
+    pub suppression: suppression::DeleteState,
 }
 
 impl HistoryWindowState {
@@ -486,20 +489,22 @@ pub(crate) fn paint_remote_icon(
     icon: &overlay_engine::IconRef,
     store: &RemoteIconStore,
     textures: &mut RemoteIconTextures,
-) {
-    if let Some(texture) = textures.resolve(ui.ctx(), store, icon) {
-        // Proportions gardées, image centrée (`object-fit: contain` du site) : une illustration
-        // de donjon est en paysage, une icône de monstre carrée.
-        let size = texture.size_vec2();
-        let scale = (rect.width() / size.x).min(rect.height() / size.y);
-        let drawn = egui::Rect::from_center_size(rect.center(), size * scale);
-        painter.image(
-            texture.id(),
-            drawn,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-    }
+) -> Option<egui::Rect> {
+    let pixels = rect.size() * ui.ctx().pixels_per_point();
+    let texture = textures.resolve_fit(ui.ctx(), store, icon, pixels)?;
+    // Proportions gardées, image centrée (`object-fit: contain` du site) : une illustration de
+    // donjon est en paysage, une icône de monstre carrée.
+    let size = texture.size_vec2();
+    let scale = (rect.width() / size.x).min(rect.height() / size.y);
+    let drawn = egui::Rect::from_center_size(rect.center(), size * scale);
+    painter.image(
+        texture.id(),
+        drawn,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    // Le rectangle peint : un badge se pose sur l'image, pas sur sa place.
+    Some(drawn)
 }
 
 /// Comme [`paint_remote_icon`], mais l'image posée **en bas** de `rect` (tuiles de donjon du
@@ -512,7 +517,8 @@ pub(crate) fn paint_remote_icon_bottom(
     store: &RemoteIconStore,
     textures: &mut RemoteIconTextures,
 ) {
-    if let Some(texture) = textures.resolve(ui.ctx(), store, icon) {
+    let pixels = rect.size() * ui.ctx().pixels_per_point();
+    if let Some(texture) = textures.resolve_fit(ui.ctx(), store, icon, pixels) {
         let size = texture.size_vec2();
         let scale = (rect.width() / size.x).min(rect.height() / size.y);
         let drawn = size * scale;
@@ -551,6 +557,7 @@ pub fn show(
         .version(true)
         .log_name("historique")
         .show(ui);
+    suppression::track_alt(ui.ctx(), &mut state.suppression);
     let mut tabs = design::tabs(&mut state.tab).log_name("historique-onglets");
     for tab in HistoryTab::ALL {
         tabs = tabs.entry(tab, tab.label());
@@ -569,6 +576,23 @@ pub fn show(
     if reattribution::show(ui, &mut state.reattribution, ctx, textures) {
         state.invalidate();
     }
+    if let (Some(pending), Some(store)) = (suppression::confirm(ui, window_rect), ctx.store) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut deleted = 0;
+        for id in &pending.ids {
+            match store.delete_entry(pending.kind, *id, now_ms) {
+                Ok(true) => deleted += 1,
+                Ok(false) => {}
+                Err(err) => tracing::warn!(%err, "historique : suppression impossible"),
+            }
+        }
+        tracing::info!(
+            "[historique] {deleted} entrée(s) {:?} supprimée(s) à la main.",
+            pending.kind
+        );
+        state.invalidate();
+    }
+    suppression::paint_notice(ui, chrome.content);
     outcome.close = chrome.close;
     // Poignée de déplacement : la bannière, croix exceptée (elle garde ses clics).
     let close_reserve =
