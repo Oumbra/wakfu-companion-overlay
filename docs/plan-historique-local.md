@@ -315,8 +315,8 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
 - Fenêtre winit **normale** : niveau normal, icône dans la barre des tâches, redimensionnable,
   taille et position mémorisées. **Dans son propre processus** (décision du 2026-11-27, voir
   ci-dessous), pas à côté des fenêtres overlay.
-- Ouverte depuis la modale d'options, le menu de la zone de notification et un raccourci. Un
-  paramètre de page (`Récap`, `Combats`, `Achats`, `Échanges`, `Pactes` — l'ordre de la barre,
+- Ouverte depuis le bouton « Historique » du suivi, son raccourci et le menu de la zone de
+  notification. Un paramètre de page (`Récap`, `Combats`, `Achats`, `Échanges`, `Pactes` — l'ordre de la barre,
   Récap par défaut, décision du 2026-11-27) permet à l'overlay de l'ouvrir directement au bon
   endroit.
 - Navigation par onglets en haut. Pas de pied de page de liens légaux : ils sont au menu de l'icône
@@ -429,10 +429,11 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
   fois par seconde, **après** l'application de la liste du compte (qui l'écraserait sinon) : ajout
   en mode incrémental, doublon ignoré (même id, sinon même nom). Overlay fermé : la demande attend
   son prochain démarrage. Un avis bref confirme l'ajout dans la fenêtre.
-- **Trois portes** : entrée « Historique » de la zone de notification, raccourci
-  `Ctrl+Shift+H` (`ShortcutAction::History`, section « Overlay », Windows et Linux) et bouton
-  « Ouvrir l'historique » sous « Vos données » de l'onglet « À propos ». Le bouton « Détails » du
-  suivi et `Ctrl+Shift+S` ouvrent toujours le site.
+- **Trois portes** (décision du 2026-11-28) : entrée « Historique » de la zone de notification,
+  bouton du carré de contrôle du suivi et son raccourci `Ctrl+Shift+S`. Ce bouton et ce raccourci
+  ouvraient le site, qui ne servait qu'à consulter l'historique : ils ouvrent désormais la fenêtre
+  (bouton renommé « Historique », raccourci « Ouvrir l'historique », même clé de config
+  `details`), sous Windows comme sous Linux. Pas de raccourci ni de bouton supplémentaires.
 - Reste :
   - bouton « Récupérer mon historique en ligne » et sa progression (§8) : transitoire, il demande
     le jeton et l'uid dans le processus d'historique, qui n'a ni compte ni connexion ;
