@@ -590,6 +590,10 @@ pub fn spawn_engine_thread(
             // Une relecture demandée avant ça (`ChangeLogPath`, chien de garde) vide ce qui est
             // retenu : le nouveau watcher relit le fichier depuis sa première ligne.
             let mut account_settings_applied = false;
+            // Demandes de suivi déposées par la fenêtre d'historique (`watch_requests`), relues
+            // au plus une fois par seconde.
+            let watch_requests_path = overlay_engine::watch_requests::default_path();
+            let mut watch_requests_checked = std::time::Instant::now();
             let mut deferred_batches: std::collections::VecDeque<overlay_ingest::LineBatch> =
                 std::collections::VecDeque::new();
             // Lots à traiter AVANT de relire le canal du watcher — remplis d'un coup par le premier
@@ -863,6 +867,33 @@ pub fn spawn_engine_thread(
                         let _ = sync_tx.send(SyncCommand::SyncWatchlist(entries));
                     }
                     let _ = proxy.send_event(UserEvent::NewSnapshot);
+                }
+                // **Suivre depuis la fenêtre d'historique** (2026-11-28) : pas avant la liste du
+                // compte, qui la remplacerait (`WatchlistState::merge_config`) et perdrait l'ajout.
+                if account_settings_applied
+                    && watch_requests_checked.elapsed() >= std::time::Duration::from_secs(1)
+                {
+                    watch_requests_checked = std::time::Instant::now();
+                    let requests = overlay_engine::watch_requests::take(&watch_requests_path);
+                    if let Some(definitions) = overlay_engine::watch_requests::merge(
+                        engine.watchlist_entries(),
+                        &requests,
+                    ) {
+                        tracing::info!(
+                            demandes = requests.len(),
+                            entry_count = definitions.len(),
+                            "[suivi] éléments ajoutés depuis la fenêtre d'historique"
+                        );
+                        engine.set_watchlist_definitions(definitions, &[]);
+                        watchlist.store(Arc::new(engine.watchlist_entries().to_vec()));
+                        if let Some((group, entries)) = engine.drain_watchlist_definitions() {
+                            let _ = watchlist_definitions.send(WatchlistDefinitions { group, entries });
+                        }
+                        if let Some(entries) = engine.drain_watchlist_sync() {
+                            let _ = sync_tx.send(SyncCommand::SyncWatchlist(entries));
+                        }
+                        let _ = proxy.send_event(UserEvent::NewSnapshot);
+                    }
                 }
                 let current_catalog = catalog.load_full();
                 let already_seen = last_seen_catalog

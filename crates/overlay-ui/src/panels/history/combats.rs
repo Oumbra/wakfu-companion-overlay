@@ -1961,18 +1961,24 @@ fn participants_column(
             None => value != 0,
         };
         let open = has_detail && detail.open_participants.contains(&key);
-        // Un allié se clique aussi sans détail : son clic droit choisit sa classe.
-        let mut response = ui.interact(
-            row,
-            ui.id().with(("historique.combattant", &key)),
-            if has_detail || participant.is_ally {
-                Sense::click()
+        // Toute ligne se clique, même sans détail : le clic droit choisit la classe d'un allié
+        // et suit un ennemi (`onContextMenu` du site), ce que dit l'infobulle.
+        let mut response = ui
+            .interact(
+                row,
+                ui.id().with(("historique.combattant", &key)),
+                Sense::click(),
+            )
+            .on_hover_text(if participant.is_ally {
+                "Clic droit pour changer la classe/sexe"
             } else {
-                Sense::hover()
-            },
-        );
+                "Clic droit pour suivre"
+            });
         if has_detail {
             response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if !participant.is_ally && response.secondary_clicked() {
+            follow_enemy(ui.ctx(), participant, ctx);
         }
         if participant.is_ally && response.secondary_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -2244,6 +2250,27 @@ fn paint_spells(
         top += SPELL_ROW;
     }
     top
+}
+
+/// Suit l'ennemi `participant` (`addWatchedEnemy` du site) : la demande part à l'overlay, qui
+/// tient la liste suivie (`overlay_engine::watch_requests`).
+fn follow_enemy(egui_ctx: &egui::Context, participant: &ParticipantRow, ctx: &HistoryContext<'_>) {
+    let Some(path) = ctx.watch_requests else {
+        return;
+    };
+    tracing::info!(">>> clic historique.suivre {}", participant.name);
+    let request = overlay_engine::watch_requests::WatchRequest {
+        kind: overlay_engine::watchlist::WatchlistKind::Enemy,
+        name: participant.name.clone(),
+        catalog_id: participant.monster_id,
+    };
+    match overlay_engine::watch_requests::push(path, request) {
+        Ok(()) => super::notify(egui_ctx, format!("{} ajouté au suivi.", participant.name)),
+        Err(err) => {
+            tracing::warn!(%err, "historique : demande de suivi non déposée");
+            super::notify(egui_ctx, "Impossible d'ajouter au suivi.");
+        }
+    }
 }
 
 /// Les autres combattants de `everyone`, vers qui réattribuer un sort de `from` : rang `#i` dès

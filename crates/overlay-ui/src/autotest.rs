@@ -290,6 +290,15 @@ pub fn history_scenario() -> Vec<Step> {
                 },
                 Step::Pause(Duration::from_secs(1)),
                 Step::Capture("combats-classe-choisie"),
+                // Clic droit sur un ennemi : suivi. La demande tombe dans le dossier de l'essai, à côté
+                // de la copie de la base, jamais dans la liste réelle.
+                Step::RightClick {
+                    x: 650.0,
+                    y: 385.0,
+                    label: "suivre royal skouale",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Capture("combats-suivi"),
                 // La vue « Tour » du combat déplié.
                 Step::Click {
                     x: 591.0,
@@ -731,7 +740,7 @@ mod tests {
                 .iter()
                 .filter(|s| matches!(s, Step::Capture(_)))
                 .count(),
-            34
+            35
         );
     }
 
