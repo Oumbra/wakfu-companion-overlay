@@ -2909,6 +2909,10 @@ impl Engine {
                     tracing::warn!(fight_id, %err, "le parser n'a pas pu oublier ce combat");
                 }
             }
+            // Une extraction de pacte ne survit pas au client fermé (incident du 2026-11-28 : une
+            // fenêtre ouverte juste avant « UI Closed » captait le butin des combats du
+            // surlendemain) — son lot part tel quel, la fenêtre se ferme.
+            self.flush_pact_window(batch.is_initial_load);
             run_start = index + 1;
         }
         let run = self.parser.parse_lines(&batch.lines[run_start..])?;
@@ -2974,6 +2978,22 @@ impl Engine {
         CLIENT_CUT_MARKERS
             .iter()
             .any(|marker| line.contains(marker))
+    }
+
+    /// Committe le lot d'extraction de pacte en cours et ferme sa fenêtre — à une coupure du
+    /// client (voir `is_client_cut_line`).
+    fn flush_pact_window(&mut self, is_initial_load: bool) {
+        let game_server = self.current_game_server();
+        let ctx = ApplyContext {
+            roster: self.roster.as_ref(),
+            catalog: self.catalog.as_deref(),
+            dungeons: self.dungeons.as_deref(),
+            game_server: game_server.as_deref(),
+            in_initial_sweep: is_initial_load,
+        };
+        let mut events = Vec::new();
+        self.state.flush_pending_pact_batch(ctx, &mut events);
+        self.pending_sync_events.extend(events);
     }
 
     /// Heure `HH:MM:SS,mmm` d'une ligne brute de `wakfu.log` (` INFO 22:40:59,637 [...] - ...`),

@@ -209,6 +209,88 @@ fn une_fenetre_de_la_veille_ne_capte_pas_le_butin_du_lendemain() {
     let _ = std::fs::remove_dir_all(&store_dir);
 }
 
+/// Le vrai déroulé du 2026-11-28 : WALKON et ramassage, client fermé (« UI Closed ») trois
+/// secondes après, relancé le lendemain à 14:26 — neuf heures « plus tôt » en heure du jour —,
+/// puis un combat le soir. La coupure ferme la fenêtre ; le butin du soir revient au combat.
+#[test]
+fn le_client_ferme_clot_la_fenetre_de_pacte() {
+    let (mut engine, store_dir) = moteur("coupure");
+    const WALKON_VEILLE: &str = " INFO 23:23:13,629 [AWT-EventQueue-0] (bFj:68) - Action [WALKON] performed on interactive element : 35386";
+    const RAMASSE_VEILLE: &str = " INFO 23:23:25,189 [AWT-EventQueue-0] (aOr:174) - [Information (jeu)] Vous avez ramassé 1x Costume d'Incarnam .";
+    const FERMETURE: &str = " INFO 23:23:28,698 [AWT-EventQueue-0] (aTP:673) - Sending DisconnectionMessage to Servers. Reason : {UI Closed}";
+    const DEMARRAGE: &str = " INFO 14:26:08,569 [main] (com.ankamagames.wakfu.client.WakfuClient:312) - Configuration loaded for region WESTERN (by country detection for null): config.properties";
+    const CREATION_SOIR: &str =
+        " INFO 22:46:14,676 [AWT-EventQueue-0] (aVZ:47) - CREATION DU COMBAT";
+    const MONSTRE_SOIR: &str = " INFO 22:46:14,700 [AWT-EventQueue-0] (faw:1405) - [_FL_] fightId=1616086740 Bouftou breed : 2335 [-1706442036778922] isControlledByAI=true obstacleId : -1 join the fight at {Point3 : (0, -14, 0)}";
+    const ALLIE_SOIR: &str = " INFO 22:46:14,800 [AWT-EventQueue-0] (faw:1405) - [_FL_] fightId=1616086740 Oumbra breed : 4 [90000007] isControlledByAI=false obstacleId : -1 join the fight at {Point3 : (1, -16, 0)}";
+    const BUTIN_SOIR: &str = " INFO 22:46:24,846 [AWT-EventQueue-0] (aOr:174) - [Information (jeu)] Vous avez ramassé 1x Boufmarteau .";
+    const FIN_SOIR: &str =
+        " INFO 22:46:27,000 [AWT-EventQueue-0] (aWF:91) - [FIGHT] End fight with id 1616086740";
+    engine
+        .ingest_batch(&lot(&[
+            WALKON_VEILLE,
+            RAMASSE_VEILLE,
+            FERMETURE,
+            DEMARRAGE,
+            CREATION_SOIR,
+            MONSTRE_SOIR,
+            ALLIE_SOIR,
+            BUTIN_SOIR,
+            FIN_SOIR,
+        ]))
+        .expect("ingestion");
+
+    let evenements = engine.drain_sync_events();
+    assert_eq!(
+        butin_du_combat(&evenements),
+        vec![(Some("Boufmarteau"), 1)],
+        "le butin du soir revient au combat"
+    );
+    let extraction = evenements
+        .iter()
+        .find(|event| event.kind == HistoryEventKind::Pact)
+        .expect("le lot de la veille est committé à la fermeture du client");
+    assert_eq!(extraction.signature, "23:23:25,189|costume d'incarnamx1");
+
+    let _ = std::fs::remove_dir_all(&store_dir);
+}
+
+/// Même déroulé sans ligne de coupure : le recul de neuf heures suffit à compter un nouveau jour.
+#[test]
+fn un_recul_de_neuf_heures_est_un_nouveau_jour() {
+    let (mut engine, store_dir) = moteur("recul");
+    const WALKON_VEILLE: &str = " INFO 23:23:13,629 [AWT-EventQueue-0] (bFj:68) - Action [WALKON] performed on interactive element : 35386";
+    const RAMASSE_VEILLE: &str = " INFO 23:23:25,189 [AWT-EventQueue-0] (aOr:174) - [Information (jeu)] Vous avez ramassé 1x Costume d'Incarnam .";
+    const APRES_MIDI: &str = " INFO 14:26:10,000 [AWT-EventQueue-0] (aOr:174) - [Information (combat)] Sac à patates: -10 025 PV (Feu)";
+    const CREATION_SOIR: &str =
+        " INFO 22:46:14,676 [AWT-EventQueue-0] (aVZ:47) - CREATION DU COMBAT";
+    const MONSTRE_SOIR: &str = " INFO 22:46:14,700 [AWT-EventQueue-0] (faw:1405) - [_FL_] fightId=1616086740 Bouftou breed : 2335 [-1706442036778922] isControlledByAI=true obstacleId : -1 join the fight at {Point3 : (0, -14, 0)}";
+    const ALLIE_SOIR: &str = " INFO 22:46:14,800 [AWT-EventQueue-0] (faw:1405) - [_FL_] fightId=1616086740 Oumbra breed : 4 [90000007] isControlledByAI=false obstacleId : -1 join the fight at {Point3 : (1, -16, 0)}";
+    const BUTIN_SOIR: &str = " INFO 22:46:24,846 [AWT-EventQueue-0] (aOr:174) - [Information (jeu)] Vous avez ramassé 1x Boufmarteau .";
+    const FIN_SOIR: &str =
+        " INFO 22:46:27,000 [AWT-EventQueue-0] (aWF:91) - [FIGHT] End fight with id 1616086740";
+    engine
+        .ingest_batch(&lot(&[
+            WALKON_VEILLE,
+            RAMASSE_VEILLE,
+            APRES_MIDI,
+            CREATION_SOIR,
+            MONSTRE_SOIR,
+            ALLIE_SOIR,
+            BUTIN_SOIR,
+            FIN_SOIR,
+        ]))
+        .expect("ingestion");
+
+    let evenements = engine.drain_sync_events();
+    assert_eq!(butin_du_combat(&evenements), vec![(Some("Boufmarteau"), 1)]);
+    assert!(evenements
+        .iter()
+        .any(|event| event.kind == HistoryEventKind::Pact));
+
+    let _ = std::fs::remove_dir_all(&store_dir);
+}
+
 /// La fenêtre expirée, un ramassage redevient du butin de combat ordinaire — sans quoi un seul
 /// WALKON contaminerait tout le reste de la session.
 #[test]
