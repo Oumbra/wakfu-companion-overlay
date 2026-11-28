@@ -6,13 +6,14 @@
 //!
 //! **Ce qui vit ici, et ce qui n'y vit pas** : la config locale porte ce qui dépend de la MACHINE
 //! (un chemin de fichier) ou de la fenêtre de jeu qu'on a sous les yeux (l'encombrement de
-//! l'overlay à l'écran). Tout ce qui appartient au JOUEUR — liste suivie, profil d'alertes —
-//! passe par le compte (`overlay_sync::client::fetch_settings`), jamais par ce fichier.
+//! l'overlay à l'écran). Le roster, le profil d'alertes et les recherches de chat vivent dans les
+//! réglages locaux (`overlay_engine::local_settings`, `local-settings.json`) — sur le compte
+//! jusqu'au 2026-11-29, recopiés une fois à la première connexion de cette version.
 //!
 //! **Une exception, assumée (2026-09-30) : les groupes d'éléments suivis**
-//! ([`WatchlistGroupsConfig`]). Le compte ne connaît qu'une liste suivie — celle du groupe actif —
-//! et le modèle de ses réglages ne doit pas changer : les groupes inactifs n'ont donc nulle part
-//! ailleurs où vivre. Leurs compteurs, eux, restent dans le fichier de compteurs du moteur
+//! ([`WatchlistGroupsConfig`]). Le compte ne connaissait qu'une liste suivie — celle du groupe
+//! actif — et les groupes n'avaient nulle part ailleurs où vivre ; depuis le 2026-11-29, la liste
+//! active vit ici aussi, seule source au démarrage. Leurs compteurs, eux, restent dans le fichier de compteurs du moteur
 //! (`watchlist-counts.json`, rangés par groupe) : ils changent à chaque ramassage, ce fichier-ci
 //! à la validation d'une fenêtre.
 //!

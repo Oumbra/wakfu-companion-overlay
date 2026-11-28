@@ -7,22 +7,14 @@
 //!
 //! ## L'overlay ÉCRIT ici depuis le 2026-09-12
 //!
-//! Jusque-là ce module était en lecture seule (« pas de UI d'édition côté overlay pour cette
-//! itération, seulement sur le web ») : l'onglet « Alertes » de la fenêtre Options n'était qu'une
-//! entrée de menu désactivée. Il a maintenant son contenu, donc ce module porte aussi les
-//! mutations — ajout, retrait, bascule, durée du toast, fermeture manuelle — et la reconstruction
-//! de l'objet à renvoyer au compte.
+//! L'onglet « Alertes » de la fenêtre Options édite ce profil : ce module porte donc aussi les
+//! mutations — ajout, retrait, bascule, durée du toast, fermeture manuelle — et les trois champs
+//! à enregistrer ([`AlertProfile::settings_fields`]).
 //!
-//! **L'écriture est PARTIELLE depuis le 2026-09-19** (constat C9 de `docs/analyse-rgpd.md`,
-//! minimisation) : l'entrée du `PATCH` porte `patch` au lieu de `value`, et le serveur fusionne
-//! champ par champ (`server/settings/patch.ts`, dépôt `wakfu-companion`). L'overlay n'envoie donc
-//! que les trois champs qu'il possède — [`AlertProfile::patch_fields`] — et le reste de la clé
-//! `profile` (pseudo, avatar, mode d'affichage des personnages, qu'il n'affiche nulle part) n'a
-//! plus à transiter par lui : ni reçu et conservé en mémoire, ni renvoyé.
-//!
-//! Jusque-là, le serveur remplaçant la valeur ENTIÈRE de la clé, la réécriture repartait de
-//! l'objet brut reçu au `GET` pour n'en remplacer que ces trois champs — un objet reconstruit de
-//! mémoire aurait effacé le pseudo et l'avatar du compte.
+//! Jusqu'au 2026-11-29, ces champs partaient au compte web par un correctif partiel
+//! (`PATCH /api/v1/settings`, constat C9 de `docs/analyse-rgpd.md`). Depuis, ils vivent dans les
+//! réglages locaux (`crate::local_settings`), sous la clé `profile`, dans la forme que le compte
+//! leur donnait — le profil du compte n'est plus lu qu'une fois, pour être recopié en local.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,11 +102,11 @@ pub struct LootAlert {
     pub sound_enabled: bool,
 }
 
-/// Tout ce que la clé `profile` du compte porte d'alertes — la liste des objets **et** les deux
+/// Tout ce que la clé `profile` des réglages porte d'alertes — la liste des objets **et** les deux
 /// réglages du toast.
 ///
 /// Les trois vont ensemble parce qu'ils voyagent ensemble : ils sont réglés sur le même écran et
-/// écrits par le même `PATCH`. Les séparer en trois types ferait porter à l'appelant la charge de
+/// enregistrés ensemble. Les séparer en trois types ferait porter à l'appelant la charge de
 /// les réunir au moment d'écrire, et c'est exactement là qu'on oublie un champ.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlertProfile {
@@ -269,36 +261,17 @@ impl AlertProfile {
         find_enabled_sound_item(&self.sound_items, item_name)
     }
 
-    /// Les trois champs d'alerte, tels que le correctif `profile` d'un `PATCH /api/v1/settings`
-    /// les porte — voir la doc de module : le serveur fusionne champ par champ, tout ce qui n'est
-    /// pas ici (pseudo, avatar, mode d'affichage) reste tel quel sur le compte. `soundItems` est
-    /// remplacé en bloc (pas de fusion récursive côté serveur), et c'est le comportement voulu :
-    /// c'est la liste entière que l'onglet « Alertes » édite.
-    pub fn patch_fields(&self) -> Value {
+    /// Les trois champs d'alerte, tels que les réglages locaux les enregistrent sous la clé
+    /// `profile` — la forme que [`AlertProfile::from_settings_json`] relit. Le reste de l'ancien
+    /// profil du compte (pseudo, avatar, mode d'affichage), que l'overlay n'affiche nulle part,
+    /// n'est pas repris.
+    pub fn settings_fields(&self) -> Value {
         serde_json::json!({
             "soundItems": self.sound_items,
             "alertDurationSeconds": self.duration_seconds,
             "alertManualClose": self.manual_close,
         })
     }
-}
-
-/// Construit l'entrée `PATCH /api/v1/settings` (`{ key, patch, updatedAt }`) pour la clé
-/// `"profile"` — symétrique de [`AlertProfile::from_settings_json`], et jumeau de
-/// `watchlist::watchlist_patch_entry` (qui, lui, envoie une `value` entière : une liste plate n'a
-/// pas de sous-clé à fusionner).
-///
-/// `fields` est le correctif produit par [`AlertProfile::patch_fields`] : le serveur le fusionne
-/// dans la valeur en compte. `updatedAt` arbitre le « dernier écrivain gagne », horodaté à
-/// l'instant de l'appel — miroir de `RemoteUserDataRepository.sendPending()` côté web ; pour une
-/// fusion, le serveur exige de plus que la clé n'ait pas bougé depuis sa propre lecture, et
-/// renvoie sinon la version du compte dans `rejected` (voir `overlay_sync::client::patch_settings`).
-pub fn profile_patch_entry(fields: &Value) -> Value {
-    serde_json::json!({
-        "key": "profile",
-        "patch": fields,
-        "updatedAt": chrono::Utc::now().to_rfc3339(),
-    })
 }
 
 /// Borne une durée saisie, plancher et plafond compris — voir [`MAX_ALERT_DURATION_SECONDS`] pour
@@ -503,10 +476,9 @@ mod tests {
     }
 
     #[test]
-    fn le_correctif_ne_porte_que_les_trois_champs_d_alerte() {
-        // **Le test qui garde le pseudo et l'avatar de l'utilisateur.** Le serveur fusionne le
-        // correctif dans la valeur en compte : tout champ envoyé ici remplacerait le sien. Un
-        // objet reconstruit de mémoire avec `pseudo: ""` ou `avatarIndex: 0` les effacerait.
+    fn les_reglages_ne_portent_que_les_trois_champs_d_alerte() {
+        // Recopié du compte web, le profil ne garde que ce que l'overlay utilise : le pseudo et
+        // l'avatar ne sont pas repris dans les réglages locaux.
         let recu = serde_json::json!({
             "pseudo": "Oumbra",
             "avatarIndex": 12,
@@ -518,8 +490,8 @@ mod tests {
         });
         let mut profil = AlertProfile::from_settings_json(&serde_json::json!({ "profile": recu }));
         profil.manual_close = true;
-        let patch = profil.patch_fields();
-        let mut cles: Vec<&str> = patch
+        let champs = profil.settings_fields();
+        let mut cles: Vec<&str> = champs
             .as_object()
             .unwrap()
             .keys()
@@ -530,28 +502,17 @@ mod tests {
             cles,
             ["alertDurationSeconds", "alertManualClose", "soundItems"]
         );
-        assert_eq!(patch["alertManualClose"], true);
-        assert_eq!(patch["alertDurationSeconds"], 1.0);
-        assert_eq!(patch["soundItems"].as_array().map(Vec::len), Some(10));
-    }
-
-    #[test]
-    fn l_entree_du_patch_porte_un_correctif_et_jamais_une_valeur() {
-        // `value` et `patch` sont exclusifs côté serveur, et seul `patch` déclenche la fusion :
-        // une `value` effacerait le pseudo et l'avatar exactement comme avant le 2026-09-19.
-        let entree = profile_patch_entry(&AlertProfile::default().patch_fields());
-        assert_eq!(entree["key"], "profile");
-        assert!(entree["patch"].is_object());
-        assert!(entree.get("value").is_none());
-        assert!(entree["updatedAt"].is_string());
+        assert_eq!(champs["alertManualClose"], true);
+        assert_eq!(champs["alertDurationSeconds"], 1.0);
+        assert_eq!(champs["soundItems"].as_array().map(Vec::len), Some(10));
     }
 
     #[test]
     fn le_champ_is_default_part_bien_dans_le_json_ecrit() {
-        // Le web s'en sert pour masquer le bouton de suppression : l'omettre rendrait les dix
-        // objets protégés supprimables depuis le site après un enregistrement par l'overlay.
-        let patch = AlertProfile::default().patch_fields();
-        assert_eq!(patch["soundItems"][0]["isDefault"], true);
-        assert_eq!(patch["soundItems"][0]["enabled"], true);
+        // Relu par `from_settings_json` : l'omettre rendrait les dix objets protégés
+        // supprimables après un redémarrage.
+        let champs = AlertProfile::default().settings_fields();
+        assert_eq!(champs["soundItems"][0]["isDefault"], true);
+        assert_eq!(champs["soundItems"][0]["enabled"], true);
     }
 }

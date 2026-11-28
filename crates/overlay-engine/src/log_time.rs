@@ -232,9 +232,8 @@ pub fn utc_ms_from_civil(year: i64, month: i64, day: i64, ms_of_day: i64) -> i64
 }
 
 /// Inverse de [`format_iso_utc`] : `AAAA-MM-JJTHH:MM:SS[.fraction]Z` → ms époque Unix. `None`
-/// pour toute autre forme (décalage `+02:00`, champ hors bornes) — la file d'envoi s'en sert pour
-/// écarter une date que le serveur refuserait (`overlay_sync::queue`), et ne relit que ce que
-/// l'overlay a lui-même écrit.
+/// pour toute autre forme (décalage `+02:00`, champ hors bornes). Ne relit que ce que l'overlay
+/// a lui-même écrit.
 pub fn parse_iso_utc_ms(raw: &str) -> Option<i64> {
     let bytes = raw.as_bytes();
     if bytes.len() < 20

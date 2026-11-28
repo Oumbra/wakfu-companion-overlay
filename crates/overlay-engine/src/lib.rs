@@ -11,6 +11,7 @@ pub mod dungeon;
 pub mod dungeon_run;
 pub mod fight_store;
 pub mod history;
+pub mod local_settings;
 pub mod log_time;
 pub mod model;
 pub mod monster_family;
@@ -29,8 +30,8 @@ pub use catalog::{
 };
 pub use chat_alert::{
     channel_label, chat_filters_from_account_data, chat_filters_from_settings_json,
-    chat_filters_patch_entry, chat_filters_to_settings_json, matching_filter, ChatAlert,
-    ChatFilter, ChatFilterScope, CHAT_CHANNELS,
+    chat_filters_to_settings_json, matching_filter, ChatAlert, ChatFilter, ChatFilterScope,
+    CHAT_CHANNELS,
 };
 pub use dungeon::{DungeonEntry, DungeonIndex, WakfuDungeonType};
 pub use history::{
@@ -45,15 +46,13 @@ pub use model::{
 };
 pub use monster_family::{MonsterFamilyEntry, MonsterFamilyIndex};
 pub use profile::{
-    find_enabled_sound_item, find_sound_item, profile_patch_entry, AlertProfile, LootAlert,
-    SoundItemEntry, DEFAULT_ALERT_DURATION_SECONDS, DEFAULT_SOUND_ITEM_NAMES,
-    MAX_ALERT_DURATION_SECONDS, MIN_ALERT_DURATION_SECONDS,
+    find_enabled_sound_item, find_sound_item, AlertProfile, LootAlert, SoundItemEntry,
+    DEFAULT_ALERT_DURATION_SECONDS, DEFAULT_SOUND_ITEM_NAMES, MAX_ALERT_DURATION_SECONDS,
+    MIN_ALERT_DURATION_SECONDS,
 };
 pub use quickjs_engine::{EngineError, LogParserEngine};
 pub use recipe::{flatten_for_tracking, resolve_recipe, RecipeIngredient};
-pub use roster::{
-    roster_patch_entry, Gender, Roster, RosterAccount, RosterCharacter, RosterIndex, RosterPatch,
-};
+pub use roster::{Gender, Roster, RosterAccount, RosterCharacter, RosterIndex};
 pub use session::{
     Engine, FightSnapshot, FighterDamage, LootItem, SessionSnapshot, SessionTotals,
     SpellCastRecord, MAX_LAST_TURN_CASTS,
@@ -63,6 +62,6 @@ pub use spells::{
     MonsterSpellIndex, ResolvedSpell, SpellEntry, SpellIndex, SpellTable,
 };
 pub use watchlist::{
-    watchlist_from_settings_json, watchlist_patch_entry, WatchlistAlert, WatchlistAlertReason,
-    WatchlistEntry, WatchlistKind, WatchlistMode, DEFAULT_GROUP_ID,
+    watchlist_from_settings_json, WatchlistAlert, WatchlistAlertReason, WatchlistEntry,
+    WatchlistKind, WatchlistMode, DEFAULT_GROUP_ID,
 };

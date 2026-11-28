@@ -64,14 +64,14 @@ use std::thread;
 use arc_swap::ArcSwap;
 use egui_wgpu::wgpu;
 use global_hotkey::GlobalHotKeyEvent;
-use overlay_engine::{CatalogIndex, DungeonIndex, Roster, SessionSnapshot, WatchlistEntry};
+use overlay_engine::{CatalogIndex, DungeonIndex, SessionSnapshot, WatchlistEntry};
 use overlay_ingest::discovery;
 use overlay_sync::update::{apply as update_apply, UpdateStatus};
 use overlay_ui::alert_sound;
 use overlay_ui::avatars::AvatarAtlas;
 use overlay_ui::background::{
-    spawn_auth_thread, spawn_history_thread, spawn_referentiel_thread, spawn_sync_thread,
-    spawn_update_thread, UpdateCommand,
+    spawn_auth_thread, spawn_history_thread, spawn_referentiel_thread, spawn_update_thread,
+    UpdateCommand,
 };
 use overlay_ui::build_info;
 use overlay_ui::chat_command::{self, ChatCommand};
@@ -265,7 +265,7 @@ const WINDOW_SIZE: (f64, f64) = (420.0, 480.0 + render_content::COMBAT_TOP_MARGI
 // de rendu offscreen (`overlay-testkit`) sans dépendre du binaire `wakfu-companion-overlay`, qui
 // reste Windows-only (import inconditionnel de `windows::`, voir plus haut).
 
-// `EngineCommand`/`SyncCommand`/`EngineHandles`/`spawn_engine_thread` ont migré vers
+// `EngineCommand`/`EngineHandles`/`spawn_engine_thread` ont migré vers
 // `overlay_ui::engine_thread` (§17.2 du plan, Niveau 2) — voir sa doc, importés en tête de ce
 // fichier. `GpuState`/`render` ont migré vers `overlay_ui::frame` (même raison : rien dans ces
 // deux-là ne dépend de Windows, seul `init_gpu` ci-dessous reste spécifique).
@@ -2964,29 +2964,6 @@ impl App {
         // `EngineCommand::ResyncLog`. Le chien de garde du thread Engine (`IngestWatchdog`) fait
         // de même tout seul au bout de huit secondes ; ce chemin-ci n'attend pas.
         let _ = self.settings_tx.send(EngineCommand::ResyncLog);
-        let settings_tx = self.settings_tx.clone();
-        // Capturé AVANT le `move` : le thread n'a pas accès à `self` (et la combinaison peut de
-        // toute façon changer entre-temps, la fenêtre Options étant ouvrable pendant l'appel).
-        let refresh_label = self.hotkeys.bindings().label(ShortcutAction::Refresh);
-        thread::spawn(move || match overlay_sync::token_store::load_token() {
-            Some(token) => match overlay_sync::client::fetch_settings(&token) {
-                Ok(settings) => {
-                    tracing::info!(
-                        ">>> Réglages de compte redemandés ({refresh_label}) : {} entrée(s) de suivi.",
-                        settings.watchlist.len()
-                    );
-                    let _ = settings_tx.send(EngineCommand::ApplySettings(settings));
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        ">>> Échec de la nouvelle demande de réglages ({refresh_label}) : {err}"
-                    );
-                }
-            },
-            None => tracing::info!(
-                ">>> Aucun jeton de compte stocké — rien à redemander ({refresh_label})."
-            ),
-        });
         tracing::info!(
             ">>> Rafraîchissement forcé ({})",
             self.hotkeys.bindings().label(ShortcutAction::Refresh)
@@ -3715,31 +3692,6 @@ impl App {
             suivi_draft.as_deref(),
         );
 
-        // **Le compte est relu à l'OUVERTURE de la fenêtre**, pas seulement au démarrage
-        // (2026-09-13). Sans ça, une liste modifiée depuis le site n'arrivait qu'au prochain
-        // lancement — et le brouillon partait d'un état périmé qu'il écrasait à la validation, la
-        // clé `watchlist` étant réécrite en entier. Ouvrir l'écran d'édition est le bon moment pour
-        // repartir de l'état réel ; la réponse arrive par `ApplySettings` comme toute autre, et la
-        // fenêtre la reprendra à sa prochaine ouverture. Sur un thread, jamais sur la boucle winit
-        // (§7.3 du plan).
-        let settings_tx = self.settings_tx.clone();
-        thread::spawn(move || {
-            let Some(token) = overlay_sync::token_store::load_token() else {
-                return;
-            };
-            match overlay_sync::client::fetch_settings(&token) {
-                Ok(settings) => {
-                    tracing::info!(
-                        entry_count = settings.watchlist.len(),
-                        "[options] réglages relus à l'ouverture de la fenêtre"
-                    );
-                    let _ = settings_tx.send(EngineCommand::ApplySettings(settings));
-                }
-                // Best-effort : la fenêtre s'ouvre de toute façon, sur ce que l'overlay a déjà.
-                Err(err) => tracing::warn!(%err, "[options] relecture des réglages impossible"),
-            }
-        });
-
         // **Le brouillon du roster**, même principe que les alertes et le chat : une copie de ce
         // que le compte porte, prise ici, modifiée librement, renvoyée à « Valider ».
         let roster_snapshot = self.roster_draft.load();
@@ -3882,13 +3834,12 @@ impl App {
     /// Appelée à chaque tick de la boucle d'événements, **pas au rendu**, et c'est tout l'intérêt :
     /// décision utilisateur, « le retrait est une conséquence du seuil, pas de l'animation ». Une
     /// fenêtre Suivi masquée, un Suivi coupé, un joueur qui regardait ailleurs : l'entrée aboutie
-    /// part quand même, et part au compte.
+    /// part quand même.
     ///
     /// Le retrait emprunte le chemin de la suppression groupée du bandeau, sans rien y ajouter :
-    /// `SetWatchlistDefinitions` avec la liste amputée → `WatchlistState::apply_definitions` →
-    /// `drain_watchlist_sync` → `SyncCommand::SyncWatchlist` → `PATCH /api/v1/settings`. Le moteur
-    /// garde les compteurs des entrées restantes, et un échec réseau est retenté par le thread
-    /// Sync — le retrait ne se perd pas dans une coupure.
+    /// `SetWatchlistDefinitions` avec la liste amputée → `WatchlistState::apply_definitions`. Le
+    /// moteur garde les compteurs des entrées restantes ; la liste revient à l'hôte
+    /// (`WatchlistDefinitions`), qui la recopie dans `config.toml`.
     fn tick_watchlist_completions(&mut self) {
         let now = std::time::Instant::now();
         while let Ok(completed) = self.completions_rx.try_recv() {
@@ -4009,36 +3960,17 @@ impl App {
         if reference.as_ref().as_ref() == Some(&draft.filters) {
             return toast_changed;
         }
-        // Appliqué localement d'abord : le prochain message doit obéir sans attendre le réseau.
+        // Appliqué et enregistré par le thread Engine (`local-settings.json`).
         let _ = self
             .settings_tx
-            .send(EngineCommand::SetChatFilters(draft.filters.clone()));
-        let filters = draft.filters;
-        thread::spawn(move || {
-            match overlay_sync::token_store::load_token() {
-            Some(token) => match overlay_sync::client::patch_chat_filters(&token, &filters) {
-                Ok(_) => tracing::info!("[options] recherches de chat enregistrées sur le compte."),
-                Err(err) => {
-                    tracing::warn!(%err, "[options] échec de l'enregistrement des recherches de chat")
-                }
-            },
-            None => tracing::info!(
-                "[options] recherches de chat appliquées localement — aucun compte lié, rien n'est enregistré."
-            ),
-        }
-        });
+            .send(EngineCommand::SetChatFilters(draft.filters));
         toast_changed
     }
 
     /// Commit du brouillon de l'onglet « Personnages » — calqué sur [`Self::commit_chat`] : le
-    /// roster est appliqué localement d'abord (le combat en cours doit reconnaître le personnage
-    /// déclaré sans attendre le réseau), puis écrit sur le compte depuis un thread.
-    ///
-    /// **Seul l'écart part au compte** (`Roster::patch_against`, constat C9, 2026-09-19) : les
-    /// comptes modifiés ou créés, et les identifiants des comptes retirés — la référence est le
-    /// roster publié par le thread Engine, c'est-à-dire celui du compte ou celui de la dernière
-    /// validation. Voir `overlay_engine::roster`, doc de module, et
-    /// `overlay_sync::client::patch_roster`.
+    /// roster est appliqué tout de suite (le combat en cours reconnaît le personnage déclaré) et
+    /// enregistré dans les réglages locaux par le thread Engine. Rien n'est envoyé si le brouillon
+    /// n'a pas changé.
     fn commit_personnages(&mut self, options_window_id: WindowId) {
         let Some(roster) = self
             .windows
@@ -4049,22 +3981,10 @@ impl App {
             return;
         };
         let reference = self.roster_draft.load();
-        let patch = roster.patch_against(reference.as_ref().as_ref().unwrap_or(&Roster::default()));
-        if patch.is_empty() {
+        if reference.as_ref().as_ref() == Some(&roster) {
             return;
         }
         let _ = self.settings_tx.send(EngineCommand::SetRoster(roster));
-        thread::spawn(move || match overlay_sync::token_store::load_token() {
-            Some(token) => match overlay_sync::client::patch_roster(&token, &patch) {
-                Ok(_) => tracing::info!("[options] roster enregistré sur le compte."),
-                Err(err) => {
-                    tracing::warn!(%err, "[options] échec de l'enregistrement du roster")
-                }
-            },
-            None => tracing::info!(
-                "[options] roster appliqué localement — aucun compte lié, rien n'est enregistré."
-            ),
-        });
     }
 
     /// Valide `raw` (contenu du champ texte au moment du clic sur "Valider", ou chemin choisi par
@@ -4076,13 +3996,8 @@ impl App {
     /// échec : la modale RESTE ouverte, le message d'erreur est écrit dans son état pour le
     /// prochain redessin (voir `OptionsModalState::error`) — rien n'est pris en compte tant que la
     /// validation n'a pas réussi.
-    /// Applique le brouillon d'alertes de la fenêtre Options : tout de suite à l'`Engine`, et au
-    /// compte sur un thread.
-    ///
-    /// **Ne fait rien si rien n'a changé** — rouvrir la fenêtre et cliquer « Valider » pour régler
-    /// le seul chemin de log ne doit pas écrire la clé `profile` du compte, dont l'arbitrage est
-    /// « dernier écrivain gagne » : une écriture inutile écraserait une modification faite depuis
-    /// le site entre-temps.
+    /// Applique le brouillon d'alertes de la fenêtre Options à l'`Engine`, qui l'enregistre dans
+    /// les réglages locaux. **Ne fait rien si rien n'a changé.**
     fn commit_alerts(&mut self, options_window_id: WindowId) {
         let Some(draft) = self
             .windows
@@ -4097,42 +4012,18 @@ impl App {
             return;
         }
 
-        // Appliqué localement d'abord : la prochaine alerte doit obéir sans attendre le réseau.
-        let _ = self
-            .settings_tx
-            .send(EngineCommand::SetAlertProfile(draft.clone()));
-
-        // Et écrit au compte sur un thread — jamais sur la boucle winit (§7.3 du plan, même règle
-        // que tous les appels réseau de ce dépôt). Les trois champs d'alerte seulement : le
-        // serveur fusionne (`AlertProfile::patch_fields`, constat C9, 2026-09-19).
-        let fields = draft.patch_fields();
-        thread::spawn(move || match overlay_sync::token_store::load_token() {
-            Some(token) => match overlay_sync::client::patch_profile(&token, &fields) {
-                Ok(_) => tracing::info!("[options] alertes enregistrées sur le compte."),
-                // Best-effort, comme la réplication des compteurs de Suivi : le réglage est déjà
-                // actif localement, et la prochaine validation réessaiera. Un échec réseau ne doit
-                // pas empêcher de fermer la fenêtre.
-                Err(err) => tracing::warn!(%err, "[options] échec de l'enregistrement des alertes"),
-            },
-            None => tracing::info!(
-                "[options] alertes appliquées localement — aucun compte lié, rien n'est enregistré."
-            ),
-        });
+        // Appliqué et enregistré par le thread Engine (`local-settings.json`).
+        let _ = self.settings_tx.send(EngineCommand::SetAlertProfile(draft));
     }
 
-    /// **« Valider » de l'onglet « Suivi »** — applique les définitions du brouillon et les réplique
-    /// au compte.
+    /// **« Valider » de l'onglet « Suivi »** — applique les définitions du brouillon.
     ///
-    /// Deux précautions, toutes deux issues de la revue de la maquette (2026-09-13) :
+    /// Une précaution, issue de la revue de la maquette (2026-09-13) :
     ///
     /// 1. **Seules les DÉFINITIONS partent** (nom, genre, mode, cible). Les compteurs du brouillon
     ///    sont ignorés par le moteur : il a les siens, et un objet ramassé pendant que la fenêtre
     ///    était ouverte ne doit pas être annulé par la validation (voir
     ///    `WatchlistState::apply_definitions`).
-    /// 2. **La réplication passe par le chemin habituel des compteurs** — le moteur se marque
-    ///    `dirty`, son prochain `drain_watchlist_sync` part vers `SyncCommand::SyncWatchlist`. Rien
-    ///    de spécial à écrire ici : la liste qui monte au compte est celle du moteur, compteurs
-    ///    vivants compris, jamais celle du brouillon.
     fn commit_suivi(&mut self, options_window_id: WindowId) {
         let Some(state) = self
             .windows
@@ -4611,8 +4502,7 @@ impl App {
         resume.minutes = settings.recap_resume_minutes;
         self.recap_session.set_resume_settings(resume);
 
-        // Le profil d'alertes vit sur le COMPTE : appliqué localement d'abord, puis écrit au
-        // compte depuis un thread — même chemin et mêmes précautions que `commit_alerts`.
+        // Le profil d'alertes : appliqué et enregistré par le thread Engine, comme `commit_alerts`.
         if settings.alerts_available {
             let connu = self.alert_profile.load();
             if let Some(profil) = connu.as_ref().as_ref() {
@@ -4620,24 +4510,7 @@ impl App {
                 draft.set_manual_close(!settings.alerts_auto_close);
                 draft.set_duration(settings.alerts_seconds);
                 if &draft != profil {
-                    let _ = self
-                        .settings_tx
-                        .send(EngineCommand::SetAlertProfile(draft.clone()));
-                    let fields = draft.patch_fields();
-                    thread::spawn(move || match overlay_sync::token_store::load_token() {
-                        Some(token) => match overlay_sync::client::patch_profile(&token, &fields) {
-                            Ok(_) => {
-                                tracing::info!("[carte] alertes enregistrées sur le compte.")
-                            }
-                            Err(err) => tracing::warn!(
-                                %err,
-                                "[carte] échec de l'enregistrement des alertes"
-                            ),
-                        },
-                        None => tracing::info!(
-                            "[carte] alertes appliquées localement — aucun compte lié."
-                        ),
-                    });
+                    let _ = self.settings_tx.send(EngineCommand::SetAlertProfile(draft));
                 }
             }
         }
@@ -6648,7 +6521,7 @@ fn main() {
         return;
     }
     // **Une seule instance** (2026-09-23, `overlay_ui::single_instance`) : deux overlays
-    // partageraient le jeton et la file d'envoi, et enverraient chaque lot deux fois. Pris AVANT
+    // partageraient le jeton, l'historique local et l'import, et feraient tout deux fois. Pris AVANT
     // le journal, qu'une seconde instance ne doit pas toucher ; gardé jusqu'à la fin de `main`.
     //
     // **Sauf essai automatique** (`--autotest=<dossier>`, `overlay_ui::autotest`) : il tourne à
@@ -6756,15 +6629,12 @@ fn main() {
     let proxy = event_loop.create_proxy();
     let (settings_tx, settings_rx) = mpsc::channel();
     let (auth_command_tx, auth_command_rx) = mpsc::channel();
-    let (sync_tx, sync_rx) = mpsc::channel();
-    // Essai automatique : ni compte, ni synchronisation, ni mise à jour, ni moteur — seul le
+    // Essai automatique : ni compte, ni mise à jour, ni moteur — seul le
     // référentiel (les noms d'objets de l'historique) démarre.
     let full_session = !standalone;
     if full_session {
-        spawn_sync_thread(sync_rx, auth_command_tx.clone());
         spawn_auth_thread(
             settings_tx.clone(),
-            sync_tx.clone(),
             Arc::clone(&auth_status),
             auth_command_rx,
             proxy.clone(),
@@ -6810,6 +6680,11 @@ fn main() {
                     .watchlist_groups
                     .effective_active(saved_config.suivi_groups_enabled)
                     .to_string(),
+                watchlist_initial: saved_config.watchlist_groups.definitions(
+                    saved_config
+                        .watchlist_groups
+                        .effective_active(saved_config.suivi_groups_enabled),
+                ),
                 alert_profile: Arc::clone(&alert_profile),
                 chat_filters: Arc::clone(&chat_filters),
                 roster: Arc::clone(&roster),
@@ -6821,7 +6696,6 @@ fn main() {
             },
             proxy,
             settings_rx,
-            sync_tx,
         );
     }
     // Les réglages de la carte de chat sont locaux : le moteur les reçoit d'ici, pas du compte.

@@ -1,13 +1,14 @@
 //! **Effacement des données locales** — le droit à l'effacement (RGPD art. 17) rendu exerçable
 //! depuis l'overlay, constat **C5** de [`docs/analyse-rgpd.md`](../../../docs/analyse-rgpd.md)
 //! : la déconnexion n'effaçait que le jeton, et rien dans l'interface ne purgeait les
-//! combats en cours, la file d'envoi, les gabarits de tour, les journaux ni la configuration.
+//! combats en cours, la file d'envoi (retirée depuis), les gabarits de tour, les journaux ni la
+//! configuration.
 //!
 //! ## Deux portées, jamais une seule
 //!
 //! | Portée | Déclencheur | Ce qui part |
 //! | --- | --- | --- |
-//! | [`Scope::OnDisconnect`] | toute déconnexion volontaire (fenêtre Options, Carte, zone de notification) — `background::spawn_auth_thread`. Un jeton refusé (401) n'efface que le jeton | les fichiers qui portent des **tiers** ou une **capture d'écran** : `data/` (combats en cours et récap de session), `watchlist-counts.json`, `turn-templates/`, plus le contenu des journaux (`logs/*` vidés, `focus.log` supprimé) |
+//! | [`Scope::OnDisconnect`] | toute déconnexion volontaire (fenêtre Options, Carte, zone de notification) — `background::spawn_auth_thread`. Un jeton refusé (401) n'efface que le jeton | les fichiers qui portent des **tiers** ou une **capture d'écran** : `data/` (combats en cours et récap de session), `turn-templates/`, plus le contenu des journaux (`logs/*` vidés, `focus.log` supprimé) |
 //! | [`Scope::Everything`] | bouton « Supprimer les données locales » (fenêtre Options › À propos › Vos données, écran de connexion) | la racine de dossiers en entier (et l'ancienne, si elle subsiste), les jetons du trousseau système (tous les déploiements, `token_store::clear_all_tokens`), l'inscription au démarrage de l'ordinateur et les clés de registre de l'overlay (Windows) — l'état d'une installation neuve |
 //!
 //! Les deux gestes commencent par **effacer la session côté serveur**
@@ -26,9 +27,12 @@
 //! désinstaller, et reperdre son chemin de `wakfu.log` ou son catalogue à chaque déconnexion serait
 //! une punition, pas une protection. C'est le bouton qui va jusque-là, et il le dit avant.
 //!
-//! La file de synchro (`sync-queue.sqlite3`) n'est pas dans la liste de [`Scope::OnDisconnect`] :
-//! elle est déjà vidée par le thread de synchro lui-même (`SyncCommand::Deactivate`, constat C3,
-//! 2026-09-18) — la purger ici en doublon fermerait la base sous les pieds de ce thread.
+//! Les réglages et compteurs locaux (`local-settings.json` — roster, alertes, recherches de chat —
+//! et `watchlist-counts.json`) restent aussi : depuis le 2026-11-29 ils ne sont plus répliqués au
+//! compte, la déconnexion les perdrait pour de bon. Ils ne nomment pas de tiers.
+//!
+//! L'ancienne file d'envoi (`sync-queue.sqlite3`, retirée le 2026-11-29) est supprimée au
+//! démarrage avec les autres fichiers devenus inutiles ([`remove_obsolete_caches`]).
 //!
 //! ## Une racine, plus l'ancienne tant qu'elle existe
 //!
@@ -70,8 +74,8 @@
 use std::path::{Path, PathBuf};
 
 /// Nom de projet de la racine « sans qualifieur » — celle de `logging::log_dir`,
-/// `overlay_engine::fight_store`/`watchlist` et de tout `overlay_sync` (jeton, file de synchro,
-/// caches, mises à jour). Les crates concernés ont chacun la même constante, avec la même variante
+/// `overlay_engine::fight_store`/`watchlist`/`local_settings` et de tout `overlay_sync` (jeton,
+/// icônes, mises à jour). Les crates concernés ont chacun la même constante, avec la même variante
 /// de test : un test qui purge ne doit jamais viser le vrai dossier de l'utilisateur.
 #[cfg(not(test))]
 const SHARED_APP_NAME: &str = "wakfu-companion-overlay";
@@ -205,9 +209,6 @@ pub fn targets(scope: Scope) -> Vec<PathBuf> {
             // `data/` : un fichier par combat en cours (`fight-*.json`, ses combattants nommés) et
             // le récap de session (`recap-session.json`), qui vit dans le même dossier.
             paths.push(overlay_engine::fight_store::default_store_dir());
-            // Compteurs de Suivi : répliqués au compte (`client::patch_watchlist_counts`), donc
-            // retrouvés à la reconnexion — le fichier local n'est qu'un cache de secours.
-            paths.push(overlay_engine::watchlist::default_store_path());
             // Gabarits de tour : un PNG du nom du personnage RENDU À L'ÉCRAN et le nom en clair
             // à côté (constat C8).
             paths.extend(crate::turn_watch::templates::dir());
@@ -376,19 +377,28 @@ fn revoke_server_session_within(budget: std::time::Duration) {
     }
 }
 
-/// Les caches du référentiel que l'overlay téléchargeait de l'API du site jusqu'au 2026-11-27
-/// (catalogue, donjons, familles de monstres, serveurs de jeu) : le référentiel est désormais
-/// embarqué (`overlay_engine::referentiel`), ces fichiers ne sont plus jamais lus ni réécrits.
-const OBSOLETE_CACHES: [&str; 4] = [
+/// Les fichiers devenus inutiles :
+///
+/// - les caches du référentiel que l'overlay téléchargeait de l'API du site jusqu'au 2026-11-27
+///   (catalogue, donjons, familles de monstres, serveurs de jeu) : le référentiel est désormais
+///   embarqué (`overlay_engine::referentiel`) ;
+/// - la file d'envoi de l'historique vers le site (`sync-queue.sqlite3` et ses fichiers de
+///   journalisation SQLite), retirée le 2026-11-29 : l'historique est local (`history.sqlite3`).
+///   Ce qu'elle retenait encore (événements pas encore envoyés) est déjà dans l'historique local,
+///   écrit par le thread Historique depuis le 2026-11-27.
+const OBSOLETE_CACHES: [&str; 7] = [
     "catalog-cache.json",
     "dungeons-cache.json",
     "monster-families-cache.json",
     "game-servers-cache.json",
+    "sync-queue.sqlite3",
+    "sync-queue.sqlite3-wal",
+    "sync-queue.sqlite3-shm",
 ];
 
-/// **Supprime les caches devenus inutiles** ([`OBSOLETE_CACHES`], ~2 Mo) d'une installation
-/// antérieure au référentiel embarqué. Appelé à chaque démarrage par le thread Référentiel : sur
-/// une installation déjà nettoyée, ce ne sont que quatre fichiers absents. Best-effort, comme le
+/// **Supprime les fichiers devenus inutiles** ([`OBSOLETE_CACHES`]) d'une installation antérieure.
+/// Appelé à chaque démarrage par le thread Référentiel : sur une installation déjà nettoyée, ce
+/// ne sont que quelques fichiers absents. Best-effort, comme le
 /// reste de ce module : un échec est journalisé, rien d'autre.
 pub fn remove_obsolete_caches() {
     let Some(dirs) = shared_dirs() else {
@@ -400,7 +410,7 @@ pub fn remove_obsolete_caches() {
         .collect();
     let report = purge_paths(&paths);
     if !report.removed.is_empty() || !report.failed.is_empty() {
-        tracing::info!(rapport = %report.summary(), "anciens caches du référentiel supprimés");
+        tracing::info!(rapport = %report.summary(), "anciens fichiers inutiles supprimés");
     }
 }
 
@@ -568,6 +578,18 @@ mod tests {
             !deconnexion.iter().any(|p| logs.starts_with(p)),
             "le dossier des journaux ne doit pas être supprimé à la déconnexion"
         );
+        // Les réglages et compteurs locaux ne sont plus répliqués au compte (2026-11-29) : la
+        // déconnexion ne doit pas les perdre.
+        for garde in [
+            overlay_engine::watchlist::default_store_path(),
+            overlay_engine::local_settings::default_path(),
+        ] {
+            assert!(
+                !deconnexion.iter().any(|p| garde.starts_with(p)),
+                "{} ne doit pas partir à la déconnexion",
+                garde.display()
+            );
+        }
     }
 
     /// Les anciens caches partent, un fichier voisin reste.

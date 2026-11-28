@@ -1,15 +1,17 @@
 //! Petit client HTTP bloquant (`ureq`, rustls) — voir `docs/plan-architecture.md` §7.3 pour le
-//! choix définitif de rester en `ureq` plutôt que `reqwest`+`tokio`, y compris pour la file d'envoi
-//! (L5, `queue.rs`) : chaque thread réseau (auth, catalogue, sync) reste un `std::thread` bloquant
-//! dédié, jamais sur le chemin chaud du rendu — un seul modèle de concurrence dans tout le binaire.
+//! choix définitif de rester en `ureq` plutôt que `reqwest`+`tokio` : chaque thread réseau (compte,
+//! import, icônes, mise à jour) reste un `std::thread` bloquant dédié, jamais sur le chemin chaud
+//! du rendu — un seul modèle de concurrence dans tout le binaire.
+//!
+//! **Ce qui reste du site, et pourquoi** (2026-11-29, `docs/plan-historique-local.md` §9) : la
+//! connexion (appairage natif, `/api/v1/auth/native/*`, `/api/v1/auth/me`) et l'import de
+//! l'historique en ligne (`GET /api/v1/history/*`, `POST /api/v1/history/imported`), le temps de la
+//! période d'import. L'envoi de l'historique (file d'envoi) et la synchronisation des réglages
+//! (`PUT`/`PATCH /api/v1/settings`) ont été retirés ; `GET /api/v1/settings` n'est plus lu qu'une
+//! fois par poste, pour recopier les réglages du compte en local ([`fetch_account_settings_data`]).
 
 use std::time::Duration;
 
-use overlay_engine::{
-    chat_filters_from_account_data, chat_filters_patch_entry, profile_patch_entry,
-    roster_patch_entry, watchlist_from_settings_json, watchlist_patch_entry, AlertProfile,
-    ChatFilter, Roster, RosterIndex, RosterPatch, WatchlistEntry,
-};
 use serde_json::Value;
 
 use crate::SyncError;
@@ -39,12 +41,12 @@ pub fn base_url() -> String {
 
 /// L'origine **surchargée** par `WAKFU_COMPANION_API_URL`, si elle l'est — `None` quand l'overlay
 /// parle au déploiement de son profil de compilation. Sert à le dire à l'utilisateur (« À propos »,
-/// constat C16 de `docs/analyse-rgpd.md`, 2026-09-19) : c'est là que partent ses données, il doit
-/// pouvoir le voir sans ouvrir le journal.
+/// constat C16 de `docs/analyse-rgpd.md`, 2026-09-19) : c'est le serveur auquel l'overlay se
+/// connecte, il doit pouvoir le voir sans ouvrir le journal.
 ///
 /// **Schéma imposé** (audit de sécurité du 2026-09-23), comme `WAKFU_OVERLAY_UPDATE_URL` :
 /// `https://`, ou `http://` vers la boucle locale (`wrangler pages dev`) seulement. Une origine
-/// `http://` distante ferait voyager en clair le jeton porteur et tout l'historique. Valeur
+/// `http://` distante ferait voyager en clair le jeton porteur et l'historique importé. Valeur
 /// refusée : ignorée (un `warn!` au premier appel), l'overlay parle à son déploiement par défaut.
 pub fn base_url_override() -> Option<String> {
     let value = std::env::var("WAKFU_COMPANION_API_URL").ok()?;
@@ -78,8 +80,7 @@ fn agent() -> ureq::Agent {
                 // `SyncError::Network("http status: 401")` — et ces contrôles de statut étaient du
                 // code mort. Conséquence vécue le 2026-09-17 : un jeton refusé (401) passait pour
                 // « serveur injoignable », était conservé, et « Réessayer » bouclait sur le même
-                // refus au lieu de relancer l'appairage (`background::attempt_connect`) ; de même
-                // `queue::is_permanent_rejection` ne voyait jamais un 4xx.
+                // refus au lieu de relancer l'appairage (`background::attempt_connect`).
                 .http_status_as_error(false)
                 .build()
                 .into()
@@ -88,9 +89,8 @@ fn agent() -> ureq::Agent {
 }
 
 /// POST anonyme — utilisé par `pairing.rs` pour les deux seules routes appelées AVANT qu'un jeton
-/// n'existe (`/api/v1/auth/native/{pair,poll}`). **Ne jamais l'utiliser pour l'historique** (voir
-/// [`post_json_authenticated`]) : `SyncQueue::flush_once` en a besoin d'une variante qui envoie le
-/// jeton — le bug corrigé le 2026-09-03 était exactement cette confusion.
+/// n'existe (`/api/v1/auth/native/{pair,poll}`). Toute autre route demande le jeton (voir
+/// [`post_json_authenticated`]).
 pub fn post_json(path: &str, body: &Value) -> Result<Value, SyncError> {
     let url = format!("{}{path}", base_url());
     let response = agent()
@@ -100,18 +100,8 @@ pub fn post_json(path: &str, body: &Value) -> Result<Value, SyncError> {
     parse_json_body(path, response)
 }
 
-/// Variante authentifiée de [`post_json`] — ajoute `Authorization: Bearer <token>`, requis par les
-/// routes mutatives d'historique (`/api/v1/history/{fights,purchases,trades}`, voir
-/// `functions/api/_auth.ts::authenticate` côté dépôt web, qui accepte le porteur au même titre que
-/// le cookie de session, mais SANS repli anonyme).
-///
-/// **Correctif du 2026-09-03** (retour utilisateur : une récupération de kamas HDV jamais visible
-/// sur le site) : `SyncQueue::flush_once` appelait jusqu'ici `post_json` — sans jeton — pour ces
-/// trois routes, exactement comme `fetch_account_id`/`fetch_settings` le font correctement pour les
-/// leurs. Résultat vérifié en conditions réelles : chaque envoi d'historique échouait en `401 non
-/// authentifié`, silencieusement (401 est un rejet réessayable, jamais un rejet permanent — voir
-/// `is_permanent_rejection` — donc jamais tracé), depuis l'introduction de la file d'envoi (lot L5,
-/// 2026-09-02). Aucun événement d'historique n'a donc jamais pu atteindre le compte avant ce jour.
+/// Variante authentifiée de [`post_json`] — ajoute `Authorization: Bearer <token>` ; sert au
+/// compte rendu d'import (`POST /api/v1/history/imported`, voir [`mark_history_imported`]).
 pub fn post_json_authenticated(token: &str, path: &str, body: &Value) -> Result<Value, SyncError> {
     let url = format!("{}{path}", base_url());
     let response = agent()
@@ -120,104 +110,6 @@ pub fn post_json_authenticated(token: &str, path: &str, body: &Value) -> Result<
         .send_json(body)
         .map_err(|err| SyncError::Network(err.to_string()))?;
     parse_json_body(path, response)
-}
-
-/// Variante `PATCH` authentifiée de [`post_json_authenticated`] — utilisée pour
-/// `PATCH /api/v1/settings` (écriture PAR CLÉ, « dernier écrivain gagne », voir
-/// `functions/api/v1/settings.ts::onRequestPatch` côté dépôt web), PAS pour l'historique (routes
-/// `POST /api/v1/history/*`, qui restent sur [`post_json_authenticated`]).
-pub fn patch_json_authenticated(token: &str, path: &str, body: &Value) -> Result<Value, SyncError> {
-    let url = format!("{}{path}", base_url());
-    let response = agent()
-        .patch(&url)
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_json(body)
-        .map_err(|err| SyncError::Network(err.to_string()))?;
-    parse_json_body(path, response)
-}
-
-/// `PATCH /api/v1/settings` d'une seule entrée — le tronc commun des quatre `patch_*` ci-dessous.
-/// Un lot d'une seule entrée EST l'écriture par clé (pas de route `/settings/{key}` séparée côté
-/// serveur, `server/README.md` lot 6).
-///
-/// La réponse est un 200 même quand la clé est **refusée** (`rejected: [{ key, remoteUpdatedAt,
-/// value }]`) : le compte portait une version plus récente — écrite depuis le site après notre
-/// horodatage, ou, pour un correctif (`patch`, clés `profile` et `roster`), entre la lecture du
-/// serveur et son écriture (compare-and-set, `functions/api/v1/settings.ts::onRequestPatch`). Le
-/// refus est **journalisé, pas rejoué** : le réglage reste appliqué localement, le compte garde sa
-/// version, et le prochain `GET` (prochain lancement, ou « Réessayer ») réaligne l'overlay dessus.
-/// Rejouer le correctif sur la version fraîche reviendrait à faire gagner l'écriture la plus
-/// ancienne — l'inverse de l'arbitrage.
-fn patch_settings(token: &str, entry: Value) -> Result<Value, SyncError> {
-    let key = entry
-        .get("key")
-        .and_then(Value::as_str)
-        .unwrap_or("?")
-        .to_string();
-    let body = serde_json::json!({ "entries": [entry] });
-    let response = patch_json_authenticated(token, "/api/v1/settings", &body)?;
-    if let Some(rejected) = response.get("rejected").and_then(Value::as_array) {
-        for refus in rejected {
-            let remote_updated_at = refus
-                .get("remoteUpdatedAt")
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            tracing::warn!(
-                key = %key,
-                remote_updated_at,
-                "[compte] écriture refusée — le compte porte une version plus récente, conservée"
-            );
-        }
-    }
-    Ok(response)
-}
-
-/// `PATCH /api/v1/settings` pour répliquer les compteurs de Suivi (watchlist) vers le compte —
-/// voir `overlay_engine::watchlist::watchlist_patch_entry` pour le format de l'entrée envoyée, et
-/// `docs/plan-architecture.md` §14 point 3 (chantier fermé le 2026-09-07, retour utilisateur : un
-/// Suivi jamais visible sur le site). Valeur entière : une liste plate n'a pas de sous-clé à
-/// fusionner.
-pub fn patch_watchlist(token: &str, entries: &[WatchlistEntry]) -> Result<Value, SyncError> {
-    patch_settings(token, watchlist_patch_entry(entries))
-}
-
-/// `PATCH /api/v1/settings` pour écrire la clé `profile` — les alertes de ramassage réglées dans
-/// l'onglet « Alertes » de la fenêtre Options (2026-09-12).
-///
-/// **Écriture partielle depuis le 2026-09-19** (constat C9 de `docs/analyse-rgpd.md`) : `fields`
-/// est le correctif produit par `AlertProfile::patch_fields` — les trois champs d'alerte, rien
-/// d'autre — et le serveur le fusionne dans la valeur en compte (`server/settings/patch.ts`). Le
-/// pseudo, l'avatar et le mode d'affichage des personnages, que l'overlay n'affiche nulle part,
-/// ne transitent plus par lui ; jusque-là il devait renvoyer l'objet entier reçu au `GET` pour ne
-/// pas les effacer.
-///
-/// L'horodatage est celui du poste. L'arbitrage serveur est « dernier écrivain gagne » sur cette
-/// clé (`server/settings/merge.ts`) : une horloge locale en retard fait perdre l'écriture, ce qui
-/// est le comportement voulu — mieux vaut refuser que régresser une modification plus récente
-/// faite depuis le site (voir [`patch_settings`] pour ce que devient un refus).
-pub fn patch_profile(token: &str, fields: &Value) -> Result<Value, SyncError> {
-    patch_settings(token, profile_patch_entry(fields))
-}
-
-/// `PATCH /api/v1/settings` pour écrire la clé `chatFilters` — les recherches réglées dans
-/// l'onglet « Chat » de la fenêtre Options (2026-09-13). Même forme que `patch_watchlist` : la clé
-/// n'appartient qu'aux recherches, sa valeur est remplacée en entier, rien à préserver. Même
-/// arbitrage serveur « dernier écrivain gagne » que `patch_profile`.
-pub fn patch_chat_filters(token: &str, filters: &[ChatFilter]) -> Result<Value, SyncError> {
-    patch_settings(token, chat_filters_patch_entry(filters))
-}
-
-/// `PATCH /api/v1/settings` pour écrire la clé `roster` — les comptes et leurs personnages tels
-/// que l'onglet « Personnages » de la fenêtre Options les a édités (2026-09-16).
-///
-/// **Écriture partielle depuis le 2026-09-19** (constat C9) : `patch` est l'écart entre le roster
-/// édité et celui que le compte avait renvoyé (`Roster::patch_against`) — les seuls comptes
-/// modifiés ou créés, entiers, et les identifiants des comptes retirés ; le serveur fusionne par
-/// `id`. Un correctif vide est refusé en 400 : l'appelant teste `RosterPatch::is_empty` avant.
-/// Jusque-là le roster partait entier, tel que lu, pour ne rien effacer du compte — voir
-/// `overlay_engine::roster`, doc de module. Même arbitrage serveur que `patch_profile`.
-pub fn patch_roster(token: &str, patch: &RosterPatch) -> Result<Value, SyncError> {
-    patch_settings(token, roster_patch_entry(patch))
 }
 
 /// Origine des icônes du jeu : le CDN communautaire **wakassets** (GitHub Pages), source de la
@@ -272,9 +164,7 @@ fn parse_json_body(
     let mut response = ensure_success(path, response)?;
     // **Constat S6 (2026-09-23)** : quota de l'hébergeur épuisé, le site passe en « fail open » et
     // TOUTE URL `/api/*` répond `200 text/html` (l'`index.html` de la SPA). Un 2xx qui n'annonce
-    // pas du JSON n'est donc pas une réponse de l'API : `SyncError::Json`, que la file d'envoi
-    // traite comme une panne réessayable (`queue::Rejection::Transient`) — jamais comme un succès
-    // qui retirerait un lot, ni comme un refus définitif.
+    // pas du JSON n'est donc pas une réponse de l'API : `SyncError::Json`, jamais un succès.
     let content_type = response
         .headers()
         .get("content-type")
@@ -305,20 +195,14 @@ fn is_json_content_type(value: &str) -> bool {
         || (essence.starts_with("application/") && essence.ends_with("+json"))
 }
 
-/// Plafond d'un `Retry-After` honoré (2026-09-23) : au-delà, la file réessaie quand même au bout
-/// d'une heure — un en-tête aberrant (proxy, horloge serveur décalée) ne doit pas geler l'envoi
-/// pour la journée.
-pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
-
 /// Taille maximale lue du corps d'une réponse d'erreur, pour y chercher son `code` : une page HTML
 /// de proxy n'a pas à être chargée en entier.
 const ERROR_BODY_LIMIT: u64 = 16 * 1024;
 
 /// Rend la réponse telle quelle si son statut est 2xx, sinon `SyncError::Http` — avec le `code`
-/// du corps JSON d'erreur (`{ "error": "...", "code": "history_quota_exceeded" }`, voir
-/// `server/history/guards.ts` et `functions/api/_auth.ts` côté web) et l'en-tête `Retry-After`
-/// (429, `server/http/api-guards.ts`). Le seul endroit qui construit une `SyncError::Http` : toutes
-/// les routes classent leurs refus de la même façon.
+/// du corps JSON d'erreur (`{ "error": "...", "code": "rate_limited" }`, voir
+/// `functions/api/_auth.ts` côté web), repris au journal. Le seul endroit qui construit une
+/// `SyncError::Http` : toutes les routes classent leurs refus de la même façon.
 fn ensure_success(
     path: &str,
     mut response: ureq::http::Response<ureq::Body>,
@@ -327,11 +211,6 @@ fn ensure_success(
     if (200..300).contains(&status) {
         return Ok(response);
     }
-    let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| parse_retry_after(value, now_ms()));
     let code = response
         .body_mut()
         .with_config()
@@ -343,7 +222,6 @@ fn ensure_success(
         status,
         path: path.to_string(),
         code,
-        retry_after,
     })
 }
 
@@ -367,102 +245,10 @@ fn error_code(body: &str) -> Option<String> {
     valid.then_some(code)
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// **`Retry-After` interprété** (RFC 9110 §10.2.3) : un nombre de secondes, ou une date HTTP
-/// (`Sun, 06 Nov 1994 08:49:37 GMT`, seule forme qu'un serveur doit produire — les formes
-/// obsolètes RFC 850/asctime rendent `None`, et la file retombe sur son backoff ordinaire).
-/// Borné à `[1 s, MAX_RETRY_AFTER]` : zéro ou une date passée ne doit pas faire boucler l'envoi
-/// sans pause, une valeur démesurée ne doit pas le suspendre des jours.
-pub fn parse_retry_after(value: &str, now_ms: i64) -> Option<Duration> {
-    let value = value.trim();
-    let delay = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-        // Au-delà de u64 : forcément plus que le plafond.
-        Duration::from_secs(value.parse::<u64>().unwrap_or(u64::MAX))
-    } else {
-        let at = parse_http_date_ms(value)?;
-        Duration::from_millis(u64::try_from(at - now_ms).unwrap_or(0))
-    };
-    Some(delay.clamp(Duration::from_secs(1), MAX_RETRY_AFTER))
-}
-
-/// IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`) → ms époque Unix.
-fn parse_http_date_ms(value: &str) -> Option<i64> {
-    let parts: Vec<&str> = value.split_ascii_whitespace().collect();
-    let [weekday, day, month, year, time, "GMT"] = parts.as_slice() else {
-        return None;
-    };
-    if !weekday.ends_with(',') {
-        return None;
-    }
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month = MONTHS.iter().position(|m| m == month)? as i64 + 1;
-    let digits = |s: &str, len: usize| -> Option<i64> {
-        if s.len() != len || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        s.parse().ok()
-    };
-    let day = digits(day, 2)?;
-    let year = digits(year, 4)?;
-    let mut hms = time.split(':');
-    let (h, m, s) = (
-        digits(hms.next()?, 2)?,
-        digits(hms.next()?, 2)?,
-        digits(hms.next()?, 2)?,
-    );
-    if hms.next().is_some() || !(1..=31).contains(&day) || h > 23 || m > 59 || s > 60 {
-        return None;
-    }
-    Some(overlay_engine::log_time::utc_ms_from_civil(
-        year,
-        month,
-        day,
-        ((h * 60 + m) * 60 + s) * 1000,
-    ))
-}
-
-/// Ce qu'`overlay-engine` a besoin de connaître du compte au démarrage — un seul
-/// `GET /api/v1/settings` (voir `fetch_settings`) suffit aux deux, `roster` et `watchlist` étant
-/// deux clés du même objet `data` (voir `functions/api/v1/settings.ts`, dépôt `wakfu-companion`).
-pub struct AccountSettings {
-    pub roster: RosterIndex,
-    /// **Le même roster, sous sa forme éditable** — ce que l'onglet « Personnages » prend en
-    /// brouillon à l'ouverture de la fenêtre Options, et ce que `patch_roster` réécrit.
-    ///
-    /// Les deux viennent du même JSON et ne peuvent pas diverger ; ils ne s'en déduisent pas l'un
-    /// l'autre pour autant (voir `overlay_engine::roster`, doc de module) : l'index jette
-    /// l'identité des comptes, que l'écriture ne peut pas se permettre de perdre.
-    pub roster_draft: Roster,
-    /// Liste des entrées suivies — définitions SEULEMENT (nom/genre/mode/cible), lues en lecture
-    /// seule depuis le compte comme le roster. Les compteurs (`count`) eux-mêmes restent locaux à
-    /// l'overlay pour cette première version (voir `overlay_engine::watchlist`, décision
-    /// utilisateur 2026-09-01, `docs/plan-architecture.md` §14 point 3) : `Engine::
-    /// set_watchlist_entries` écrase le `count` de chaque entrée reçue ici par le compteur local
-    /// déjà en cours, s'il existe.
-    pub watchlist: Vec<WatchlistEntry>,
-    /// Alertes de ramassage — objets à son activé et réglages du toast (`data.profile`, voir
-    /// `overlay_engine::profile`). INDÉPENDANT de `watchlist` : un objet peut avoir son son
-    /// activé sans être suivi, et réciproquement.
-    pub alerts: AlertProfile,
-    /// Recherches de chat (`data.chatFilters`, voir `overlay_engine::chat_alert`) — la liste que
-    /// l'onglet « Chat » édite et que le moteur confronte à chaque message.
-    pub chat_filters: Vec<ChatFilter>,
-}
-
-/// `GET /api/v1/auth/me` avec `Authorization: Bearer <token>` — seule source de l'`uid` requis par
-/// `overlay_sync::queue::client_key` (L5, §7.1 du plan) : `AuthService.uid` côté web vient du
-/// cookie de session, indisponible ici (voir §7.2, appairage natif) ; le serveur expose la même
-/// information (`user.id`) via cet endpoint, qui accepte déjà `Authorization: Bearer` comme
-/// `/settings` (même middleware `_auth.ts`). Résolu une fois par connexion réussie
-/// (`attempt_connect`), jamais recalculé par événement.
+/// `GET /api/v1/auth/me` avec `Authorization: Bearer <token>` — l'`uid` du compte, qui sale la clé
+/// du site (`overlay_history::account::client_key`) et identifie l'import. Sert aussi, depuis le
+/// 2026-11-29, à **valider le jeton stocké** au démarrage (`background::attempt_connect`) : c'était
+/// le rôle de `GET /api/v1/settings`, qui disparaît avec la synchronisation des réglages.
 pub fn fetch_account_id(token: &str) -> Result<String, SyncError> {
     let url = format!("{}/api/v1/auth/me", base_url());
     let response = agent()
@@ -591,34 +377,28 @@ pub fn delete_native_session(token: &str) -> Result<bool, SyncError> {
         .unwrap_or(false))
 }
 
-/// `GET /api/v1/settings` avec `Authorization: Bearer <token>` — voir `functions/api/_auth.ts`
-/// (dépôt `wakfu-companion`) pour l'acceptation du porteur en plus du cookie. `RosterIndex::
-/// from_settings_json`/`watchlist_from_settings_json` attendent l'objet `data` de cette réponse,
-/// pas la réponse entière — voir leur doc respective.
-pub fn fetch_settings(token: &str) -> Result<AccountSettings, SyncError> {
-    let url = format!("{}/api/v1/settings", base_url());
+/// **`GET /api/v1/settings` — une seule fois par poste** (2026-11-29) : l'objet `data` des
+/// réglages du compte (roster, profil d'alertes, recherches de chat, liste suivie), recopié dans
+/// les réglages locaux (`overlay_engine::local_settings`) à la première connexion après la mise à
+/// jour, puis plus jamais relu. C'est le seul usage restant de la route : la synchronisation
+/// (relecture à chaque connexion, écriture à chaque validation des Options) a été retirée.
+///
+/// Un 404 veut dire que le site ne sert plus la route : l'appelant n'insiste pas.
+pub fn fetch_account_settings_data(token: &str) -> Result<Value, SyncError> {
+    const PATH: &str = "/api/v1/settings";
+    let url = format!("{}{PATH}", base_url());
     let response = agent()
         .get(&url)
         .header("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(|err| SyncError::Network(err.to_string()))?;
-    let body = parse_json_body("/api/v1/settings", response)?;
-    let data = body.get("data").cloned().unwrap_or(Value::Null);
-    Ok(AccountSettings {
-        roster: RosterIndex::from_settings_json(&data),
-        roster_draft: Roster::from_settings_json(&data),
-        watchlist: watchlist_from_settings_json(&data),
-        alerts: AlertProfile::from_settings_json(&data),
-        chat_filters: chat_filters_from_account_data(&data),
-    })
+    let body = parse_json_body(PATH, response)?;
+    Ok(body.get("data").cloned().unwrap_or(Value::Null))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        error_code, is_json_content_type, parse_retry_after, DEFAULT_BASE_URL, MAX_RETRY_AFTER,
-    };
-    use std::time::Duration;
+    use super::{error_code, is_json_content_type, DEFAULT_BASE_URL};
 
     /// Wakassets d'abord, le CDN de l'overlay ensuite, chacun avec tous les chemins candidats.
     #[test]
@@ -636,57 +416,6 @@ mod tests {
                 "https://oumbra.github.io/wakfu-companion-overlay/monsterIllustrations/12.png",
             ]
         );
-    }
-
-    /// 1994-11-06T08:49:37Z — l'exemple de la RFC 9110.
-    const RFC_EXAMPLE_MS: i64 = 784_111_777_000;
-
-    #[test]
-    fn retry_after_en_secondes() {
-        assert_eq!(parse_retry_after("120", 0), Some(Duration::from_secs(120)));
-        assert_eq!(parse_retry_after(" 7 ", 0), Some(Duration::from_secs(7)));
-    }
-
-    #[test]
-    fn retry_after_borne_entre_une_seconde_et_une_heure() {
-        assert_eq!(parse_retry_after("0", 0), Some(Duration::from_secs(1)));
-        assert_eq!(parse_retry_after("86400", 0), Some(MAX_RETRY_AFTER));
-        assert_eq!(
-            parse_retry_after("99999999999999999999999", 0),
-            Some(MAX_RETRY_AFTER)
-        );
-    }
-
-    #[test]
-    fn retry_after_en_date_http() {
-        let header = "Sun, 06 Nov 1994 08:49:37 GMT";
-        assert_eq!(
-            parse_retry_after(header, RFC_EXAMPLE_MS - 90_000),
-            Some(Duration::from_secs(90))
-        );
-        // Date déjà passée : réessai au plus tôt, mais jamais sans pause.
-        assert_eq!(
-            parse_retry_after(header, RFC_EXAMPLE_MS + 5_000),
-            Some(Duration::from_secs(1))
-        );
-        // Lointaine : plafonnée.
-        assert_eq!(parse_retry_after(header, 0), Some(MAX_RETRY_AFTER));
-    }
-
-    #[test]
-    fn retry_after_illisible() {
-        for value in [
-            "",
-            "demain",
-            "-5",
-            "1.5",
-            "Sunday, 06-Nov-94 08:49:37 GMT",
-            "Sun Nov  6 08:49:37 1994",
-            "Sun, 06 Foo 1994 08:49:37 GMT",
-            "Sun, 06 Nov 1994 08:49:37 UTC",
-        ] {
-            assert_eq!(parse_retry_after(value, 0), None, "{value}");
-        }
     }
 
     #[test]

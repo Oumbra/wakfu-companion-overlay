@@ -53,16 +53,6 @@ impl HistoryEventKind {
         }
     }
 
-    /// Chemin d'API relatif — miroir de `HISTORY_ENDPOINTS` (`history-event.model.ts`).
-    pub fn endpoint_path(self) -> &'static str {
-        match self {
-            HistoryEventKind::Fight => "/api/v1/history/fights",
-            HistoryEventKind::Purchase => "/api/v1/history/purchases",
-            HistoryEventKind::Trade => "/api/v1/history/trades",
-            HistoryEventKind::Pact => "/api/v1/history/pacts",
-        }
-    }
-
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "fight" => Some(HistoryEventKind::Fight),
@@ -178,11 +168,10 @@ pub struct FightPayload {
     /// que le serveur complète lui-même dès que le boss du même run apparaît dans l'historique
     /// connu du compte, quel que soit le client (web ou overlay) qui l'a envoyé.
     pub dungeon_id: Option<i64>,
-    /// Signature de contenu du combat REPRÉSENTATIF du run (voir `fight_signature`) — jamais
-    /// envoyée telle quelle : `overlay_sync::queue::flush_once` la hache en `dungeonRunKey` au
-    /// moment de l'envoi via `client_key(uid, Fight, signature)`, EXACTEMENT la même fonction que
-    /// pour `clientKey` (miroir de `SyncQueueService.send`, vérifié dans `sync-queue.service.ts`
-    /// du dépôt web : `computeClientKey(uid, entry.kind, dungeonRunSignature)`). Pour le combat
+    /// Signature de contenu du combat REPRÉSENTATIF du run (voir `fight_signature`) — hachée en
+    /// `dungeonRunKey` par `client_key(uid, Fight, signature)`, EXACTEMENT la même fonction que
+    /// pour `clientKey` (miroir de `computeClientKey(uid, entry.kind, dungeonRunSignature)` du
+    /// dépôt web ; l'ancienne file d'envoi, retirée le 2026-11-29, faisait le même calcul). Pour le combat
     /// REPRÉSENTATIF d'un run (celui qui contient le boss, qu'il ait ou non des siblings connus de
     /// la session), cette signature est TOUJOURS la sienne propre — d'où `dungeonRunKey` ==
     /// `clientKey` du combat de boss, sans aller-retour serveur pour l'obtenir. Pour un SIBLING
@@ -265,9 +254,9 @@ pub enum HistoryPayload {
     PactExtraction(PactExtractionPayload),
 }
 
-/// Un événement prêt à mettre en file — voir `overlay_sync::queue::SyncQueue::enqueue`.
-/// `id()` (`"{kind}:{signature}"`) est la clé primaire de la file SQLite : dédoublonnage naturel,
-/// comme `HistoryEvent.id` en IndexedDB côté web.
+/// Un événement d'historique prêt à être enregistré par le thread Historique
+/// (`overlay_history`). `id()` (`"{kind}:{signature}"`) le dédoublonne naturellement, comme
+/// `HistoryEvent.id` en IndexedDB côté web.
 #[derive(Debug, Clone)]
 pub struct SyncEvent {
     pub kind: HistoryEventKind,

@@ -1,8 +1,8 @@
 //! **Une seule instance de l'overlay par session utilisateur** (2026-09-23).
 //!
 //! Deux overlays lancés en même temps (double-clic sur l'exe, raccourci plus démarrage avec
-//! l'ordinateur) partageaient le même jeton et la même file d'envoi SQLite
-//! (`overlay_sync::queue`) : chacun envoyait les mêmes lots, et chacun relisait `wakfu.log` pour
+//! l'ordinateur) partageaient le même jeton et la même file d'envoi SQLite (retirée le
+//! 2026-11-29 ; l'historique local et l'import l'ont remplacée) : chacun envoyait les mêmes lots, et chacun relisait `wakfu.log` pour
 //! mettre en file les mêmes combats. Le serveur absorbait les doublons (`clientKey`), mais au prix
 //! de requêtes doublées contre la limite de débit du compte, et de deux jeux de fenêtres par-dessus
 //! le jeu.
@@ -17,7 +17,7 @@
 //! (`local_data::Scope::Everything`) — `%TEMP%` sous Windows (profil de l'utilisateur),
 //! `$XDG_RUNTIME_DIR` sous Linux (`/run/user/<uid>`, `0700`), repli sur le dossier de données
 //! quand ce dernier n'existe pas. Un seul verrou par utilisateur, quel que soit le déploiement
-//! visé : un exe de preview et un exe de release partagent aussi la file d'envoi.
+//! visé : un exe de preview et un exe de release partagent aussi l'historique local.
 //!
 //! **Relance** (bouton « Redémarrer », installation d'une mise à jour) : le nouveau processus est
 //! lancé AVANT que l'ancien ne sorte (`restart`, `overlay_sync::update::apply`). Il porte
