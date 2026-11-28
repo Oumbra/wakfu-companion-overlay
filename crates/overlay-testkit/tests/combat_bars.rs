@@ -40,6 +40,7 @@ fn enemy(name: String, total_damage: i64, casts: usize) -> FighterDamage {
         spells: Default::default(),
         heal_spells: Default::default(),
         armor_spells: Default::default(),
+        turn_spells: Default::default(),
         is_ko: false,
         last_turn_casts: (0..casts)
             .map(|i| SpellCastRecord {
@@ -134,7 +135,6 @@ fn harness_for(fight: FightSnapshot) -> Harness<'static> {
                 watchlist_counter_edit: None,
                 watchlist_toast: None,
                 catalog: &catalog,
-                catalog_stale: false,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
                 auth_status: &auth_status,
@@ -153,6 +153,7 @@ fn harness_for(fight: FightSnapshot) -> Harness<'static> {
                 veiled: false,
                 login: None,
                 card_settings: None,
+                history: None,
             },
         );
     })

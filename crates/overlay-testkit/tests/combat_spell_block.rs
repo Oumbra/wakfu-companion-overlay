@@ -333,7 +333,6 @@ fn bloc_de_sorts_selection_par_le_cadre() {
                 watchlist_counter_edit: None,
                 watchlist_toast: None,
                 catalog: &catalog,
-                catalog_stale: false,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
                 auth_status: &auth_status,
@@ -352,6 +351,7 @@ fn bloc_de_sorts_selection_par_le_cadre() {
                 veiled: false,
                 login: None,
                 card_settings: None,
+                history: None,
             },
         );
     });
@@ -522,7 +522,6 @@ fn bloc_de_sorts_coupe_par_les_options() {
                 watchlist_counter_edit: None,
                 watchlist_toast: None,
                 catalog: &catalog,
-                catalog_stale: false,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
                 auth_status: &auth_status,
@@ -541,6 +540,7 @@ fn bloc_de_sorts_coupe_par_les_options() {
                 veiled: false,
                 login: None,
                 card_settings: None,
+                history: None,
             },
         );
     });

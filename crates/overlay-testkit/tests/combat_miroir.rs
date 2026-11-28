@@ -217,7 +217,6 @@ fn harness_for(combat_on_right: bool) -> Harness<'static> {
                 watchlist_counter_edit: None,
                 watchlist_toast: None,
                 catalog: &catalog,
-                catalog_stale: false,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
                 auth_status: &auth_status,
@@ -236,6 +235,7 @@ fn harness_for(combat_on_right: bool) -> Harness<'static> {
                 veiled: false,
                 login: None,
                 card_settings: None,
+                history: None,
             },
         );
     })

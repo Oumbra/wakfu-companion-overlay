@@ -368,6 +368,14 @@ struct Slot<T> {
     label: String,
     /// Pictogramme qui **remplace** le libellé au rendu — voir [`Switch::icon`].
     icon: Option<DsIcon>,
+    /// Le pictogramme se pose **devant** le libellé au lieu de le remplacer — voir
+    /// [`Switch::icon_beside_label`].
+    beside: bool,
+    /// Texte court qui **remplace** le libellé au rendu (`Az`, `Nb`) — voir [`Switch::glyph`].
+    glyph: Option<String>,
+    /// Image (texture déjà chargée, ex. une icône distante) qui **remplace** le libellé au rendu —
+    /// voir [`Switch::image`].
+    image: Option<egui::TextureId>,
     /// Force l'état peint de CETTE case — voir [`Switch::preview_state`].
     forced_state: Option<SwitchState>,
 }
@@ -389,6 +397,12 @@ pub struct Switch<'a, T> {
     /// Rapport d'échelle homothétique — voir [`Switch::scale`]. 1 = la taille du jeu.
     scale: f32,
     enabled: bool,
+    /// Un clic sur la case déjà choisie est signalé — voir [`Switch::reclickable`].
+    reclickable: bool,
+    /// Corps des libellés imposé — voir [`Switch::text_size`].
+    text_size: Option<f32>,
+    /// Côté du pictogramme posé à côté d'un libellé — voir [`Switch::beside_icon_size`].
+    beside_icon_size: Option<f32>,
     log_name: Option<String>,
 }
 
@@ -402,7 +416,36 @@ impl<'a, T: PartialEq + Copy> Switch<'a, T> {
             height: None,
             scale: 1.0,
             enabled: true,
+            reclickable: false,
+            text_size: None,
+            beside_icon_size: None,
             log_name: None,
+        }
+    }
+
+    /// **Pictogramme d'une case « icône + libellé » à la manière du site** : son grand côté vaut
+    /// `size`, et il se pose sur la **ligne de base** du libellé au lieu d'être centré dans la
+    /// case (`.icon-switch-option svg` du site : 13 px, `vertical-align` sur le texte). Retour
+    /// utilisateur du 2026-11-27 sur la fenêtre d'historique ; sans cet appel, rendu du jeu.
+    pub fn beside_icon_size(mut self, size: f32) -> Self {
+        self.beside_icon_size = Some(size);
+        self
+    }
+
+    /// **Corps des libellés imposé**, en graisse appuyée — sans lui, le corps des libellés du jeu
+    /// ([`tokens::SWITCH_FONT_SIZE`], régulier). Les switches de la fenêtre d'historique reprennent
+    /// les mesures du site (`.icon-switch-option`, 0,62 à 0,72 rem en gras), retour utilisateur du
+    /// 2026-11-27 : « la taille des polices dans les switches est trop élevée ».
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = Some(size);
+        self
+    }
+
+    /// La police des libellés et des glyphes texte.
+    fn label_font(&self, ctx: &egui::Context) -> egui::FontId {
+        match self.text_size {
+            Some(size) => text::label_strong_font(ctx, size),
+            None => text::label_font(ctx, tokens::SWITCH_FONT_SIZE),
         }
     }
 
@@ -413,8 +456,37 @@ impl<'a, T: PartialEq + Copy> Switch<'a, T> {
             value,
             label: label.into(),
             icon: None,
+            beside: false,
+            glyph: None,
+            image: None,
             forced_state: None,
         });
+        self
+    }
+
+    /// Donne à **la dernière case déclarée** un texte court affiché à la place de son libellé
+    /// (`Az`, `Nb` du tri du butin du site) ; le libellé devient son infobulle.
+    pub fn glyph(mut self, glyph: impl Into<String>) -> Self {
+        if let Some(last) = self.slots.last_mut() {
+            last.glyph = Some(glyph.into());
+        }
+        self
+    }
+
+    /// Donne à **la dernière case déclarée** une image (texture déjà chargée — la gemme de rareté
+    /// de wakassets, par exemple) affichée à la place de son libellé ; le libellé devient son
+    /// infobulle. Tant que la texture n'est pas là, passer `None` laisse le libellé.
+    pub fn image(mut self, texture: Option<egui::TextureId>) -> Self {
+        if let Some(last) = self.slots.last_mut() {
+            last.image = texture;
+        }
+        self
+    }
+
+    /// Un clic sur la case **déjà choisie** marque aussi la réponse `changed()`, sans changer la
+    /// valeur : l'appelant y lit un « reclic » (inverser le sens d'un tri, comme sur le site).
+    pub fn reclickable(mut self, reclickable: bool) -> Self {
+        self.reclickable = reclickable;
         self
     }
 
@@ -423,6 +495,17 @@ impl<'a, T: PartialEq + Copy> Switch<'a, T> {
     pub fn icon(mut self, icon: DsIcon) -> Self {
         if let Some(last) = self.slots.last_mut() {
             last.icon = Some(icon);
+        }
+        self
+    }
+
+    /// Donne à **la dernière case déclarée** un pictogramme posé **devant** son libellé, qui reste
+    /// affiché (`fight-group-switch` du site : calendrier + « Jour »). Pas d'infobulle : le
+    /// libellé se lit déjà. Sans effet avant le premier `slot`.
+    pub fn icon_beside_label(mut self, icon: DsIcon) -> Self {
+        if let Some(last) = self.slots.last_mut() {
+            last.icon = Some(icon);
+            last.beside = true;
         }
         self
     }
@@ -593,6 +676,7 @@ impl<T: PartialEq + Copy> Widget for Switch<'_, T> {
         };
 
         let mut clicked: Option<(usize, T)> = None;
+        let mut reclicked: Option<usize> = None;
         // Le liseré de la case choisie est peint APRÈS la boucle : en `FirstPlan` les socles se
         // chevauchent, celui de droite recouvrirait sinon le liseré de son voisin de gauche.
         let mut selected_rect: Option<egui::Rect> = None;
@@ -630,7 +714,68 @@ impl<T: PartialEq + Copy> Widget for Switch<'_, T> {
                 let painter = ui
                     .painter()
                     .with_clip_rect(slot_rect.intersect(ui.clip_rect()));
-                if let Some(icon) = slot.icon {
+                if let Some(texture) = slot.image {
+                    // Proportions de l'image gardées (`object-fit: contain` du site) : la gemme de
+                    // rareté fait 9 × 14, un carré la déformait.
+                    let side = tokens::SWITCH_ICON_SIZE * self.scale;
+                    let native = ui
+                        .ctx()
+                        .tex_manager()
+                        .read()
+                        .meta(texture)
+                        .map(|meta| Vec2::new(meta.size[0] as f32, meta.size[1] as f32))
+                        .filter(|size| size.x > 0.0 && size.y > 0.0)
+                        .unwrap_or(Vec2::splat(side));
+                    let drawn = native * (side / native.x.max(native.y));
+                    let min =
+                        (slot_rect.center() - drawn * 0.5).round_to_pixels(ui.pixels_per_point());
+                    let tint = if state == SwitchState::Active || state == SwitchState::Hovered {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_white_alpha(170)
+                    };
+                    painter.image(
+                        texture,
+                        egui::Rect::from_min_size(min, drawn),
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        tint,
+                    );
+                } else if let Some(icon) = slot.icon.filter(|_| slot.beside) {
+                    // Pictogramme puis libellé, l'ensemble centré dans la case.
+                    let color = self.variant.glyph_color(state, false);
+                    let icon_color = self.variant.glyph_color(state, icon.native_color());
+                    let mut drawn = self.variant.glyph_size(&design, icon) * self.scale;
+                    if let Some(side) = self.beside_icon_size {
+                        drawn *= side / drawn.x.max(drawn.y).max(1.0);
+                    }
+                    let font = self.label_font(ui.ctx());
+                    let galley = painter.layout_no_wrap(slot.label.clone(), font, color);
+                    let gap = 6.0 * self.scale;
+                    let total = drawn.x + gap + galley.size().x;
+                    let left = slot_rect.center().x - total / 2.0;
+                    let text_top = slot_rect.center().y - galley.size().y / 2.0;
+                    let icon_top = match self.beside_icon_size {
+                        // Bas du pictogramme sur la ligne de base du libellé.
+                        Some(_) => {
+                            let baseline = galley
+                                .rows
+                                .first()
+                                .and_then(|row| row.glyphs.first().map(|g| row.pos.y + g.pos.y))
+                                .unwrap_or(galley.size().y * 0.8);
+                            text_top + baseline + 1.0 - drawn.y
+                        }
+                        None => slot_rect.center().y - drawn.y / 2.0,
+                    };
+                    let min = egui::pos2(left, icon_top).round_to_pixels(ui.pixels_per_point());
+                    design.paint_icon(
+                        &painter,
+                        egui::Rect::from_min_size(min, drawn),
+                        icon,
+                        icon_color,
+                    );
+                    let pos = egui::pos2(left + drawn.x + gap, text_top);
+                    painter.galley(pos, galley, color);
+                } else if let Some(icon) = slot.icon {
                     let color = self.variant.glyph_color(state, icon.native_color());
                     // `self.scale` et non `effective_scale` : le glyphe ne suit pas la réduction
                     // du cadre à 36 (plafond commun aux deux variantes, doc de module).
@@ -643,8 +788,9 @@ impl<T: PartialEq + Copy> Widget for Switch<'_, T> {
                     design.paint_icon(&painter, egui::Rect::from_min_size(min, drawn), icon, color);
                 } else {
                     let color = self.variant.glyph_color(state, false);
-                    let font = text::label_font(ui.ctx(), tokens::SWITCH_FONT_SIZE);
-                    let galley = painter.layout_no_wrap(slot.label.clone(), font, color);
+                    let font = self.label_font(ui.ctx());
+                    let shown = slot.glyph.clone().unwrap_or_else(|| slot.label.clone());
+                    let galley = painter.layout_no_wrap(shown, font, color);
                     let pos = Align2::CENTER_CENTER
                         .align_size_within_rect(galley.size(), slot_rect)
                         .min;
@@ -694,7 +840,8 @@ impl<T: PartialEq + Copy> Widget for Switch<'_, T> {
 
             // L'infobulle d'une case à pictogramme porte son libellé — posée hors du test de
             // visibilité, une infobulle s'affiche sur interaction, pas sur peinture.
-            if slot.icon.is_some() {
+            if (slot.icon.is_some() && !slot.beside) || slot.glyph.is_some() || slot.image.is_some()
+            {
                 crate::design::tooltip(&slot_response).text(slot.label.clone());
             }
 
@@ -702,6 +849,8 @@ impl<T: PartialEq + Copy> Widget for Switch<'_, T> {
                 let slot_response = slot_response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if slot_response.clicked() && !selected {
                     clicked = Some((index, slot.value));
+                } else if slot_response.clicked() && self.reclickable {
+                    reclicked = Some(index);
                 }
             }
         }
@@ -743,6 +892,15 @@ impl<T: PartialEq + Copy> Widget for Switch<'_, T> {
             );
         }
 
+        if let Some(index) = reclicked {
+            response.mark_changed();
+            tracing::debug!(
+                component = "switch",
+                name,
+                case = self.slots[index].label,
+                "reclic"
+            );
+        }
         if let Some((index, value)) = clicked {
             *self.selected = value;
             response.mark_changed();

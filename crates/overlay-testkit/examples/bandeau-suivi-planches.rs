@@ -388,7 +388,6 @@ fn harnais(p: Planche) -> Harness<'static> {
                     watchlist_counter_edit: None,
                     watchlist_toast: None,
                     catalog: &catalog,
-                    catalog_stale: false,
                     remote_icons: &remote_icons,
                     remote_icon_textures: &mut remote_icon_textures,
                     auth_status: &auth_status,
@@ -409,6 +408,7 @@ fn harnais(p: Planche) -> Harness<'static> {
                     veiled: false,
                     login: None,
                     card_settings: None,
+                    history: None,
                 },
             );
 

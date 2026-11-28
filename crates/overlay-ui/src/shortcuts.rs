@@ -120,6 +120,12 @@ pub enum ShortcutAction {
     /// suivent désormais la combinaison RÉELLE.
     ///
     /// **`Ctrl+Shift+S` depuis le 2026-09-18** (demande utilisateur), en même temps que le libellé
+    /// **Ouvre la fenêtre d'historique depuis le 2026-11-28** (demande utilisateur) : le site ne
+    /// servait qu'à consulter l'historique, désormais local (`docs/plan-historique-local.md`). Même
+    /// clé de config et même combinaison, pour ne rien changer sous les doigts de personne ; seul
+    /// le libellé suit (« Ouvrir l'historique »). Le bouton « Détails » du suivi, qu'il double, mène
+    /// au même endroit.
+    ///
     /// est passé de « Ouvrir les détails (site) » à « Ouvrir le site » : l'action ne s'appelle plus
     /// « détails », sa lettre non plus — **S comme site**. Le `D` libéré revient à
     /// [`Self::WatchlistRemove`], qui l'a échangé contre son `S` (voir sa doc) ; les deux bougent
@@ -193,9 +199,11 @@ impl ShortcutAction {
     ///
     /// **À tenir à jour avec ce que ce binaire câble réellement** : une action ajoutée là-bas sans
     /// être ajoutée ici ne serait jamais enregistrée auprès de l'OS.
-    pub const LINUX_SUPPORTED: [Self; 5] = [
+    pub const LINUX_SUPPORTED: [Self; 6] = [
         Self::Toggle,
         Self::Options,
+        // La fenêtre d'historique est un processus à part, lancé de la même façon sous Linux.
+        Self::Details,
         Self::WatchlistRemove,
         // Câblés là-bas comme sous Windows : `chat_command` a une implémentation X11 complète
         // (XTEST, `overlay_platform::linux::keyboard`) et le binaire Linux connaît déjà la fenêtre
@@ -230,7 +238,7 @@ impl ShortcutAction {
             Self::Toggle => "Interactif / clic-traversant",
             Self::Refresh => "Rafraîchir l'affichage",
             Self::Options => "Ouvrir les options",
-            Self::Details => "Ouvrir le site",
+            Self::Details => "Ouvrir l'historique",
             Self::WatchlistAdd => "Ajouter au suivi",
             Self::WatchlistRemove => "Retirer du suivi",
             Self::CombatSide => "Alterner Alliés / Ennemis",

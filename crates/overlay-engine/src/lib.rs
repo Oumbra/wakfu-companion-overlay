@@ -17,6 +17,7 @@ pub mod monster_family;
 pub mod profile;
 pub mod quickjs_engine;
 pub mod recipe;
+pub mod referentiel;
 pub mod roster;
 pub mod session;
 pub mod spells;
@@ -58,8 +59,8 @@ pub use session::{
     SpellCastRecord, MAX_LAST_TURN_CASTS,
 };
 pub use spells::{
-    preload_embedded as preload_spell_indexes, referential_path, resolve_cast, MonsterSpellIndex,
-    ResolvedSpell, SpellEntry, SpellIndex, SpellTable,
+    preload_embedded as preload_spell_indexes, referential_path, resolve_cast, resolve_spell,
+    MonsterSpellIndex, ResolvedSpell, SpellEntry, SpellIndex, SpellTable,
 };
 pub use watchlist::{
     watchlist_from_settings_json, watchlist_patch_entry, WatchlistAlert, WatchlistAlertReason,

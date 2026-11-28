@@ -199,6 +199,19 @@ pub enum OverlayKind {
     /// n'est pas lié et la retire dès qu'il l'est ; aucun `Combat`/`Watchlist` n'existe pendant
     /// qu'elle est affichée. Il n'y a pas de mode invité : un compte est obligatoire.
     Login,
+    /// **Fenêtre d'historique** (2026-11-27, `docs/plan-historique-local.md` §7) — voir
+    /// `panels::history`. Une fenêtre application comme `Login` (barre des tâches, focus, jamais
+    /// ancrée sur le jeu), mais redimensionnable, et indépendante du compte : elle reste ouverte
+    /// quelle que soit la connexion.
+    History,
+}
+
+impl OverlayKind {
+    /// Fenêtre application (connexion, historique) : ni overlay, ni ancrée sur un client de jeu,
+    /// ni topmost, toujours interactive.
+    pub fn is_application_window(self) -> bool {
+        matches!(self, OverlayKind::Login | OverlayKind::History)
+    }
 }
 
 /// **Ce qu'une confirmation remet à son état d'origine** (2026-09-17) — voir
@@ -407,7 +420,6 @@ pub struct RenderContent<'a> {
     pub watchlist_counter_edit: Option<&'a mut panels::counter_edit::CounterEditState>,
     pub watchlist_toast: Option<&'a WatchlistToast>,
     pub catalog: &'a CatalogIndex,
-    pub catalog_stale: bool,
     pub remote_icons: &'a RemoteIconStore,
     pub remote_icon_textures: &'a mut RemoteIconTextures,
     pub auth_status: &'a AuthStatus,
@@ -483,6 +495,8 @@ pub struct RenderContent<'a> {
     /// à partir de `config::OverlayConfig` avant la frame et les relit quand
     /// `RenderOutcome::settings_changed` le lui dit : il n'y a rien à valider.
     pub card_settings: Option<&'a mut panels::login::CardSettings>,
+    /// La fenêtre d'historique (2026-11-27) — `Some` uniquement pour `kind == History`.
+    pub history: Option<&'a mut panels::history::HistoryHost>,
 }
 
 /// Ce qu'une frame de rendu a produit, au-delà de l'affichage lui-même — étend l'ancien simple
@@ -526,9 +540,8 @@ pub struct RenderOutcome {
     /// `OverlayKind::ResetConfirm(ResetTarget::WatchlistCounter)` avec un brouillon qui en part.
     /// Voir `panels::watchlist::WatchlistOutcome::edit_counter`.
     pub watchlist_edit_requested: Option<WatchlistEntry>,
-    /// URL que l'hôte doit ouvrir dans le navigateur, le cas échéant : clic sur "Détails" du
-    /// panneau Suivi (la web app) ou sur "Ouvrir la page" de la carte d'appairage (l'URL de
-    /// vérification).
+    /// URL que l'hôte doit ouvrir dans le navigateur, le cas échéant : "Ouvrir la page" de la carte
+    /// d'appairage (l'URL de vérification), un lien de l'onglet « À propos ».
     ///
     /// **Aucun panneau n'appelle `open::that` lui-même**, et ce n'est pas un détail de style : les
     /// captures de non-régression cliquent réellement sur ces boutons, donc un panneau qui ouvre
@@ -536,9 +549,17 @@ pub struct RenderOutcome {
     /// fois dans la même journée (signalé le 2026-09-09). Faire remonter l'intention rend les
     /// panneaux inertes par construction, sans qu'aucun test n'ait à s'en préoccuper.
     pub open_url: Option<String>,
+    /// Clic sur "Détails" du panneau Suivi : l'hôte lance la fenêtre d'historique (il ouvrait le
+    /// site jusqu'au 2026-11-28). Remonté pour la même raison que [`Self::open_url`].
+    pub open_history: bool,
     /// La fenêtre de connexion demande à être déplacée à la souris (appui sur sa bannière, voir
     /// `panels::login`) — sans décorations OS, c'est l'hôte qui appelle `Window::drag_window`.
     pub drag_window: bool,
+    /// Redimensionnement à la souris d'une fenêtre sans décorations (fenêtre d'historique) —
+    /// l'hôte appelle `Window::drag_resize_window`.
+    pub resize_window: Option<egui::ResizeDirection>,
+    /// La croix de la fenêtre d'historique.
+    pub close_history: bool,
     /// « Réessayer » de l'écran « Mise à jour requise » de la fenêtre de connexion — l'hôte
     /// relance la vérification avec installation (voir `panels::login::LoginOutcome`).
     pub retry_update: bool,
@@ -715,7 +736,6 @@ pub fn build_ui(
                 watchlist_counter_edit: content.watchlist_counter_edit.as_deref_mut(),
                 watchlist_toast: content.watchlist_toast,
                 catalog: content.catalog,
-                catalog_stale: content.catalog_stale,
                 remote_icons: content.remote_icons,
                 remote_icon_textures: &mut *content.remote_icon_textures,
                 auth_status: content.auth_status,
@@ -734,6 +754,7 @@ pub fn build_ui(
                 combat_chrome: content.combat_chrome,
                 login: content.login.as_deref_mut(),
                 card_settings: content.card_settings.as_deref_mut(),
+                history: content.history.as_deref_mut(),
             },
         );
         // Tout est peint, infobulles comprises : c'est le dernier moment où les couches sont
@@ -772,7 +793,6 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
         watchlist_counter_edit,
         watchlist_toast,
         catalog,
-        catalog_stale,
         remote_icons,
         remote_icon_textures,
         auth_status,
@@ -790,6 +810,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
         click_through_tip,
         login,
         card_settings,
+        history,
     } = content;
 
     let mut outcome = RenderOutcome::default();
@@ -860,7 +881,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
         },
         // La fenêtre de connexion peint sa carte jusqu'aux bords de sa fenêtre OS (fond
         // translucide, anneau animé sur le pourtour) — voir `panels::login`.
-        OverlayKind::Login => egui::Margin::ZERO,
+        OverlayKind::Login | OverlayKind::History => egui::Margin::ZERO,
         // Le bouton œil remplit sa fenêtre, taillée à sa mesure (`panels::click_through`).
         OverlayKind::ClickThrough => egui::Margin::ZERO,
     };
@@ -884,32 +905,6 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                     // zone ont été remplacés par la fenêtre de connexion (`OverlayKind::Login`,
                     // `panels::login`). Cette fenêtre-ci n'existe plus que compte lié — voir
                     // `main.rs::App::sync_session_windows`.
-                    // Indicateur « catalogue daté » (§7.4/§9 du plan, lot L3) — visible UNIQUEMENT
-                    // quand `catalog` provient du repli hors-ligne embarqué (ni cache disque ni
-                    // réseau au démarrage, voir `spawn_catalog_thread`) : les icônes/classements
-                    // affichés peuvent alors dater du dernier build de l'overlay plutôt que du vrai
-                    // catalogue serveur. Avant ce lot, seul un `tracing::warn!` signalait ce cas —
-                    // invisible pour qui ne regarde pas les logs en jouant.
-                    if catalog_stale {
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    // `combat::show_tooltip_above` plutôt qu'un `on_hover_text`
-                                    // brut (refonte 2026-09-06, design system tooltip) — voir sa
-                                    // doc.
-                                    let warning = ui.label("📦⚠");
-                                    crate::design::tooltip(&warning).text(
-                                        "Catalogue hors ligne : réseau et cache local tous deux \
-                                         indisponibles au démarrage, repli sur la base embarquée \
-                                         dans l'overlay (peut être datée).",
-                                    );
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                    }
-
                     let combat_outcome = panels::combat::show(
                         ui,
                         fight,
@@ -990,9 +985,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                     outcome.open_options = watchlist_outcome.open_options;
                     outcome.watchlist_edit = watchlist_outcome.edit;
                     outcome.watchlist_edit_requested = watchlist_outcome.edit_counter;
-                    if watchlist_outcome.open_web_app {
-                        outcome.open_url = Some(overlay_sync::client::base_url().to_string());
-                    }
+                    outcome.open_history = watchlist_outcome.open_history;
                 }
                 // Modale Options (2026-09-08, §9 du plan) — voir `panels::options_modal`. `options`
                 // est `Some` uniquement pour ce `kind` (voir la doc de `RenderContent::options`) ;
@@ -1003,6 +996,31 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                 // rendu. Fenêtre de connexion (2026-09-14) — voir `panels::login`. `login` est
                 // `Some` uniquement pour ce `kind` (même règle et même repli silencieux que
                 // `options`).
+                OverlayKind::History => {
+                    if let Some(host) = history {
+                        host.refresh_if_changed();
+                        ui.ctx()
+                            .request_repaint_after(panels::history::REFRESH_INTERVAL);
+                        let dungeons = host.dungeons.load();
+                        let history_outcome = panels::history::show(
+                            ui,
+                            &mut host.state,
+                            &panels::history::HistoryContext {
+                                store: host.store.as_ref(),
+                                catalog,
+                                dungeons: &dungeons,
+                                portraits: Some(portraits),
+                                avatars,
+                                remote_icons,
+                                today: chrono::Local::now().date_naive(),
+                            },
+                            remote_icon_textures,
+                        );
+                        outcome.close_history = history_outcome.close;
+                        outcome.drag_window = history_outcome.drag_window;
+                        outcome.resize_window = history_outcome.resize;
+                    }
+                }
                 OverlayKind::Login => {
                     if let Some(state) = login {
                         // Les réglages sont facultatifs pour la même raison que l'état : un

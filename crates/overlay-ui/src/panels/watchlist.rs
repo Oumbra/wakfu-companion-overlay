@@ -1270,7 +1270,7 @@ pub fn show(
     // l'utilisateur n'a pas recliqué sur "+"/"Options".
     let mut open_watchlist = false;
     let mut open_options = false;
-    let mut open_web_app = false;
+    let mut open_history = false;
     // La liste peut se vider sous un mode resté ouvert (retrait depuis la fenêtre Options, ou
     // dernière entrée supprimée ici même) : une bande de sélection sans tuile à cocher n'a plus
     // d'objet, et son bouton « Supprimer tout » agirait sur rien.
@@ -1323,7 +1323,7 @@ pub fn show(
         let clicks = control_button_row(ui, shortcuts, layout, selection.is_open(), orientation);
         open_watchlist = clicks.add;
         open_options = clicks.options;
-        open_web_app = clicks.details;
+        open_history = clicks.details;
         bascule_mode = clicks.remove;
         control_rect = clicks.rect;
         if !entries.is_empty() {
@@ -1409,7 +1409,7 @@ pub fn show(
                 .inner;
             open_watchlist = clicks.add;
             open_options = clicks.options;
-            open_web_app = clicks.details;
+            open_history = clicks.details;
             bascule_mode = clicks.remove;
             control_rect = clicks.rect;
             ui.add_space(TILE_GAP);
@@ -1565,7 +1565,7 @@ pub fn show(
         whisper_to,
         open_watchlist,
         open_options,
-        open_web_app,
+        open_history,
         edit,
         edit_counter,
         drag: pill.drag,
@@ -1932,9 +1932,10 @@ pub struct WatchlistOutcome {
     /// `true` à la frame où "Options" vient d'être cliqué : l'appelant ouvre la modale Options sur
     /// l'onglet « Paramètres ».
     pub open_options: bool,
-    /// `true` à la frame où "Détails" vient d'être cliqué : l'appelant ouvre la web app. Le
+    /// `true` à la frame où "Détails" vient d'être cliqué : l'appelant ouvre la fenêtre
+    /// d'historique (le site jusqu'au 2026-11-28). Le
     /// panneau ne l'ouvre PAS lui-même — voir `control_button_row`.
-    pub open_web_app: bool,
+    pub open_history: bool,
     /// **Ce que le bandeau demande d'écrire**, à la frame où le geste est fait — `None` le reste
     /// du temps. Voir [`WatchlistEdit`].
     pub edit: Option<WatchlistEdit>,
@@ -2757,14 +2758,16 @@ fn control_button_row(
     });
 
     // "Détails" sous "+" (colonne GAUCHE du carré) ou à la suite de "−" (rangée) — même
-    // icône/action (ouvrir la web app) que l'ancien bouton "lien externe" de
-    // `combat::bottom_toolbar`.
+    // icône que l'ancien bouton "lien externe" de `combat::bottom_toolbar`. Il ouvrait le site ;
+    // il ouvre la fenêtre d'historique depuis le 2026-11-28.
     let details_response = control_button(
         ui,
         details_top_left,
         DsIcon::ExternalLink,
         "watchlist-details",
-        &format!("Détails ({})", shortcuts.label(ShortcutAction::Details)),
+        // « Historique » depuis le 2026-11-28 (demande utilisateur), quand le bouton a cessé
+        // d'ouvrir le site pour ouvrir la fenêtre d'historique.
+        &format!("Historique ({})", shortcuts.label(ShortcutAction::Details)),
         ControlButtonState::Enabled,
         ButtonTip {
             anchor,
@@ -2843,7 +2846,7 @@ struct ControlRowClicks {
     /// Le bouton "Options" vient d'être cliqué — l'hôte ouvre la modale Options sur l'onglet
     /// « Paramètres ».
     options: bool,
-    /// Le bouton "Détails" vient d'être cliqué — l'hôte ouvre la web app.
+    /// Le bouton "Détails" vient d'être cliqué — l'hôte ouvre la fenêtre d'historique.
     details: bool,
 }
 
