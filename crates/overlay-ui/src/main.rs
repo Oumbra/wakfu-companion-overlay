@@ -3106,17 +3106,13 @@ impl App {
         self.close_options_modal(options_window_id, "Mise à jour");
     }
 
-    /// `ShortcutAction::Details` : même action que le clic sur le bouton "Détails" (lien externe)
-    /// du carré de contrôle (`panels::watchlist::control_button_row`) — voir sa doc pour
-    /// `base_url()`. `open::that` est best-effort (résultat ignoré, même choix que le clic direct) :
-    /// un navigateur qui ne s'ouvre pas n'est pas une raison de faire quoi que ce soit d'autre
-    /// planter.
+    /// Raccourci « Ouvrir l'historique » (`ShortcutAction::Details`) : même action que le bouton
+    /// « Historique » du carré de contrôle (`panels::watchlist::control_button_row`).
     fn open_details(&self) {
-        let _ = open::that(overlay_sync::client::base_url());
-        tracing::info!(
-            ">>> Détails ({}) : ouverture du site.",
+        launch_history_process(&format!(
+            "raccourci {}",
             self.hotkeys.bindings().label(ShortcutAction::Details)
-        );
+        ));
     }
 
     /// `ShortcutAction::InvitePartner` / `ShortcutAction::FollowPartner` : tape `/i "<nom>"` ou
@@ -5855,6 +5851,9 @@ impl App {
         if let Some(url) = &outcome.open_url {
             let _ = open::that(url);
         }
+        if outcome.open_history {
+            launch_history_process("bouton Détails");
+        }
         // Le crayon d'une tuile du bandeau (2026-10-05) : la modale d'édition, dans la fenêtre
         // voilée des confirmations, par-dessus la fenêtre de jeu de CE bandeau.
         if let Some(entry) = outcome.watchlist_edit_requested {
@@ -5948,7 +5947,6 @@ impl App {
             OptionsModalAction::OpenUrl(_) => {}
             OptionsModalAction::InstallUpdate => post_redraw = PostRedraw::InstallUpdate,
             OptionsModalAction::PurgeLocalData => post_redraw = PostRedraw::PurgeLocalData,
-            OptionsModalAction::OpenHistory => launch_history_process("options"),
             OptionsModalAction::Quit => post_redraw = PostRedraw::Quit,
             OptionsModalAction::Restart => post_redraw = PostRedraw::Restart,
         }
@@ -6287,10 +6285,6 @@ impl ApplicationHandler<UserEvent> for App {
                 ShortcutAction::Toggle => self.toggle_interactive(),
                 ShortcutAction::Refresh => self.force_refresh(event_loop),
                 ShortcutAction::Details => self.open_details(),
-                ShortcutAction::History => launch_history_process(&format!(
-                    "raccourci {}",
-                    self.hotkeys.bindings().label(ShortcutAction::History)
-                )),
                 ShortcutAction::Options => {
                     tracing::info!(
                         ">>> Options ({})",
@@ -6463,8 +6457,8 @@ impl App {
 
 /// Lance le processus d'historique (`--historique`), qui ramène sa fenêtre au premier plan s'il
 /// tourne déjà. Trois portes, nommées par `source` dans le journal : l'entrée « Historique » du
-/// menu de la zone de notification, le raccourci `ShortcutAction::History` et le bouton « Ouvrir
-/// l'historique » de l'onglet « À propos » (`OptionsModalAction::OpenHistory`).
+/// menu de la zone de notification, le bouton « Détails » du suivi et son raccourci
+/// (`ShortcutAction::Details`).
 fn launch_history_process(source: &str) {
     tracing::info!(">>> Historique ({source}).");
     let exe = match env::current_exe() {

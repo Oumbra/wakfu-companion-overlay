@@ -4285,6 +4285,9 @@ mod linux_main {
                     if let Some(url) = &outcome.open_url {
                         let _ = open::that(url);
                     }
+                    if outcome.open_history {
+                        launch_history_process("bouton Détails");
+                    }
                     // Crayon d'une tuile (2026-10-05) — voir `main.rs`.
                     if let Some(entry) = outcome.watchlist_edit_requested {
                         post_redraw = PostRedraw::OpenWatchlistCounterEdit(
@@ -4389,7 +4392,6 @@ mod linux_main {
                         OptionsModalAction::PurgeLocalData => {
                             post_redraw = PostRedraw::PurgeLocalData
                         }
-                        OptionsModalAction::OpenHistory => launch_history_process("options"),
                         OptionsModalAction::Quit => post_redraw = PostRedraw::Quit,
                         OptionsModalAction::Restart => post_redraw = PostRedraw::Restart,
                     }
@@ -4590,9 +4592,9 @@ mod linux_main {
                     ShortcutAction::FollowPartner => {
                         self.send_partner_command(ChatCommand::Follow);
                     }
-                    ShortcutAction::History => launch_history_process(&format!(
+                    ShortcutAction::Details => launch_history_process(&format!(
                         "raccourci {}",
-                        self.hotkeys.bindings().label(ShortcutAction::History)
+                        self.hotkeys.bindings().label(ShortcutAction::Details)
                     )),
                     // Jamais enregistrées ici — voir `ShortcutAction::LINUX_SUPPORTED`.
                     autre => tracing::debug!(
@@ -4785,8 +4787,8 @@ mod linux_main {
         }
     }
 
-    /// Lance le processus d'historique (`--historique`) depuis la zone de notification, le
-    /// raccourci ou l'onglet « À propos » (`source`, pour le journal) — voir
+    /// Lance le processus d'historique (`--historique`) depuis la zone de notification, le bouton
+    /// « Détails » du suivi ou son raccourci (`source`, pour le journal) — voir
     /// `main.rs::launch_history_process`, même geste. S'il tourne déjà, le
     /// nouveau processus bute sur son verrou (`single_instance::history_guard`) et s'arrête ;
     /// contrairement à Windows, la fenêtre déjà ouverte n'est PAS ramenée au premier plan

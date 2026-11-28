@@ -120,18 +120,18 @@ pub enum ShortcutAction {
     /// suivent désormais la combinaison RÉELLE.
     ///
     /// **`Ctrl+Shift+S` depuis le 2026-09-18** (demande utilisateur), en même temps que le libellé
+    /// **Ouvre la fenêtre d'historique depuis le 2026-11-28** (demande utilisateur) : le site ne
+    /// servait qu'à consulter l'historique, désormais local (`docs/plan-historique-local.md`). Même
+    /// clé de config et même combinaison, pour ne rien changer sous les doigts de personne ; seul
+    /// le libellé suit (« Ouvrir l'historique »). Le bouton « Détails » du suivi, qu'il double, mène
+    /// au même endroit.
+    ///
     /// est passé de « Ouvrir les détails (site) » à « Ouvrir le site » : l'action ne s'appelle plus
     /// « détails », sa lettre non plus — **S comme site**. Le `D` libéré revient à
     /// [`Self::WatchlistRemove`], qui l'a échangé contre son `S` (voir sa doc) ; les deux bougent
     /// donc ensemble, un `Ctrl+Shift+S` qui ouvrirait le site ET retirerait du suivi serait un
     /// conflit refusé par [`ShortcutBindings::conflict`].
     Details,
-    /// Ouvre la fenêtre d'historique (processus `--historique`), comme l'entrée « Historique » du
-    /// menu de la zone de notification et le bouton « Ouvrir l'historique » de l'onglet « À
-    /// propos » — 2026-11-28, `docs/plan-historique-local.md` §7. **`Ctrl+Shift+H`, H comme
-    /// historique.** Rangé dans « Overlay » : c'est une fenêtre de l'overlay, pas une action du
-    /// suivi.
-    History,
     /// Bouton "Ajouter" du carré de contrôle — reste INERTE comme le bouton lui-même (voir la doc
     /// de module de `panels::watchlist` : aucune sélection/formulaire câblés côté overlay pour
     /// cette itération), juste enregistré/journalisé.
@@ -179,11 +179,10 @@ pub enum ShortcutAction {
 
 impl ShortcutAction {
     /// Toutes les actions, dans l'ordre d'affichage — voir doc du type.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Toggle,
         Self::Refresh,
         Self::Options,
-        Self::History,
         Self::Details,
         Self::WatchlistAdd,
         Self::WatchlistRemove,
@@ -203,7 +202,8 @@ impl ShortcutAction {
     pub const LINUX_SUPPORTED: [Self; 6] = [
         Self::Toggle,
         Self::Options,
-        Self::History,
+        // La fenêtre d'historique est un processus à part, lancé de la même façon sous Linux.
+        Self::Details,
         Self::WatchlistRemove,
         // Câblés là-bas comme sous Windows : `chat_command` a une implémentation X11 complète
         // (XTEST, `overlay_platform::linux::keyboard`) et le binaire Linux connaît déjà la fenêtre
@@ -221,7 +221,6 @@ impl ShortcutAction {
             Self::Toggle => "toggle",
             Self::Refresh => "refresh",
             Self::Options => "options",
-            Self::History => "history",
             Self::Details => "details",
             Self::WatchlistAdd => "watchlist_add",
             Self::WatchlistRemove => "watchlist_remove",
@@ -239,8 +238,7 @@ impl ShortcutAction {
             Self::Toggle => "Interactif / clic-traversant",
             Self::Refresh => "Rafraîchir l'affichage",
             Self::Options => "Ouvrir les options",
-            Self::History => "Ouvrir l'historique",
-            Self::Details => "Ouvrir le site",
+            Self::Details => "Ouvrir l'historique",
             Self::WatchlistAdd => "Ajouter au suivi",
             Self::WatchlistRemove => "Retirer du suivi",
             Self::CombatSide => "Alterner Alliés / Ennemis",
@@ -254,7 +252,7 @@ impl ShortcutAction {
     /// la référence) — les actions d'une même section sont contiguës dans [`Self::ALL`].
     pub fn section(self) -> &'static str {
         match self {
-            Self::Toggle | Self::Refresh | Self::Options | Self::History => "Overlay",
+            Self::Toggle | Self::Refresh | Self::Options => "Overlay",
             Self::Details | Self::WatchlistAdd | Self::WatchlistRemove => "Suivi",
             Self::CombatSide | Self::CombatMetric => "Combat",
             Self::InvitePartner | Self::FollowPartner => "Multicompte",
@@ -270,7 +268,6 @@ impl ShortcutAction {
             Self::Toggle => Shortcut::new(ctrl_shift, Code::KeyW),
             Self::Refresh => Shortcut::new(ctrl_shift, Code::KeyR),
             Self::Options => Shortcut::new(ctrl_shift, Code::KeyO),
-            Self::History => Shortcut::new(ctrl_shift, Code::KeyH),
             Self::Details => Shortcut::new(ctrl_shift, Code::KeyS),
             Self::WatchlistAdd => Shortcut::new(ctrl_shift, Code::KeyA),
             Self::WatchlistRemove => Shortcut::new(ctrl_shift, Code::KeyD),
@@ -1008,8 +1005,6 @@ mod tests {
         assert_eq!(bindings.label(ShortcutAction::Toggle), "Ctrl+Shift+W");
         assert_eq!(bindings.label(ShortcutAction::Refresh), "Ctrl+Shift+R");
         assert_eq!(bindings.label(ShortcutAction::Options), "Ctrl+Shift+O");
-        // Né le 2026-11-28 avec la fenêtre d'historique locale.
-        assert_eq!(bindings.label(ShortcutAction::History), "Ctrl+Shift+H");
         // Échangés l'un avec l'autre le 2026-09-18 (S comme « site », D comme « delete »).
         assert_eq!(bindings.label(ShortcutAction::Details), "Ctrl+Shift+S");
         assert_eq!(bindings.label(ShortcutAction::WatchlistAdd), "Ctrl+Shift+A");

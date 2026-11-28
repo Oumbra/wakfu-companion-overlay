@@ -540,9 +540,8 @@ pub struct RenderOutcome {
     /// `OverlayKind::ResetConfirm(ResetTarget::WatchlistCounter)` avec un brouillon qui en part.
     /// Voir `panels::watchlist::WatchlistOutcome::edit_counter`.
     pub watchlist_edit_requested: Option<WatchlistEntry>,
-    /// URL que l'hôte doit ouvrir dans le navigateur, le cas échéant : clic sur "Détails" du
-    /// panneau Suivi (la web app) ou sur "Ouvrir la page" de la carte d'appairage (l'URL de
-    /// vérification).
+    /// URL que l'hôte doit ouvrir dans le navigateur, le cas échéant : "Ouvrir la page" de la carte
+    /// d'appairage (l'URL de vérification), un lien de l'onglet « À propos ».
     ///
     /// **Aucun panneau n'appelle `open::that` lui-même**, et ce n'est pas un détail de style : les
     /// captures de non-régression cliquent réellement sur ces boutons, donc un panneau qui ouvre
@@ -550,6 +549,9 @@ pub struct RenderOutcome {
     /// fois dans la même journée (signalé le 2026-09-09). Faire remonter l'intention rend les
     /// panneaux inertes par construction, sans qu'aucun test n'ait à s'en préoccuper.
     pub open_url: Option<String>,
+    /// Clic sur "Détails" du panneau Suivi : l'hôte lance la fenêtre d'historique (il ouvrait le
+    /// site jusqu'au 2026-11-28). Remonté pour la même raison que [`Self::open_url`].
+    pub open_history: bool,
     /// La fenêtre de connexion demande à être déplacée à la souris (appui sur sa bannière, voir
     /// `panels::login`) — sans décorations OS, c'est l'hôte qui appelle `Window::drag_window`.
     pub drag_window: bool,
@@ -983,9 +985,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                     outcome.open_options = watchlist_outcome.open_options;
                     outcome.watchlist_edit = watchlist_outcome.edit;
                     outcome.watchlist_edit_requested = watchlist_outcome.edit_counter;
-                    if watchlist_outcome.open_web_app {
-                        outcome.open_url = Some(overlay_sync::client::base_url().to_string());
-                    }
+                    outcome.open_history = watchlist_outcome.open_history;
                 }
                 // Modale Options (2026-09-08, §9 du plan) — voir `panels::options_modal`. `options`
                 // est `Some` uniquement pour ce `kind` (voir la doc de `RenderContent::options`) ;
