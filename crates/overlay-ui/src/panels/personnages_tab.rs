@@ -116,7 +116,7 @@ const DESC: &str = "Déclarez les personnages de vos comptes : l'overlay les rec
 /// Les clés sont celles du site (`class-icons.data.ts`) et des assets de bustes, les libellés ceux
 /// de `CLASS_NAMES.fr` — l'ordre, lui, est celui de l'écran de création de personnage du jeu, pas
 /// l'ordre alphabétique des deux tables.
-const CLASSES: &[(&str, &str)] = &[
+pub(crate) const CLASSES: &[(&str, &str)] = &[
     ("feca", "Féca"),
     ("osamodas", "Osamodas"),
     ("enutrof", "Enutrof"),

@@ -2930,8 +2930,9 @@ fn paint_body(
                     ui,
                     Pos2::new(body_left, y),
                     body_width,
-                    "L'overlay va effacer de cet ordinateur ce qu'il y a écrit : réglages, \
-                 combats en cours, file d'envoi, gabarits de tour, journaux, caches, session \
+                    "L'overlay va effacer de cet ordinateur ce qu'il y a écrit : votre \
+                 historique (combats, achats, échanges, pactes), réglages, combats en cours, \
+                 file d'envoi, gabarits de tour, journaux, caches, session \
                  enregistrée, inscription au démarrage de l'ordinateur et entrées du registre \
                  (Windows).",
                     &p_font,
@@ -2942,8 +2943,11 @@ fn paint_body(
                     ui,
                     Pos2::new(body_left, y),
                     body_width,
-                    "Il se fermera ensuite. Votre compte et son historique, eux, restent sur le \
-                 site.",
+                    // Même fin que `a_propos_tab::PURGE_INFO` (2026-11-28) : l'historique
+                    // local part avec le reste, et le site s'arrête après la période d'import.
+                    "Il se fermera ensuite. L'historique effacé ne se retrouve pas : seul celui \
+                 encore enregistré sur votre compte en ligne peut être récupéré, jusqu'en \
+                 janvier 2027.",
                     &p_font,
                     TEXT_MUTED,
                     P_LINE,

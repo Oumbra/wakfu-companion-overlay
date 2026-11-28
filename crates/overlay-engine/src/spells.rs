@@ -288,13 +288,30 @@ pub struct ResolvedSpell<'a> {
 /// doc de module pour les replis. `None` : sort absent du référentiel de ce camp (pavé « ? »).
 /// C'est le SEUL point d'entrée de l'UI : `combat_spell_block` ne sait pas quel fichier répond.
 pub fn resolve_cast(fighter: &FighterDamage, spell: &str) -> Option<ResolvedSpell<'static>> {
-    let (name, icon) = if fighter.is_ally {
+    resolve_spell(
+        fighter.is_ally,
+        fighter.class_name.as_deref(),
+        fighter.breed,
+        spell,
+    )
+}
+
+/// Même résolution que [`resolve_cast`], à partir de ce qu'un combat **enregistré** garde de son
+/// lanceur (fenêtre d'historique) : son camp, sa classe (clé interne, `"iop"`) pour un allié, son
+/// `breed` (l'id du monstre) pour un ennemi.
+pub fn resolve_spell(
+    is_ally: bool,
+    class_name: Option<&str>,
+    breed: Option<i64>,
+    spell: &str,
+) -> Option<ResolvedSpell<'static>> {
+    let (name, icon) = if is_ally {
         let index = SpellIndex::embedded();
-        let idx = index.entry_index(spell, fighter.class_name.as_deref())?;
+        let idx = index.entry_index(spell, class_name)?;
         let entry = &index.entries[idx];
         (entry.name.as_str(), entry.icon.as_ref())
     } else {
-        let entry = MonsterSpellIndex::embedded().find(spell, fighter.breed)?;
+        let entry = MonsterSpellIndex::embedded().find(spell, breed)?;
         (entry.name.as_str(), entry.icon.as_ref())
     };
     Some(ResolvedSpell { name, icon })
@@ -313,10 +330,10 @@ pub fn referential_path(is_ally: bool) -> &'static str {
 /// L'icône d'une entrée à partir de son chemin `picture` — `<dossier>/<numéro>.png`, relatif à
 /// la racine `wakassets` (`spells/2282.png` → `IconKind::Spell` + `2282`, `timePointBonus/9.png`
 /// → `IconKind::TimePointBonus` + `9`). Le dossier choisit le genre, le numéro est ce qu'`IconRef`
-/// transporte : `IconRef::image_path` reconstruit le même chemin, que l'API relaie
-/// (`overlay_sync::client::icon_url`) et d'après lequel `overlay_sync::icon_cache` nomme son
-/// fichier de cache. Depuis que les icônes passent par l'API (2026-09-19), les référentiels ne
-/// portent plus l'URL du CDN (`https://vertylo.github.io/wakassets/…`) : un préfixe absolu, un
+/// transporte : `IconRef::image_path` reconstruit le même chemin, que l'overlay demande à
+/// wakassets puis à son propre CDN (`overlay_sync::client::icon_urls`) et d'après lequel
+/// `overlay_sync::icon_cache` nomme son fichier de cache. Les référentiels ne portent pas l'URL
+/// du CDN (`https://vertylo.github.io/wakassets/…`), seulement le chemin : un préfixe absolu, un
 /// dossier inconnu ou une extension autre que `.png` donnent `None` — entrée connue sans icône,
 /// signalée au journal. Le test `toutes_les_images_des_referentiels_sont_dans_un_dossier_connu`
 /// garantit que les fichiers embarqués n'en contiennent aucun.
@@ -341,6 +358,8 @@ pub fn picture_icon(picture: &str) -> Option<IconRef> {
 pub const PICTURE_FOLDERS: &[(&str, IconKind)] = &[
     ("spells", IconKind::Spell),
     ("timePointBonus", IconKind::TimePointBonus),
+    ("monstersfamily", IconKind::MonsterFamily),
+    ("bossIllustrations", IconKind::BossIllustration),
 ];
 
 #[cfg(test)]
@@ -366,6 +385,7 @@ mod tests {
             spells: Default::default(),
             heal_spells: Default::default(),
             armor_spells: Default::default(),
+            turn_spells: Default::default(),
             is_ko: false,
             last_turn_casts: Vec::new(),
             last_turn: 0,

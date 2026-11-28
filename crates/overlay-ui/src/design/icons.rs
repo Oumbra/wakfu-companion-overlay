@@ -138,6 +138,12 @@ ds_icons! {
         /// laquelle le jeu le peint, au pixel près.
         ChevronDown => "icon-chevron-down", libre;
 
+        /// Le même chevron tourné d'un quart de tour, pointe à droite (`icons/icon-chevron-right.png`,
+        /// 8 × 14) — l'état replié d'une ligne dépliable : replié `›`, déplié `⌄`, toujours le même
+        /// trait (retour utilisateur du 2026-11-27, plutôt qu'un triangle plein pour l'un et un
+        /// chevron pour l'autre).
+        ChevronRight => "icon-chevron-right", libre;
+
         /// Glyphe du bouton Options du carré de contrôle.
         ///
         /// Cette doc portait jusqu'au 2026-09-11 une règle devenue caduque — « la table ne porte que
@@ -447,4 +453,104 @@ ds_icons! {
         /// Cœur rouge à croix (`icons/icon-metric-heal.png`, 22 × 20) — soins prodigués, dernière
         /// case. `aptitudes/12.png` du même dépôt ; même statut que [`DsIcon::MetricDamage`].
         MetricHeal => "icon-metric-heal", couleur;
+
+        /// Médaillon doré « XP » (`icons/icon-header-xp.png`, 38 × 33) — en-tête des sections
+        /// Expérience de la fenêtre d'historique. Fichier du dépôt web (`header-xp.png`, 64 × 64,
+        /// `HEADER_ICON_XP_DATA_URI`), rogné à sa boîte d'encre et ramené à 40 px de grand côté,
+        /// entré le 2026-11-27 avec le portage de l'historique. En couleurs, comme
+        /// [`DsIcon::Allies`], qui vient de la même série.
+        HeaderXp => "icon-header-xp", couleur;
+
+        /// Médaillon des kamas (`icons/icon-header-kamas.png`, 40 × 35) — même série, même
+        /// traitement que [`DsIcon::HeaderXp`] (`header-kamas.png`).
+        HeaderKamas => "icon-header-kamas", couleur;
+
+        /// Médaillon aux épées croisées (`icons/icon-header-combat.png`, 38 × 33) — en-tête
+        /// « Informations de combat » et section Combats du Récap (`header-combat.png`).
+        HeaderCombat => "icon-header-combat", couleur;
+
+        /// Médaillon des défis (`icons/icon-header-challenges.png`, 40 × 39) — section Défis du
+        /// Récap (`header-challenges.png`).
+        HeaderChallenges => "icon-header-challenges", couleur;
+
+        /// Médaillon du butin (`icons/icon-header-loot.png`, 37 × 40) — en-tête des sections Butin
+        /// (`header-loot.png`).
+        HeaderLoot => "icon-header-loot", couleur;
+
+        /// Porte de donjon en arche (`icons/icon-dungeon.png`, 10 × 13) — regroupement « Donjons
+        /// & familles » des Combats et du Récap. Icône au trait du dépôt web (symbole `dungeon` du
+        /// sprite `icons-*.svg`, viewBox 24, trait 2, bouts ronds), rastérisée à 16 px et rognée à
+        /// son encre le 2026-11-27. Blanche, teintée par l'appelant.
+        Dungeon => "icon-dungeon", libre;
+
+        /// Deux chevrons qui se rejoignent (`icons/icon-chevrons-collapse.png`, 9 × 12) — « Tout
+        /// replier ». Symbole `chevrons-collapse` du même sprite, même traitement que
+        /// [`DsIcon::Dungeon`].
+        ChevronsCollapse => "icon-chevrons-collapse", libre;
+
+        /// Deux chevrons qui s'écartent (`icons/icon-chevrons-expand.png`, 8 × 12) — « Tout
+        /// déplier ». Symbole `chevrons-expand`, même traitement.
+        ChevronsExpand => "icon-chevrons-expand", libre;
+
+        /// Trois traits, le dernier plus court (`icons/icon-lines.png`, 12 × 9) — affichage
+        /// « Cumulé » du Récap (`recap-group-switch` du site, tracé `M4 7h16M4 12h16M4 17h10`),
+        /// même traitement que [`DsIcon::Dungeon`] (trait 1,9).
+        Lines => "icon-lines", libre;
+
+        /// Deux épées croisées au trait (`icons/icon-swords.png`, 16 × 16) — affichage « Type » du
+        /// Récap. Symbole `swords` du sprite du site ; à ne pas confondre avec [`DsIcon::Sword`],
+        /// l'épée du jeu.
+        CrossedSwords => "icon-swords", libre;
+
+        /// Coche (`icons/icon-check.png`, 12 × 8) — case « Victoire » du détail d'une ligne du
+        /// Récap, teintée en vert par l'appelant.
+        Victory => "icon-check", libre;
+
+        /// Croix (`icons/icon-cross.png`, 10 × 10) — case « Défaite », teintée en rouge.
+        Defeat => "icon-cross", libre;
+
+        /// Patte (`icons/icon-paw.png`, 18 × 14) — vignette de repli d'une ligne « famille » du
+        /// Récap (tracé du site, rastérisé à 24 px, trait 1,7).
+        Paw => "icon-paw", libre;
+
+        /// Flèche vers le haut (`icons/icon-arrow-up.png`, 12 × 12) — tri « plus récent en
+        /// premier » des listes d'historique (`history-list-header` du site, trait 1,9).
+        ArrowUp => "icon-arrow-up", libre;
+
+        /// Flèche vers le bas (`icons/icon-arrow-down.png`, 12 × 12) — tri « plus ancien en
+        /// premier ».
+        ArrowDown => "icon-arrow-down", libre;
+
+        /// Calendrier au trait (`icons/icon-calendar-line.png`, 14 × 14) — symbole `calendar` du
+        /// sprite du site (trait 1,8), rastérisé à 16 px le 2026-11-27 : bouton de choix de
+        /// période du Récap et case « Jour » des Combats. Préféré à [`DsIcon::Calendar`], l'icône
+        /// du jeu, à la demande de l'utilisateur.
+        CalendarLine => "icon-calendar-line", libre;
+
+        /// Clé plate au trait (`icons/icon-wrench.png`, 15 × 15) — symbole `wrench` du sprite du
+        /// site (trait 2), rastérisé à 16 px le 2026-11-27 : objet corrigeable du butin d'un
+        /// combat et des achats (`.loot-fix-btn`).
+        Wrench => "icon-wrench", libre;
+
+        /// Brèche (`icons/icon-breach.png`, 40 × 37) — vignette du type « Brèche » du Récap.
+        /// Fichier du dépôt web (`breach-74a8ca57.png`), rogné à son encre et ramené à 40 px.
+        Breach => "icon-breach", couleur;
+
+        /// Brèche ultime (`icons/icon-ultimate-breach.png`, 40 × 40) — même traitement
+        /// (`ultimate-breach-8010573f.png`).
+        UltimateBreach => "icon-ultimate-breach", couleur;
+
+        /// Entité inconnue (`icons/icon-unknown-entity.png`, 15 × 13) — vignette de la ligne
+        /// « Autres » du Récap (`unknown-entity-236e6908.png` du site, rogné à son encre).
+        UnknownEntity => "icon-unknown-entity", couleur;
+
+        /// Grille de quatre carrés au trait (`icons/icon-grid-squares.png`, 14 × 12) — case
+        /// « Petites icônes » du choix de classe du site (`class-picker`, trait 2), rastérisée à
+        /// 16 px le 2026-11-28. À ne pas confondre avec [`DsIcon::Grid`], la grille de points du
+        /// jeu.
+        GridSquares => "icon-grid-squares", libre;
+
+        /// Buste au trait (`icons/icon-person.png`, 12 × 12) — case « Grands portraits » du même
+        /// switch, même traitement.
+        Person => "icon-person", libre;
 }

@@ -138,8 +138,14 @@ Historique, symétrie `ci.yml`/`ci-local.sh`, coût et symptômes : `.claude/rul
 Overlay de jeu natif **Rust** pour Wakfu, portage de
 [`Oumbra/wakfu-companion`](https://github.com/Oumbra/wakfu-companion) (Angular 21) : lecture en
 direct de `wakfu.log`, affichage par-dessus le jeu (dégâts de combat, suivi d'objets/ennemis,
-alertes de drop) et synchronisation de l'historique (combats, achats et récupérations de kamas à
-l'Hôtel de Vente, échanges) vers la même API.
+alertes de drop) et historique (combats, achats et récupérations de kamas à l'Hôtel de Vente,
+échanges, pactes) — aujourd'hui encore synchronisé vers l'API du site.
+
+**Cap décidé le 2026-11-27 : tout en local.** L'overlay devient l'unique outil : historique stocké
+sur le poste (SQLite, en clair), fenêtre application autonome pour le consulter, plus de compte ni
+d'appairage, français uniquement, le site réduit à une page de présentation statique. Toute
+nouvelle fonctionnalité doit marcher sans serveur. Plan de référence :
+[`docs/plan-historique-local.md`](docs/plan-historique-local.md).
 
 **Plateformes : Windows et Linux (X11 / XWayland) uniquement.** macOS est hors périmètre.
 Budget mémoire : **300 Mo maximum**.
@@ -154,6 +160,10 @@ L'utilisateur travaille en mode terminal : une image affichée inline (`Read` su
 s'affiche pas** dans son client, contrairement à l'aperçu visuel qu'en a Claude. Toute vérification
 visuelle doit donc être publiée comme **artefact** (page HTML, image(s) intégrée(s) en base64),
 jamais seulement montrée inline — sans quoi le résultat reste invisible pour lui.
+
+Un essai sur le poste de l'utilisateur ne met **jamais** une fenêtre au premier plan et ne touche
+**jamais** à sa souris ni à son clavier : passer par l'essai automatique invisible
+(`--autotest=<dossier>`, détail dans `.claude/rules/captures.md`).
 
 # Où est documenté quoi (règles chargées à la demande)
 

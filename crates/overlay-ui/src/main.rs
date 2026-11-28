@@ -57,7 +57,6 @@
 use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -71,8 +70,8 @@ use overlay_sync::update::{apply as update_apply, UpdateStatus};
 use overlay_ui::alert_sound;
 use overlay_ui::avatars::AvatarAtlas;
 use overlay_ui::background::{
-    spawn_auth_thread, spawn_catalog_thread, spawn_dungeon_thread, spawn_game_servers_thread,
-    spawn_sync_thread, spawn_update_thread, UpdateCommand,
+    spawn_auth_thread, spawn_history_thread, spawn_referentiel_thread, spawn_sync_thread,
+    spawn_update_thread, UpdateCommand,
 };
 use overlay_ui::build_info;
 use overlay_ui::chat_command::{self, ChatCommand};
@@ -295,9 +294,10 @@ struct OverlayWindow {
     /// Icônes du switch Alliés/Ennemis + portrait générique d'ennemi — même remarque que
     /// `portraits` (une texture par fenêtre, coût négligeable).
     icons: UiIcons,
-    /// Les bustes de classe de l'onglet « Personnages » — **`Some` seulement pour la fenêtre
-    /// Options**, la seule qui les affiche (voir `overlay_ui::avatars`, doc de module) : 36 PNG
-    /// décodés et 1,8 Mo de textures par fenêtre de jeu seraient payés pour rien.
+    /// Les bustes de classe de l'onglet « Personnages » — **`Some` seulement pour les fenêtres
+    /// Options et Historique** (choix de la classe d'un allié), les seules qui les affichent (voir
+    /// `overlay_ui::avatars`, doc de module) : 36 PNG décodés et 1,8 Mo de textures par fenêtre
+    /// de jeu seraient payés pour rien.
     avatars: Option<AvatarAtlas>,
     /// Cache PAR FENÊTRE des icônes réelles d'objets/monstres déjà uploadées (voir
     /// `remote_icons::RemoteIconTextures`) — sans objet pour une fenêtre `Combat`.
@@ -715,7 +715,7 @@ struct App {
     /// `engine_thread::SharedRosterDraft`).
     roster_draft: SharedRosterDraft,
     /// Les serveurs de jeu proposés par le sélecteur de ce même onglet — voir
-    /// `background::spawn_game_servers_thread`.
+    /// `GameServers::embedded`.
     game_servers: Arc<ArcSwap<GameServers>>,
     /// Réglages de la carte d'alerte de chat EN VIGUEUR (durée, fermeture manuelle) — lus de la
     /// config locale au démarrage, réécrits à la validation de l'onglet « Chat ».
@@ -729,17 +729,13 @@ struct App {
     /// thread Engine : c'est lui qui décide s'il y a une célébration à jouer et un retrait à
     /// envoyer (voir `panels::suivi_tab::CompletionSettings`).
     completion: suivi_tab::CompletionSettings,
-    /// Publié par le thread Catalogue (`spawn_catalog_thread`) — d'abord depuis le cache disque
-    /// (rapide, hors-ligne), puis réécrasé si le réseau confirme un contenu différent (voir
-    /// `overlay_sync::catalog_cache`). Vide (`CatalogIndex::default`) tant que rien n'a encore pu
-    /// être chargé — les tuiles du panneau Suivi retombent alors sur l'icône générique.
+    /// Publié par le thread Référentiel (`spawn_referentiel_thread`) depuis le référentiel
+    /// embarqué. Vide (`CatalogIndex::default`) le temps de son analyse au lancement — les tuiles
+    /// du panneau Suivi retombent alors sur l'icône générique.
     catalog: Arc<ArcSwap<CatalogIndex>>,
-    /// `true` quand `catalog` provient du repli hors-ligne EMBARQUÉ (`spawn_catalog_thread`,
-    /// §7.4 du plan) — ni cache disque ni réseau disponibles au démarrage. Pilote le petit
-    /// indicateur « catalogue daté » de la zone Combat (voir `render`) : ce n'était encore qu'un
-    /// `tracing::warn!` invisible en jeu avant ce lot (retour utilisateur : rien ne signale à
-    /// l'écran que les icônes/classements affichés peuvent dater du dernier build embarqué).
-    catalog_stale: Arc<AtomicBool>,
+    /// Référentiel des donjons, publié par le même thread que `catalog` — noms des donjons de la
+    /// fenêtre d'historique.
+    dungeons: Arc<ArcSwap<DungeonIndex>>,
     /// Un seul thread/état de téléchargement d'icônes PARTAGÉ par toutes les fenêtres (voir
     /// `remote_icons::RemoteIconStore`) — chaque fenêtre garde son propre cache de textures déjà
     /// uploadées (`OverlayWindow::remote_icon_textures`), mais ne retélécharge jamais une icône
@@ -949,6 +945,20 @@ struct App {
     /// Un démarrage sur un jeton déjà enregistré ne passe jamais par l'appairage : la Carte y
     /// cède toujours la place aux overlays sans rien demander.
     pairing_seen: bool,
+    /// La fenêtre d'historique ouverte (`panels::history`) : son état et la base. `None` tant
+    /// qu'elle est fermée — la base n'est ouverte que le temps de la fenêtre.
+    history: Option<panels::history::HistoryHost>,
+    /// `--historique[=onglet]` : à ouvrir dès que la boucle tourne, puis oublié.
+    history_on_start: Option<String>,
+    /// `--autotest=<dossier>` (`overlay_ui::autotest`) : le robot qui joue le scénario de la
+    /// fenêtre d'historique, invisible. `Some`, l'overlay ne fait rien d'autre.
+    autotest: Option<overlay_ui::autotest::AutoTest>,
+    /// **Processus d'historique** (`--historique[=onglet]`, 2026-11-27) : la fenêtre d'historique
+    /// seule, sans jeu ni overlay — ni moteur, ni compte, ni icône de notification, ni fenêtre sur
+    /// le jeu ; le processus se termine avec sa fenêtre. Un processus à part plutôt qu'une fenêtre
+    /// de l'overlay : son contexte GPU (~300 Mo, pilote DX12) est rendu en entier à la fermeture,
+    /// et chaque processus garde son budget (300 Mo l'overlay, 500 Mo l'historique).
+    standalone: bool,
 }
 
 /// L'icône de zone de notification (`tray-icon`, même auteurs que `global-hotkey`) et les quatre
@@ -970,6 +980,7 @@ struct TrayMenu {
     /// Gardée en vie : l'icône disparaît de la zone de notification à la destruction.
     _icon: TrayIcon,
     options: MenuItem,
+    history: MenuItem,
     update: MenuItem,
     disconnect: MenuItem,
     quit: MenuItem,
@@ -1058,7 +1069,7 @@ struct AppState {
     /// (`config::OverlayConfig::recap_locked`).
     recap_locked: bool,
     catalog: Arc<ArcSwap<CatalogIndex>>,
-    catalog_stale: Arc<AtomicBool>,
+    dungeons: Arc<ArcSwap<DungeonIndex>>,
     remote_icons: RemoteIconStore,
     auth_status: Arc<ArcSwap<AuthStatus>>,
     auth_command_tx: mpsc::Sender<AuthCommand>,
@@ -1112,7 +1123,7 @@ impl App {
             watchlist_vertical,
             recap_locked,
             catalog,
-            catalog_stale,
+            dungeons,
             remote_icons,
             auth_status,
             auth_command_tx,
@@ -1159,7 +1170,7 @@ impl App {
             countdown_toast,
             completion,
             catalog,
-            catalog_stale,
+            dungeons,
             remote_icons,
             auth_status,
             auth_command_tx,
@@ -1205,6 +1216,10 @@ impl App {
             login_dismissed: false,
             account_card: false,
             pairing_seen: false,
+            history: None,
+            history_on_start: None,
+            autotest: None,
+            standalone: false,
         }
     }
 
@@ -1287,7 +1302,9 @@ impl App {
                 .values()
                 .any(|w| w.kind == OverlayKind::Options);
             let before = self.windows.len();
-            self.windows.retain(|_, w| w.kind == OverlayKind::Login);
+            // La fenêtre d'historique ne dépend pas du compte : elle reste.
+            self.windows
+                .retain(|_, w| matches!(w.kind, OverlayKind::Login | OverlayKind::History));
             if self.windows.len() != before {
                 if had_options {
                     let _ = self.hotkeys.resume();
@@ -1470,11 +1487,13 @@ impl App {
         // Toutes les entrées naissent actives ; celle du compte dit « Se connecter » tant
         // qu'aucun compte n'est lié (voir `sync_tray_menu`).
         let options = MenuItem::new("Paramètres", true, None);
+        let history = MenuItem::new("Historique", true, None);
         let update = MenuItem::new("Mise à jour", true, None);
         let disconnect = MenuItem::new("Se connecter", true, None);
         let quit = MenuItem::new("Quitter", true, None);
         if let Err(err) = menu.append_items(&[
             &options,
+            &history,
             &update,
             &PredefinedMenuItem::separator(),
             &disconnect,
@@ -1505,6 +1524,7 @@ impl App {
                 self.tray = Some(TrayMenu {
                     _icon: tray,
                     options,
+                    history,
                     update,
                     disconnect,
                     quit,
@@ -1551,6 +1571,314 @@ impl App {
     /// false }`) : il l'ignore s'il travaille déjà, ou à moins de trente secondes de la
     /// vérification précédente — l'écran montre alors tout de suite le verdict qu'il connaît
     /// déjà, ce qui est exactement ce qu'on vient lui demander.
+    /// Ouvre la fenêtre d'historique (`panels::history`, 2026-11-27) — ou la ramène au premier
+    /// plan si elle l'est déjà —, sur l'onglet `tab` s'il est donné. Une fenêtre application
+    /// comme la Carte : barre des tâches, z-order normal, sans décorations système (la bannière
+    /// la déplace, ses bords la retaillent).
+    fn open_history_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        tab: Option<panels::history::HistoryTab>,
+    ) {
+        if let Some(overlay) = self
+            .windows
+            .values_mut()
+            .find(|w| w.kind == OverlayKind::History)
+        {
+            if let (Some(tab), Some(host)) = (tab, self.history.as_mut()) {
+                host.state.tab = tab;
+            }
+            overlay.window.focus_window();
+            overlay.next_redraw_at = Some(std::time::Instant::now());
+            return;
+        }
+        // Essai automatique : jamais montrée ni activée (une fenêtre montrée, même sans focus,
+        // Windows la met devant), et sur une copie de la base.
+        let hidden = self.autotest.is_some();
+        // Taille et position de la dernière fermeture, si elles tombent encore sur un écran.
+        let screens: Vec<overlay_ui::history_placement::Screen> = event_loop
+            .available_monitors()
+            .map(|monitor| overlay_ui::history_placement::Screen {
+                x: monitor.position().x,
+                y: monitor.position().y,
+                width: monitor.size().width,
+                height: monitor.size().height,
+            })
+            .collect();
+        let placement = (!hidden)
+            .then(overlay_ui::history_placement::load)
+            .flatten()
+            .filter(|placement| placement.reachable(&screens));
+        let (rgba, width, height) = ui_icons::app_logo_rgba();
+        let icon = Icon::from_rgba(rgba, width, height).ok();
+        let attrs = WindowAttributes::default()
+            .with_title(panels::history::WINDOW_TITLE)
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                HISTORY_WINDOW_SIZE.0,
+                HISTORY_WINDOW_SIZE.1,
+            ))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(
+                HISTORY_WINDOW_MIN_SIZE.0,
+                HISTORY_WINDOW_MIN_SIZE.1,
+            ))
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_window_level(WindowLevel::Normal)
+            .with_resizable(true)
+            .with_visible(!hidden)
+            .with_active(!hidden)
+            .with_window_icon(icon.clone());
+        let attrs = match placement {
+            Some(placement) => attrs
+                .with_inner_size(winit::dpi::PhysicalSize::new(
+                    placement.width,
+                    placement.height,
+                ))
+                .with_position(PhysicalPosition::new(placement.x, placement.y)),
+            None => attrs,
+        };
+        #[cfg(target_os = "windows")]
+        let attrs = attrs
+            .with_taskbar_icon(icon)
+            .with_no_redirection_bitmap(true);
+        let window = match event_loop.create_window(attrs) {
+            Ok(window) => Arc::new(window),
+            Err(err) => {
+                tracing::warn!("[historique] fenêtre refusée : {err}");
+                if let Some(test) = self.autotest.as_mut() {
+                    test.fail(format!("fenêtre refusée : {err}"));
+                }
+                return;
+            }
+        };
+        if let Err(err) = window.set_cursor_hittest(true) {
+            tracing::warn!("set_cursor_hittest a échoué à la création : {err}");
+        }
+        let gpu = pollster::block_on(init_gpu(Arc::clone(&window)));
+        let portraits = PortraitAtlas::load(&gpu.egui_ctx);
+        let combat_frame = CombatFrame::load(&gpu.egui_ctx);
+        let icons = UiIcons::load(&gpu.egui_ctx);
+        let tab = tab.unwrap_or_default();
+        if let Some(test) = self.autotest.as_mut() {
+            let copy = overlay_history::HistoryStore::default_path()
+                .map_err(|err| err.to_string())
+                .and_then(|source| {
+                    overlay_ui::autotest::copy_history_db(&source, &test.dir)
+                        .map_err(|err| err.to_string())
+                });
+            match copy {
+                Ok(path) => {
+                    test.log(format!("base copiée : {}", path.display()));
+                    self.history = Some(panels::history::HistoryHost::open_path(
+                        tab,
+                        Ok(path),
+                        Arc::clone(&self.dungeons),
+                    ));
+                }
+                Err(err) => {
+                    test.fail(format!("copie de la base impossible : {err}"));
+                    return;
+                }
+            }
+        } else {
+            if placement.is_none() {
+                Self::center_on_primary_monitor(event_loop, &window);
+            }
+            window.focus_window();
+            self.history = Some(panels::history::HistoryHost::open(
+                tab,
+                Arc::clone(&self.dungeons),
+            ));
+        }
+        // Les bustes de classe : le mode « grands portraits » du choix de classe d'un allié.
+        let avatars = Some(AvatarAtlas::load(&gpu.egui_ctx));
+        let overlay = OverlayWindow {
+            window,
+            gpu,
+            kind: OverlayKind::History,
+            avatars,
+            portraits,
+            combat_frame,
+            icons,
+            remote_icon_textures: RemoteIconTextures::default(),
+            combat_side: CombatSide::default(),
+            combat_metric: CombatMetric::default(),
+            options_state: None,
+            login_state: None,
+            last_login_height: None,
+            game_hwnd: HWND::default(),
+            game_rect: GameRect {
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+                client_top: 0,
+            },
+            character_name: "Historique".to_string(),
+            active_character: "Historique".to_string(),
+            last_position: None,
+            last_watchlist_width: None,
+            last_watchlist_height: None,
+            watchlist_state: None,
+            watchlist_plan: None,
+            click_through_hovered: false,
+            last_recap_height: None,
+            visible: true,
+            is_topmost: false,
+            last_topmost_reassert: None,
+            pending_demote_since: None,
+            next_redraw_at: Some(std::time::Instant::now()),
+        };
+        tracing::info!("[historique] fenêtre ouverte.");
+        self.windows.insert(overlay.window.id(), overlay);
+    }
+
+    /// Un pas du robot de l'essai automatique (`overlay_ui::autotest`), appelé à chaque tour de
+    /// boucle à la place de tout le reste. La fenêtre étant invisible, Windows ne lui envoie
+    /// aucun `WM_PAINT` : les frames sont peintes ici, directement.
+    fn autotest_tick(&mut self, event_loop: &ActiveEventLoop) {
+        use overlay_ui::autotest::Step;
+        if event_loop.exiting() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let history_id = self
+            .windows
+            .iter()
+            .find(|(_, w)| w.kind == OverlayKind::History)
+            .map(|(id, _)| *id);
+        let Some(test) = self.autotest.as_mut() else {
+            return;
+        };
+        if test.done() || test.failed() {
+            let ok = test.finish();
+            println!(
+                "[autotest] {} — journal : {}",
+                if ok { "OK" } else { "ÉCHEC" },
+                test.dir.join("journal.txt").display()
+            );
+            event_loop.exit();
+            return;
+        }
+        let Some(step) = test.due(now) else {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(test.next_at()));
+            return;
+        };
+        let next_at = test.next_at();
+        let frames: Vec<Vec<egui::Event>> = match &step {
+            Step::WaitReady => {
+                if self.catalog.load().is_empty() {
+                    test.not_ready();
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(next_at));
+                    return;
+                }
+                test.log("référentiel chargé");
+                vec![Vec::new()]
+            }
+            Step::Click { x, y, label } => {
+                test.log(format!("clic : {label} ({x}, {y})"));
+                overlay_ui::autotest::click_events(egui::pos2(*x, *y)).to_vec()
+            }
+            Step::RightClick { x, y, label } => {
+                test.log(format!("clic droit : {label} ({x}, {y})"));
+                overlay_ui::autotest::button_events(
+                    egui::pos2(*x, *y),
+                    egui::PointerButton::Secondary,
+                )
+                .to_vec()
+            }
+            Step::Scroll { x, y, lines } => {
+                test.log(format!("molette : {lines} lignes en ({x}, {y})"));
+                overlay_ui::autotest::scroll_events(egui::pos2(*x, *y), *lines)
+            }
+            Step::Type(text) => {
+                test.log(format!("saisie : « {text} »"));
+                vec![vec![egui::Event::Text((*text).to_string())]]
+            }
+            Step::Capture(name) => {
+                let path = test.capture_path(name);
+                test.log(format!("capture : {}", path.display()));
+                if let Some(overlay) = history_id.and_then(|id| self.windows.get_mut(&id)) {
+                    overlay.gpu.capture_to = Some(path);
+                }
+                vec![Vec::new()]
+            }
+            Step::Memory(label) => {
+                test.log_memory(label);
+                Vec::new()
+            }
+            Step::Pause(duration) => {
+                test.delay(*duration);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(test.next_at()));
+                return;
+            }
+            Step::ExpectClosed => {
+                if history_id.is_some() {
+                    test.fail("la fenêtre d'historique est toujours ouverte");
+                } else {
+                    test.log("fenêtre d'historique fermée, overlay toujours actif");
+                }
+                Vec::new()
+            }
+        };
+        let needs_window = matches!(
+            step,
+            Step::Click { .. }
+                | Step::RightClick { .. }
+                | Step::Type(_)
+                | Step::Scroll { .. }
+                | Step::Capture(_)
+        );
+        if needs_window && history_id.is_none() {
+            test.fail(format!(
+                "plus de fenêtre d'historique pour l'étape {step:?}"
+            ));
+            return;
+        }
+        for events in frames {
+            let Some(id) = history_id.filter(|id| self.windows.contains_key(id)) else {
+                break;
+            };
+            if let Some(overlay) = self.windows.get_mut(&id) {
+                overlay.gpu.injected_events.extend(events);
+            }
+            self.redraw(event_loop, id);
+        }
+        // Une frame de plus : ce que le dernier événement a changé (onglet, texte) est peint.
+        if let Some(id) = history_id.filter(|id| self.windows.contains_key(id)) {
+            self.redraw(event_loop, id);
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next_at));
+    }
+
+    /// Ferme la fenêtre d'historique, et la base qu'elle tenait ouverte.
+    fn close_history_window(&mut self) {
+        // Taille et position retrouvées à la prochaine ouverture — jamais celles d'un essai
+        // automatique, dont la fenêtre n'a jamais été montrée.
+        if self.autotest.is_none() {
+            if let Some(overlay) = self
+                .windows
+                .values()
+                .find(|w| w.kind == OverlayKind::History)
+            {
+                if let Ok(position) = overlay.window.outer_position() {
+                    let size = overlay.window.inner_size();
+                    overlay_ui::history_placement::save(
+                        &overlay_ui::history_placement::Placement {
+                            x: position.x,
+                            y: position.y,
+                            width: size.width,
+                            height: size.height,
+                        },
+                    );
+                }
+            }
+        }
+        self.windows.retain(|_, w| w.kind != OverlayKind::History);
+        self.history = None;
+        tracing::info!("[historique] fenêtre fermée.");
+    }
+
     fn open_manual_update_window(&mut self, event_loop: &ActiveEventLoop) {
         tracing::info!(">>> Recherche de mise à jour (zone de notification).");
         self.manual_update = true;
@@ -1659,6 +1987,8 @@ impl App {
             };
             if event.id == *tray.options.id() {
                 self.open_settings_card(event_loop);
+            } else if event.id == *tray.history.id() {
+                launch_history_process("zone de notification");
             } else if event.id == *tray.update.id() {
                 self.open_manual_update_window(event_loop);
             } else if event.id == *tray.disconnect.id() {
@@ -1695,7 +2025,7 @@ impl App {
         let snapshot = self.snapshot.load();
 
         self.windows.retain(|_, overlay| {
-            if overlay.kind == OverlayKind::Login || overlay.is_detached() {
+            if overlay.kind.is_application_window() || overlay.is_detached() {
                 return true; // n'appartient à aucune fenêtre de jeu
             }
             let still_here = found.iter().any(|(_, info)| info.hwnd == overlay.game_hwnd);
@@ -2089,7 +2419,7 @@ impl App {
             // Jamais ancrée sur le jeu — centrée sur l'écran par `center_on_primary_monitor`,
             // et jamais repositionnée ensuite (`reposition` ne la voit pas, `sync_windows`
             // l'ignore). Ce bras n'est là que pour l'exhaustivité.
-            OverlayKind::Login => PhysicalPosition::new(0, 0),
+            OverlayKind::Login | OverlayKind::History => PhysicalPosition::new(0, 0),
         }
     }
 
@@ -2161,6 +2491,8 @@ impl App {
             OverlayKind::ResetConfirm(_) => (rect.width as f64, rect.height as f64),
             // Créée par `create_login_window`, jamais par ici — voir sa doc.
             OverlayKind::Login => (login::WINDOW_WIDTH as f64, login::INITIAL_HEIGHT as f64),
+            // Créée par `open_history_window`, jamais par ici.
+            OverlayKind::History => HISTORY_WINDOW_SIZE,
             // Exactement le bouton et son fond de section : cette fenêtre capte toujours les clics,
             // le moindre pixel de plus en volerait au jeu (voir `panels::click_through`). Elle ne
             // s'étend que le temps du survol, pour l'infobulle (`click_through_window`).
@@ -2188,6 +2520,7 @@ impl App {
             OverlayKind::ResetConfirm(_) => "Confirmation",
             OverlayKind::Options => "Options",
             OverlayKind::Login => "Connexion",
+            OverlayKind::History => "Historique",
             OverlayKind::ClickThrough => "Bascule",
         };
         let attrs = WindowAttributes::default()
@@ -2538,7 +2871,7 @@ impl App {
         self.interactive = !self.interactive;
         for overlay in self.windows.values_mut() {
             // La fenêtre de connexion n'est pas un overlay : toujours interactive.
-            if overlay.kind == OverlayKind::Login {
+            if overlay.kind.is_application_window() {
                 continue;
             }
             // Les fenêtres de jeu règlent leur `set_cursor_hittest` sur ce qu'elles ont peint
@@ -2595,7 +2928,7 @@ impl App {
         self.sync_windows(event_loop);
         for overlay in self.windows.values_mut() {
             // La fenêtre de connexion n'est ni topmost ni « outil » : rien à réaffirmer.
-            if overlay.kind == OverlayKind::Login {
+            if overlay.kind.is_application_window() {
                 overlay.next_redraw_at = Some(std::time::Instant::now());
                 continue;
             }
@@ -2773,17 +3106,13 @@ impl App {
         self.close_options_modal(options_window_id, "Mise à jour");
     }
 
-    /// `ShortcutAction::Details` : même action que le clic sur le bouton "Détails" (lien externe)
-    /// du carré de contrôle (`panels::watchlist::control_button_row`) — voir sa doc pour
-    /// `base_url()`. `open::that` est best-effort (résultat ignoré, même choix que le clic direct) :
-    /// un navigateur qui ne s'ouvre pas n'est pas une raison de faire quoi que ce soit d'autre
-    /// planter.
+    /// Raccourci « Ouvrir l'historique » (`ShortcutAction::Details`) : même action que le bouton
+    /// « Historique » du carré de contrôle (`panels::watchlist::control_button_row`).
     fn open_details(&self) {
-        let _ = open::that(overlay_sync::client::base_url());
-        tracing::info!(
-            ">>> Détails ({}) : ouverture du site.",
+        launch_history_process(&format!(
+            "raccourci {}",
             self.hotkeys.bindings().label(ShortcutAction::Details)
-        );
+        ));
     }
 
     /// `ShortcutAction::InvitePartner` / `ShortcutAction::FollowPartner` : tape `/i "<nom>"` ou
@@ -2969,7 +3298,7 @@ impl App {
         // fenêtres au plus).
         let mut groups: Vec<(HWND, Vec<HWND>)> = Vec::new();
         for overlay in self.windows.values() {
-            if overlay.kind == OverlayKind::Login || overlay.is_detached() {
+            if overlay.kind.is_application_window() || overlay.is_detached() {
                 continue;
             }
             let hwnd = Self::hwnd_of(&overlay.window);
@@ -2990,7 +3319,7 @@ impl App {
             // **La fenêtre de connexion n'y participe jamais** (2026-09-14) : c'est une fenêtre
             // logicielle ordinaire, en z-order normal — elle passe derrière ce que l'utilisateur
             // active, et revient par la barre des tâches, comme n'importe quelle application.
-            if overlay.kind == OverlayKind::Login {
+            if overlay.kind.is_application_window() {
                 continue;
             }
             // **La modale Options participe à ce calcul comme les autres depuis le 2026-09-12.**
@@ -3862,8 +4191,8 @@ impl App {
     /// Résout les ingrédients d'une recette pour la fenêtre de l'onglet « Suivi » — sur un thread,
     /// jamais sur la boucle winit (§7.3 du plan).
     ///
-    /// Un aller-retour par NIVEAU de recette (`GET /api/v1/items/{id}`) : c'est pourquoi la fenêtre
-    /// s'ouvre avant la réponse et montre un rouage en attendant.
+    /// Le référentiel embarqué rend la résolution quasi instantanée ; le thread reste pour ne jamais
+    /// bloquer la boucle sur une recette profonde, et la fenêtre garde son rouage d'attente.
     fn start_recipe_resolution(&mut self, options_window_id: WindowId, item_id: i64) {
         let (tx, rx) = mpsc::channel();
         self.pending_recipe = Some((options_window_id, rx));
@@ -3872,8 +4201,7 @@ impl App {
             .name("overlay-ui-recipe".into())
             .spawn(move || {
                 let index = catalog.load();
-                let mut fetch = |id: i64| overlay_sync::client::fetch_item_detail(id).ok();
-                let ingredients = overlay_engine::resolve_recipe(item_id, &index, &mut fetch);
+                let ingredients = overlay_engine::resolve_recipe(item_id, &index);
                 tracing::info!(
                     item_id,
                     ingredient_count = ingredients.len(),
@@ -4611,6 +4939,27 @@ impl App {
     }
 }
 
+/// Taille d'ouverture de la fenêtre d'historique (points logiques) — celle des pages du site.
+const HISTORY_WINDOW_SIZE: (f64, f64) = (1100.0, 820.0);
+/// En deçà, les tableaux des vues ne tiennent plus.
+const HISTORY_WINDOW_MIN_SIZE: (f64, f64) = (720.0, 480.0);
+
+/// `egui::ResizeDirection` (demandé par un bord de la fenêtre d'historique) vers winit.
+fn winit_resize_direction(direction: egui::ResizeDirection) -> winit::window::ResizeDirection {
+    use egui::ResizeDirection as E;
+    use winit::window::ResizeDirection as W;
+    match direction {
+        E::North => W::North,
+        E::South => W::South,
+        E::East => W::East,
+        E::West => W::West,
+        E::NorthEast => W::NorthEast,
+        E::NorthWest => W::NorthWest,
+        E::SouthEast => W::SouthEast,
+        E::SouthWest => W::SouthWest,
+    }
+}
+
 enum PostRedraw {
     None,
     /// Fenêtre de jeu **depuis laquelle** la modale est demandée — son `HWND` et son
@@ -4681,6 +5030,8 @@ enum PostRedraw {
     StartManualUpdate,
     /// « Fermer » / « Plus tard » de l'écran de mise à jour manuelle.
     CloseManualUpdate,
+    /// La croix (ou Alt+F4) de la fenêtre d'historique.
+    CloseHistory,
     /// **Ouvrir l'écran de mise à jour de la Carte** et y lancer une recherche (2026-09-22) — le
     /// lien « Mise à jour » du pied, et « Rechercher à nouveau » de cet écran même. Le même geste
     /// que l'entrée « Mise à jour » du menu de la zone de notification, dont il partage le code.
@@ -4867,7 +5218,10 @@ impl App {
         // traversable si l'utilisateur avait basculé ce mode juste avant.
         let interactive = matches!(
             overlay.kind,
-            OverlayKind::Options | OverlayKind::Login | OverlayKind::ResetConfirm(_)
+            OverlayKind::Options
+                | OverlayKind::Login
+                | OverlayKind::History
+                | OverlayKind::ResetConfirm(_)
         ) || self.interactive;
         let this_game_rect = overlay.game_rect;
         let this_game_hwnd = overlay.game_hwnd;
@@ -4986,7 +5340,6 @@ impl App {
                 watchlist_counter_edit: self.watchlist_counter_edit.as_mut(),
                 watchlist_toast,
                 catalog: &catalog,
-                catalog_stale: self.catalog_stale.load(Ordering::Relaxed),
                 remote_icons: &self.remote_icons,
                 remote_icon_textures: &mut overlay.remote_icon_textures,
                 auth_status: &auth_status,
@@ -5009,6 +5362,11 @@ impl App {
                 click_through_tip,
                 login: overlay.login_state.as_mut(),
                 card_settings: card_settings.as_mut(),
+                history: if overlay.kind == OverlayKind::History {
+                    self.history.as_mut()
+                } else {
+                    None
+                },
             },
         );
         // Bloc Récap : retaillé à la hauteur qu'il vient de mesurer — même mécanique et même
@@ -5346,6 +5704,26 @@ impl App {
         // état a la sienne), en gardant son centre — `request_inner_size` est synchrone sous
         // Windows, d'où `reconfigure_surface` ici même (voir sa doc). Et déplacée à la souris
         // sur demande de sa bannière : sans décorations OS, c'est le seul moyen.
+        // Fenêtre d'historique : déplacée par sa bannière, retaillée par ses bords — sans
+        // décorations OS, ce sont les seuls moyens —, fermée par sa croix.
+        if overlay.kind == OverlayKind::History {
+            if outcome.drag_window {
+                if let Err(err) = overlay.window.drag_window() {
+                    tracing::warn!("[historique] déplacement refusé : {err}");
+                }
+            }
+            if let Some(direction) = outcome.resize_window {
+                if let Err(err) = overlay
+                    .window
+                    .drag_resize_window(winit_resize_direction(direction))
+                {
+                    tracing::warn!("[historique] redimensionnement refusé : {err}");
+                }
+            }
+            if outcome.close_history {
+                post_redraw = PostRedraw::CloseHistory;
+            }
+        }
         if overlay.kind == OverlayKind::Login {
             if let Some(height) = outcome.login_height {
                 if overlay.last_login_height != Some(height) {
@@ -5473,6 +5851,9 @@ impl App {
         if let Some(url) = &outcome.open_url {
             let _ = open::that(url);
         }
+        if outcome.open_history {
+            launch_history_process("bouton Détails");
+        }
         // Le crayon d'une tuile du bandeau (2026-10-05) : la modale d'édition, dans la fenêtre
         // voilée des confirmations, par-dessus la fenêtre de jeu de CE bandeau.
         if let Some(entry) = outcome.watchlist_edit_requested {
@@ -5566,6 +5947,7 @@ impl App {
             OptionsModalAction::OpenUrl(_) => {}
             OptionsModalAction::InstallUpdate => post_redraw = PostRedraw::InstallUpdate,
             OptionsModalAction::PurgeLocalData => post_redraw = PostRedraw::PurgeLocalData,
+            OptionsModalAction::RecoverHistory => overlay_ui::history_recovery::start(),
             OptionsModalAction::Quit => post_redraw = PostRedraw::Quit,
             OptionsModalAction::Restart => post_redraw = PostRedraw::Restart,
         }
@@ -5666,6 +6048,14 @@ impl App {
                 let _ = self.update_command_tx.send(UpdateCommand::Download);
             }
             PostRedraw::CloseManualUpdate => self.close_manual_update_window(event_loop),
+            PostRedraw::CloseHistory => {
+                self.close_history_window();
+                // Processus d'historique : il n'existe que pour sa fenêtre.
+                if self.standalone && self.autotest.is_none() {
+                    logging::log_session_end("fenêtre d'historique fermée");
+                    event_loop.exit();
+                }
+            }
             PostRedraw::OpenManualUpdate => self.open_manual_update_window(event_loop),
             PostRedraw::ApplyCardSettings(settings) => self.apply_card_settings(&settings),
             PostRedraw::TestCardSound(sound) => match sound {
@@ -5688,7 +6078,18 @@ impl App {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Processus d'historique (et son essai automatique) : la fenêtre d'historique seule — ni
+        // icône de notification, ni Carte, ni fenêtre sur le jeu.
+        if self.standalone {
+            if let Some(tab) = self.history_on_start.take() {
+                self.open_history_window(event_loop, panels::history::HistoryTab::parse(&tab));
+            }
+            return;
+        }
         self.install_tray();
+        if let Some(tab) = self.history_on_start.take() {
+            self.open_history_window(event_loop, panels::history::HistoryTab::parse(&tab));
+        }
         self.sync_session_windows(event_loop);
         self.sync_windows(event_loop);
         if !self.banner_printed {
@@ -5784,6 +6185,9 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         _ => post_redraw = PostRedraw::CloseOptions,
                     }
+                } else if overlay.kind == OverlayKind::History {
+                    // Alt+F4 sur la fenêtre d'historique : elle seule se ferme.
+                    post_redraw = PostRedraw::CloseHistory;
                 } else if let OverlayKind::ResetConfirm(target) = overlay.kind {
                     // Fermer la question, c'est répondre « Non ».
                     post_redraw = PostRedraw::AnswerResetConfirm(target, false);
@@ -5840,6 +6244,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.autotest.is_some() {
+            self.autotest_tick(event_loop);
+            return;
+        }
+        if self.standalone {
+            self.drive_redraws(event_loop);
+            return;
+        }
         // Une mise à jour prête s'installe AVANT tout le reste du tick : l'exe est remplacé,
         // l'overlay relancé, et cette boucle se termine (voir `install_update_if_ready`).
         self.install_update_if_ready(event_loop);
@@ -5999,7 +6411,13 @@ impl ApplicationHandler<UserEvent> for App {
         // Surveillance de tour (§9.1 decies) — après `sync_windows`, qui vient de mettre à jour
         // la liste des fenêtres de jeu qu'elle lit.
         self.sync_turn_watch();
+        self.drive_redraws(event_loop);
+    }
+}
 
+impl App {
+    /// Fin de chaque tour de boucle : les redessins dus, puis le prochain réveil.
+    fn drive_redraws(&mut self, event_loop: &ActiveEventLoop) {
         // Honore les délais de redessin qu'egui a demandés (tooltip au survol d'un portrait,
         // typiquement) et qu'aucun `WindowEvent`/`UserEvent` ne redéclenchera de lui-même — voir
         // `OverlayWindow::next_redraw_at` et `render`. Sans ceci, la tooltip ne s'affichait qu'au
@@ -6035,6 +6453,27 @@ impl ApplicationHandler<UserEvent> for App {
         // ci-dessus impose quand même un réveil périodique court (borne haute de `next_wake`),
         // sans quoi ni l'un ni l'autre ne seraient vus qu'au prochain événement fenêtre.
         event_loop.set_control_flow(ControlFlow::WaitUntil(next_wake));
+    }
+}
+
+/// Lance le processus d'historique (`--historique`), qui ramène sa fenêtre au premier plan s'il
+/// tourne déjà. Trois portes, nommées par `source` dans le journal : l'entrée « Historique » du
+/// menu de la zone de notification, le bouton « Détails » du suivi et son raccourci
+/// (`ShortcutAction::Details`).
+fn launch_history_process(source: &str) {
+    tracing::info!(">>> Historique ({source}).");
+    let exe = match env::current_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            tracing::warn!("[historique] exécutable introuvable : {err}");
+            return;
+        }
+    };
+    if let Err(err) = std::process::Command::new(exe)
+        .arg(update_apply::HISTORY_FLAG)
+        .spawn()
+    {
+        tracing::warn!("[historique] lancement refusé : {err}");
     }
 }
 
@@ -6144,6 +6583,8 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
         occluded_since: None,
         hit_region: Default::default(),
         hit_test: None,
+        injected_events: Vec::new(),
+        capture_to: None,
     }
 }
 
@@ -6205,9 +6646,30 @@ fn main() {
     // **Une seule instance** (2026-09-23, `overlay_ui::single_instance`) : deux overlays
     // partageraient le jeton et la file d'envoi, et enverraient chaque lot deux fois. Pris AVANT
     // le journal, qu'une seconde instance ne doit pas toucher ; gardé jusqu'à la fin de `main`.
-    let _instance = match overlay_ui::single_instance::guard() {
-        overlay_ui::single_instance::Startup::Proceed(lock) => lock,
-        overlay_ui::single_instance::Startup::Exit => return,
+    //
+    // **Sauf essai automatique** (`--autotest=<dossier>`, `overlay_ui::autotest`) : il tourne à
+    // côté de l'overlay de l'utilisateur sans rien partager — ni jeton, ni file, ni base (une
+    // copie) —, et ne doit surtout pas ouvrir la boîte « déjà lancé ».
+    //
+    // **Processus d'historique** (`--historique`) : son propre verrou, à côté de celui de
+    // l'overlay (`single_instance::history_guard`).
+    let autotest_dir = overlay_ui::autotest::requested(env::args().skip(1));
+    let standalone = autotest_dir.is_some()
+        || update_apply::parse_args(env::args().skip(1))
+            .history_tab
+            .is_some();
+    let _instance = if autotest_dir.is_some() {
+        None
+    } else {
+        let guard = if standalone {
+            overlay_ui::single_instance::history_guard()
+        } else {
+            overlay_ui::single_instance::guard()
+        };
+        match guard {
+            overlay_ui::single_instance::Startup::Proceed(lock) => Some(lock),
+            overlay_ui::single_instance::Startup::Exit => return,
+        }
     };
     let log_dir = logging::init();
     logging::install_ctrlc_handler();
@@ -6263,20 +6725,22 @@ fn main() {
         update_apply::cleanup(&overlay_sync::update::updates_dir());
     }
 
-    let log_path = resolve_path(&saved_config, cli.log_path);
+    // Le processus d'historique ne lit pas `wakfu.log` : il s'ouvre aussi sans le jeu installé.
+    let log_path = if standalone {
+        PathBuf::new()
+    } else {
+        resolve_path(&saved_config, cli.log_path)
+    };
     let snapshot = Arc::new(ArcSwap::from_pointee(SessionSnapshot::default()));
     let watchlist = Arc::new(ArcSwap::from_pointee(Vec::<WatchlistEntry>::new()));
     let watchlist_toast = Arc::new(ArcSwap::from_pointee(None::<WatchlistToast>));
     let alert_profile = Arc::new(ArcSwap::from_pointee(None));
     let chat_filters: SharedChatFilters = Arc::new(ArcSwap::from_pointee(None));
     let roster_draft: SharedRosterDraft = Arc::new(ArcSwap::from_pointee(None));
-    // Les serveurs de jeu ne sont pas un jalon de démarrage : voir la doc du thread.
     let game_servers: Arc<ArcSwap<GameServers>> =
-        Arc::new(ArcSwap::from_pointee(GameServers::default()));
-    spawn_game_servers_thread(Arc::clone(&game_servers));
+        Arc::new(ArcSwap::from_pointee(GameServers::embedded()));
     let roster: overlay_ui::engine_thread::SharedRoster = Arc::new(ArcSwap::from_pointee(None));
     let catalog = Arc::new(ArcSwap::from_pointee(CatalogIndex::default()));
-    let catalog_stale = Arc::new(AtomicBool::new(false));
     let dungeons = Arc::new(ArcSwap::from_pointee(DungeonIndex::default()));
     let auth_status = Arc::new(ArcSwap::from_pointee(AuthStatus::Connecting));
     let startup = Arc::new(StartupProgress::new());
@@ -6289,64 +6753,73 @@ fn main() {
     let (settings_tx, settings_rx) = mpsc::channel();
     let (auth_command_tx, auth_command_rx) = mpsc::channel();
     let (sync_tx, sync_rx) = mpsc::channel();
-    spawn_sync_thread(sync_rx, auth_command_tx.clone());
-    spawn_auth_thread(
-        settings_tx.clone(),
-        sync_tx.clone(),
-        Arc::clone(&auth_status),
-        auth_command_rx,
-        proxy.clone(),
-    );
-    spawn_catalog_thread(
+    // Essai automatique : ni compte, ni synchronisation, ni mise à jour, ni moteur — seul le
+    // référentiel (les noms d'objets de l'historique) démarre.
+    let full_session = !standalone;
+    if full_session {
+        spawn_sync_thread(sync_rx, auth_command_tx.clone());
+        spawn_auth_thread(
+            settings_tx.clone(),
+            sync_tx.clone(),
+            Arc::clone(&auth_status),
+            auth_command_rx,
+            proxy.clone(),
+        );
+    }
+    spawn_referentiel_thread(
         Arc::clone(&catalog),
-        Arc::clone(&catalog_stale),
+        Arc::clone(&dungeons),
         Arc::clone(&startup),
         proxy.clone(),
     );
-    spawn_dungeon_thread(Arc::clone(&dungeons), Arc::clone(&startup), proxy.clone());
     // Mise à jour automatique (2026-09-15, `docs/plan-mise-a-jour.md` §7) : la vérification part
     // tout de suite, derrière l'écran de chargement ; avec « Installer automatiquement » coché,
     // une version plus récente est installée avant d'ouvrir le moindre overlay de jeu.
     let (update_command_tx, update_command_rx) = mpsc::channel();
-    spawn_update_thread(
-        Arc::clone(&update_status),
-        Arc::clone(&startup),
-        update_command_rx,
-        proxy.clone(),
-    );
-    let _ = update_command_tx.send(UpdateCommand::Check {
-        install_if_available: saved_config.auto_update,
-    });
+    if full_session {
+        spawn_update_thread(
+            Arc::clone(&update_status),
+            Arc::clone(&startup),
+            update_command_rx,
+            proxy.clone(),
+        );
+        let _ = update_command_tx.send(UpdateCommand::Check {
+            install_if_available: saved_config.auto_update,
+        });
+    }
     let remote_icons = RemoteIconStore::spawn(proxy.clone());
     // **Le canal des complétions** (2026-09-17) — voir `engine_thread::WatchlistCompleted` sur
     // pourquoi un canal et pas un `ArcSwap` : une complétion perdue est une entrée jamais retirée.
     let (completions_tx, completions_rx) = mpsc::channel();
     // **Le canal des définitions du Suivi** (2026-09-30) — voir `engine_thread::WatchlistDefinitions`.
     let (watchlist_definitions_tx, watchlist_definitions_rx) = mpsc::channel();
-    spawn_engine_thread(
-        log_path.clone(),
-        EngineHandles {
-            snapshot: Arc::clone(&snapshot),
-            watchlist: Arc::clone(&watchlist),
-            watchlist_toast: Arc::clone(&watchlist_toast),
-            completions: completions_tx,
-            watchlist_definitions: watchlist_definitions_tx,
-            watchlist_group: saved_config
-                .watchlist_groups
-                .effective_active(saved_config.suivi_groups_enabled)
-                .to_string(),
-            alert_profile: Arc::clone(&alert_profile),
-            chat_filters: Arc::clone(&chat_filters),
-            roster: Arc::clone(&roster),
-            roster_draft: Arc::clone(&roster_draft),
-            catalog: Arc::clone(&catalog),
-            dungeons,
-            startup: Arc::clone(&startup),
-        },
-        proxy,
-        settings_rx,
-        sync_tx,
-    );
+    if full_session {
+        spawn_engine_thread(
+            log_path.clone(),
+            EngineHandles {
+                snapshot: Arc::clone(&snapshot),
+                watchlist: Arc::clone(&watchlist),
+                watchlist_toast: Arc::clone(&watchlist_toast),
+                completions: completions_tx,
+                watchlist_definitions: watchlist_definitions_tx,
+                watchlist_group: saved_config
+                    .watchlist_groups
+                    .effective_active(saved_config.suivi_groups_enabled)
+                    .to_string(),
+                alert_profile: Arc::clone(&alert_profile),
+                chat_filters: Arc::clone(&chat_filters),
+                roster: Arc::clone(&roster),
+                roster_draft: Arc::clone(&roster_draft),
+                catalog: Arc::clone(&catalog),
+                dungeons: Arc::clone(&dungeons),
+                startup: Arc::clone(&startup),
+                history: spawn_history_thread(Arc::clone(&catalog), Arc::clone(&dungeons)),
+            },
+            proxy,
+            settings_rx,
+            sync_tx,
+        );
+    }
     // Les réglages de la carte de chat sont locaux : le moteur les reçoit d'ici, pas du compte.
     let _ = settings_tx.send(EngineCommand::SetChatToast(saved_config.chat_toast()));
     let _ = settings_tx.send(EngineCommand::SetCountdownToast(
@@ -6409,7 +6882,7 @@ fn main() {
         watchlist_vertical: saved_config.watchlist_vertical,
         recap_locked: saved_config.recap_locked,
         catalog,
-        catalog_stale,
+        dungeons,
         remote_icons,
         auth_status,
         auth_command_tx,
@@ -6420,5 +6893,31 @@ fn main() {
         verbose_log: saved_config.verbose_log,
         settings_tx,
     });
-    event_loop.run_app(&mut app).expect("boucle d'événements");
+    app.history_on_start = cli.history_tab;
+    if standalone {
+        // Les raccourcis globaux appartiennent à l'overlay.
+        app.hotkeys.suspend();
+        app.standalone = true;
+    }
+    if let Some(dir) = autotest_dir {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!("[autotest] dossier {} : {err}", dir.display());
+            std::process::exit(2);
+        }
+        let Some((steps, tab)) = overlay_ui::autotest::scenario(env::args().skip(1)) else {
+            eprintln!("[autotest] scénario inconnu (historique, memoire)");
+            std::process::exit(2);
+        };
+        app.history_on_start = Some(tab.to_string());
+        let mut test = overlay_ui::autotest::AutoTest::new(dir, steps);
+        test.log_memory("démarrage, avant la fenêtre");
+        app.autotest = Some(test);
+    }
+    let failed = {
+        event_loop.run_app(&mut app).expect("boucle d'événements");
+        app.autotest.as_ref().is_some_and(|test| test.failed())
+    };
+    if failed {
+        std::process::exit(1);
+    }
 }
