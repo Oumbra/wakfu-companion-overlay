@@ -161,6 +161,54 @@ fn un_ramassage_sans_walkon_reste_du_butin_de_combat() {
     let _ = std::fs::remove_dir_all(&store_dir);
 }
 
+/// **Incident réel du 2026-11-28** : client ouvert du 26 au 28 novembre. Une fenêtre ouverte le
+/// 26 à 23:23 ne doit pas couvrir le butin d'un combat du 28 à 22:46 — en heure du jour seule,
+/// 22:46 tombait « avant » son expiration de 23:26.
+#[test]
+fn une_fenetre_de_la_veille_ne_capte_pas_le_butin_du_lendemain() {
+    let (mut engine, store_dir) = moteur("jours");
+    const WALKON_VEILLE: &str = " INFO 23:23:13,629 [AWT-EventQueue-0] (bFj:68) - Action [WALKON] performed on interactive element : 35386";
+    const RAMASSE_VEILLE: &str = " INFO 23:23:25,189 [AWT-EventQueue-0] (aOr:174) - [Information (jeu)] Vous avez ramassé 1x Costume d'Incarnam .";
+    const APRES_MINUIT: &str = " INFO 00:10:00,000 [AWT-EventQueue-0] (aOr:174) - [Information (combat)] Sac à patates: -10 025 PV (Feu)";
+    const MIDI: &str = " INFO 12:00:00,000 [AWT-EventQueue-0] (aOr:174) - [Information (combat)] Sac à patates: -10 025 PV (Feu)";
+    const CREATION_SOIR: &str =
+        " INFO 22:46:14,676 [AWT-EventQueue-0] (aVZ:47) - CREATION DU COMBAT";
+    const MONSTRE_SOIR: &str = " INFO 22:46:14,700 [AWT-EventQueue-0] (faw:1405) - [_FL_] fightId=1616086740 Bouftou breed : 2335 [-1706442036778922] isControlledByAI=true obstacleId : -1 join the fight at {Point3 : (0, -14, 0)}";
+    const ALLIE_SOIR: &str = " INFO 22:46:14,800 [AWT-EventQueue-0] (faw:1405) - [_FL_] fightId=1616086740 Oumbra breed : 4 [90000007] isControlledByAI=false obstacleId : -1 join the fight at {Point3 : (1, -16, 0)}";
+    const BUTIN_SOIR: &str = " INFO 22:46:24,846 [AWT-EventQueue-0] (aOr:174) - [Information (jeu)] Vous avez ramassé 1x Boufmarteau .";
+    const FIN_SOIR: &str =
+        " INFO 22:46:27,000 [AWT-EventQueue-0] (aWF:91) - [FIGHT] End fight with id 1616086740";
+    engine
+        .ingest_batch(&lot(&[
+            WALKON_VEILLE,
+            RAMASSE_VEILLE,
+            APRES_MINUIT,
+            MIDI,
+            APRES_MINUIT,
+            MIDI,
+            CREATION_SOIR,
+            MONSTRE_SOIR,
+            ALLIE_SOIR,
+            BUTIN_SOIR,
+            FIN_SOIR,
+        ]))
+        .expect("ingestion sur trois jours");
+
+    let evenements = engine.drain_sync_events();
+    assert_eq!(
+        butin_du_combat(&evenements),
+        vec![(Some("Boufmarteau"), 1)],
+        "le butin du surlendemain revient au combat"
+    );
+    let extraction = evenements
+        .iter()
+        .find(|event| event.kind == HistoryEventKind::Pact)
+        .expect("le lot de la veille est committé dès minuit passé");
+    assert_eq!(extraction.signature, "23:23:25,189|costume d'incarnamx1");
+
+    let _ = std::fs::remove_dir_all(&store_dir);
+}
+
 /// La fenêtre expirée, un ramassage redevient du butin de combat ordinaire — sans quoi un seul
 /// WALKON contaminerait tout le reste de la session.
 #[test]

@@ -34,6 +34,38 @@
 /// qu'un simple réordonnancement — miroir exact de `DAY_ROLLOVER_THRESHOLD_MS` côté web.
 const DAY_ROLLOVER_THRESHOLD_MS: i64 = 12 * 60 * 60 * 1000;
 
+/// Un jour, en millisecondes.
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// **Heure du log rendue croissante sur plusieurs jours**, sans ancre de date : chaque bond en
+/// arrière de plus de [`DAY_ROLLOVER_THRESHOLD_MS`] compte un passage de minuit (même règle que
+/// [`LogDateTracker`]). À nourrir de CHAQUE ligne, dans l'ordre du fichier.
+///
+/// **Incident réel du 2026-11-28** : un client laissé ouvert du 26 au 28 novembre. Une fenêtre
+/// d'extraction de pacte ouverte le 26 à 23:23 expirait « à 23:26 » en heure du jour seule ; le 28
+/// à 22:46, l'heure du jour étant plus petite, elle passait pour encore ouverte, et chaque
+/// ramassage la prolongeait : tout le butin de trois combats est parti en extraction de pacte.
+#[derive(Debug, Default)]
+pub struct LogClock {
+    day_offset: i64,
+    last_time_of_day_ms: Option<i64>,
+}
+
+impl LogClock {
+    /// L'instant de `time` en ms depuis le début du premier jour vu ; `None` sur un horodatage
+    /// malformé (rien n'est alors compté).
+    pub fn monotonic_ms(&mut self, time: &str) -> Option<i64> {
+        let ms = time_of_day_ms(time)?;
+        if let Some(last) = self.last_time_of_day_ms {
+            if ms < last - DAY_ROLLOVER_THRESHOLD_MS {
+                self.day_offset += 1;
+            }
+        }
+        self.last_time_of_day_ms = Some(ms);
+        Some(ms + self.day_offset * DAY_MS)
+    }
+}
+
 /// Miroir de `timeToMs` — heure du jour en millisecondes, `None` si la ligne ne suit pas le format
 /// `HH:MM:SS,mmm` (ne devrait jamais arriver, `LogEntry::time()` vient déjà du parser).
 pub fn time_of_day_ms(time: &str) -> Option<i64> {
