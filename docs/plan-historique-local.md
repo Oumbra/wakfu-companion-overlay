@@ -431,15 +431,13 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
   (bouton renommé « Historique », raccourci « Ouvrir l'historique », même clé de config
   `details`), sous Windows comme sous Linux. Pas de raccourci ni de bouton supplémentaires.
 - Reste :
-  - bouton « Récupérer mon historique en ligne » et sa progression (§8) : transitoire, il demande
-    le jeton et l'uid dans le processus d'historique, qui n'a ni compte ni connexion ;
   - captures de référence de la fenêtre dans le harnais `overlay-testkit` ;
   - Linux : ramener une fenêtre déjà ouverte au premier plan ; essai à l'écran.
 
 ## 8. Import de l'historique en ligne
 
-- Une version de transition propose, dans la fenêtre application, « Récupérer mon historique en
-  ligne » : connexion (appairage existant) une dernière fois, puis lecture paginée de
+- Une version de transition propose, dans l'onglet « À propos » des Options, « Récupérer mon
+  historique en ligne » : connexion (appairage existant) une dernière fois, puis lecture paginée de
   `GET /api/v1/history/{fights,purchases,trades,pacts}` (`limit=200`, curseur `before`), insertion
   dans la base locale avec dédoublonnage par signature, barre de progression.
 - Les GET renvoient déjà `dungeonId`, `dungeonRunKey` et `fightType` : rien à recalculer pour les
@@ -456,9 +454,27 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
 - **Déclenchement automatique** tant que la connexion existe encore : dès que l'uid du compte est
   connu (`background::activate_sync_queue`), un thread jetable (`spawn_history_import`) importe
   tout, **une fois par compte** (`meta.import_done:<uid>`). Un échec n'est pas noté : la connexion
-  suivante recommence, sans doublon. Le bouton « Récupérer mon historique en ligne » et la barre de
-  progression viendront avec la fenêtre (phase 3) ; en attendant, l'avancement est journalisé
-  (`[import]`). Ainsi, les comptes connectés d'ici la version de transition ont déjà tout en local.
+  suivante recommence, sans doublon. L'avancement est journalisé (`[import]`). Ainsi, les comptes
+  connectés d'ici la version de transition ont déjà tout en local.
+
+**Fait (2026-11-28) — bouton et suivi des comptes migrés.**
+
+- **Bouton « Récupérer mon historique en ligne »** dans l'onglet « À propos » des Options de
+  l'overlay, sous « Vos données » (décision de l'utilisateur : pas dans la fenêtre d'historique, qui
+  ne porte rien de transitoire), **jusqu'à janvier 2027** ; retiré quand tous les utilisateurs
+  auront migré (module `history_recovery`, à supprimer avec lui). Aucun compte dans l'overlay : le
+  clic ouvre la page d'appairage du site dans le navigateur (`pair_and_wait`), l'utilisateur se
+  connecte et valide, l'overlay reçoit un jeton qui ne sert qu'à cette récupération — identifiant
+  du compte, import des quatre historiques (refait même si déjà noté, sans doublon), compte rendu
+  au site, puis session effacée côté serveur et jeton oublié. L'état (navigateur ouvert avec le
+  code, pages recopiées, résultat ou erreur) s'affiche à la place du texte d'explication. Marche
+  aussi sous Linux, qui n'a pas de connexion au compte.
+- **Comptes migrés suivis côté site** : colonne `users.history_imported` (booléen, faux par
+  défaut), passée à vrai par `POST /api/v1/history/imported` après un import complet **sans
+  erreur** — par le bouton comme par l'import automatique de la connexion. Les imports antérieurs
+  (déjà notés `import_done` en local) envoient le compte rendu à la connexion suivante ; il est
+  noté localement (`meta.import_reported:<uid>`) pour ne partir qu'une fois. Le mainteneur liste
+  les comptes à prévenir par une requête sur cette colonne (`server/README.md` du dépôt du site).
 - **Dédoublonnage par la clé du site.** Les GET ne rendent pas la signature d'origine, seulement
   `clientKey = sha256(uid|type|signature)`. Schéma v2 : colonne `client_key` (unique, nullable)
   sur les quatre tables, table `meta`. Avec l'uid connu (`set_account_uid`), chaque ligne lue dans
