@@ -503,6 +503,15 @@ pub fn fetch_history_page(
     parse_json_body(path, response)
 }
 
+/// **`POST /api/v1/history/imported`** (2026-11-28, période d'import de
+/// `docs/plan-historique-local.md` §8) : dit au site que ce compte a récupéré tout son historique
+/// dans la base locale. Le site passe `users.history_imported` à vrai ; le mainteneur sait ainsi
+/// quels comptes prévenir avant l'arrêt du serveur. Idempotent.
+pub fn mark_history_imported(token: &str) -> Result<(), SyncError> {
+    post_json_authenticated(token, "/api/v1/history/imported", &serde_json::json!({}))?;
+    Ok(())
+}
+
 /// Ce que `POST /api/v1/auth/native/session` rend — voir [`rotate_native_session`]. Les dates sont
 /// laissées telles que le serveur les écrit (ISO 8601) : elles ne servent qu'au journal, l'âge du
 /// jeton se mesure à la date de sauvegarde (`token_store::token_age`).

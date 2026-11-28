@@ -302,6 +302,44 @@ pub const VOS_DONNEES_TITLE: &str = "Vos données";
 /// l'effacement (RGPD art. 17, constat C5 de `docs/analyse-rgpd.md`), et le bloc qui dit ce
 /// que l'overlay conserve sur la machine est ici. Le geste et son explication se lisent au même
 /// endroit.
+/// Ce que dit le bloc « Récupérer mon historique en ligne » avant tout clic (2026-11-28, voir
+/// `history_recovery`) — jusqu'à la fin de la période d'import, en janvier 2027.
+pub const RECOVERY_INFO: &str = "Jusqu'en janvier 2027, récupérez sur cet ordinateur l'historique \
+                                 enregistré sur votre compte en ligne : combats, achats, échanges \
+                                 et pactes. La connexion se fait dans votre navigateur ; rien \
+                                 n'est doublé si vous recommencez.";
+
+/// Le texte et le ton du bloc de récupération pour `state`.
+fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, InfoTone) {
+    use crate::history_recovery::RecoveryState;
+    match state {
+        RecoveryState::Idle => (RECOVERY_INFO.to_string(), InfoTone::Info),
+        RecoveryState::Pairing { code } if code.is_empty() => (
+            "Ouverture de la page de connexion dans votre navigateur…".to_string(),
+            InfoTone::Info,
+        ),
+        RecoveryState::Pairing { code } => (
+            format!(
+                "Connectez-vous dans votre navigateur et validez la demande (code {code}). \
+                 La récupération commence aussitôt après."
+            ),
+            InfoTone::Info,
+        ),
+        RecoveryState::Importing { pages } => (
+            format!("Récupération en cours : {pages} page(s) recopiée(s)…"),
+            InfoTone::Info,
+        ),
+        RecoveryState::Done { inserted, present } => (
+            format!(
+                "Historique récupéré : {inserted} élément(s) ajouté(s), {present} déjà présent(s) \
+                 sur cet ordinateur."
+            ),
+            InfoTone::Info,
+        ),
+        RecoveryState::Failed(message) => (message.clone(), InfoTone::Alert),
+    }
+}
+
 pub const PURGE_INFO: &str = "« Supprimer les données locales » efface de cet ordinateur ce que \
                               l'overlay y a écrit : réglages, combats en cours, file d'envoi, \
                               gabarits de tour, journaux, caches, session enregistrée, \
@@ -394,6 +432,8 @@ pub enum AProposTabAction {
     /// « Supprimer les données locales » — à confirmer : l'hôte efface tout ce que l'overlay a
     /// écrit sur cet ordinateur, puis ferme (voir `OptionsModalAction::PurgeLocalData`).
     PurgeLocalData,
+    /// « Récupérer mon historique en ligne » : l'hôte lance `history_recovery::start`.
+    RecoverHistory,
 }
 
 pub fn show(
@@ -618,6 +658,50 @@ fn show_sections(
         // forte : c'est la seule action de toute la fenêtre qui ne laisse RIEN derrière elle.
         // La confirmation, chez l'appelant, nomme les deux conséquences dans l'ordre.
         if section.title == VOS_DONNEES_TITLE {
+            // **« Récupérer mon historique en ligne »** (2026-11-28, `history_recovery`) : sous
+            // la section qui dit où vit l'historique, avant l'effacement. Temporaire : retiré
+            // à la fin de la période d'import (janvier 2027).
+            let recovery = crate::history_recovery::state();
+            let (text, tone) = recovery_text(&recovery);
+            ui.add_space(INFO_GAP);
+            ui.add(
+                design::info_text(&text)
+                    .tone(tone)
+                    .width(inner_width)
+                    .log_name("a-propos-recuperation"),
+            );
+            ui.add_space(INFO_GAP);
+            let running = recovery.is_running();
+            if running {
+                // L'état avance sur un autre thread : une frame de temps en temps suffit.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            let label = match recovery {
+                crate::history_recovery::RecoveryState::Failed(_) => "Réessayer la récupération",
+                _ if running => "Récupération en cours…",
+                _ => "Récupérer mon historique en ligne",
+            };
+            let recover = design::button(label)
+                .variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Height(ROW_HEIGHT))
+                .enabled(!running)
+                .tooltip(
+                    "Se connecter au site dans le navigateur et recopier l'historique du compte",
+                )
+                .log_name("options-recuperer-historique");
+            let recover_size = recover.desired_size(ui);
+            let recover_row = ui.allocate_space(egui::vec2(inner_width, ROW_HEIGHT)).1;
+            if ui
+                .put(
+                    egui::Rect::from_center_size(recover_row.center(), recover_size),
+                    recover,
+                )
+                .clicked()
+                && !running
+            {
+                action = AProposTabAction::RecoverHistory;
+            }
             ui.add_space(INFO_GAP);
             ui.add(
                 design::info_text(PURGE_INFO)

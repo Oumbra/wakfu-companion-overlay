@@ -926,7 +926,7 @@ fn spawn_history_import(uid: String, token: String) {
 }
 
 fn run_history_import(uid: &str, token: &str) {
-    use overlay_history::{HistoryStore, ImportKind};
+    use overlay_history::HistoryStore;
     let path = match HistoryStore::default_path() {
         Ok(path) => path,
         Err(err) => {
@@ -945,6 +945,9 @@ fn run_history_import(uid: &str, token: &str) {
                 fondus = account.merged,
                 "[import] déjà fait pour ce compte"
             );
+            // Importé avant que le site ne sache le noter (2026-11-28) : le compte rendu part
+            // quand même, une fois.
+            report_if_needed(&path, uid, token);
             return;
         }
         Ok((account, false)) => {
@@ -959,6 +962,52 @@ fn run_history_import(uid: &str, token: &str) {
             return;
         }
     }
+    match import_pages(&path, uid, token, |_| {}) {
+        Ok(_) => report_if_needed(&path, uid, token),
+        Err(err) => tracing::warn!("[import] interrompu — repris à la prochaine connexion : {err}"),
+    }
+}
+
+/// **Import demandé par le bouton « Récupérer mon historique en ligne »**
+/// (`history_recovery`, 2026-11-28) : même import que la connexion, mais refait même si ce compte
+/// est déjà noté importé (rien n'est doublé), et refusé si un import automatique tourne déjà.
+/// `on_page` reçoit le nombre de pages écrites.
+pub(crate) fn import_history(
+    uid: &str,
+    token: &str,
+    on_page: impl FnMut(u32),
+) -> Result<overlay_history::import::PageReport, String> {
+    use overlay_history::HistoryStore;
+    use std::sync::atomic::Ordering;
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            HISTORY_IMPORT_RUNNING.store(false, Ordering::Release);
+        }
+    }
+    if HISTORY_IMPORT_RUNNING.swap(true, Ordering::AcqRel) {
+        return Err("Une récupération est déjà en cours : réessayez dans un instant.".to_string());
+    }
+    let _running = Running;
+    let path = HistoryStore::default_path()
+        .map_err(|err| format!("Historique local indisponible ({err})."))?;
+    HistoryStore::open(&path)
+        .and_then(|mut store| store.set_account_uid(uid))
+        .map_err(|err| format!("Base d'historique inaccessible ({err})."))?;
+    import_pages(&path, uid, token, on_page).map_err(|err| {
+        format!("Récupération interrompue ({err}) : relancez-la, rien ne sera doublé.")
+    })
+}
+
+/// Les quatre historiques, page par page (3 essais par page), puis la fin d'import notée dans la
+/// base. `on_page` reçoit le nombre total de pages écrites.
+fn import_pages(
+    path: &std::path::Path,
+    uid: &str,
+    token: &str,
+    mut on_page: impl FnMut(u32),
+) -> Result<overlay_history::import::PageReport, String> {
+    use overlay_history::{HistoryStore, ImportKind};
     let started = Instant::now();
     let fetch = |kind: ImportKind, before: Option<&str>| {
         let mut attempt = 1;
@@ -985,10 +1034,13 @@ fn run_history_import(uid: &str, token: &str) {
             }
         }
     };
-    let result = overlay_history::import_all(
-        || HistoryStore::open(&path),
+    let mut pages = 0u32;
+    let total = overlay_history::import_all(
+        || HistoryStore::open(path),
         fetch,
         |progress| {
+            pages += 1;
+            on_page(pages);
             tracing::debug!(
                 type_ = progress.kind.label(),
                 pages = progress.pages,
@@ -997,27 +1049,59 @@ fn run_history_import(uid: &str, token: &str) {
                 "[import] page écrite"
             );
         },
+    )
+    .map_err(|err| err.to_string())?;
+    if let Err(err) =
+        HistoryStore::open(path).and_then(|mut store| store.mark_import_done(uid, now_ms()))
+    {
+        tracing::warn!(%err, "[import] fin d'import non notée (sera refait, sans doublon)");
+    }
+    tracing::info!(
+        ajoutes = total.inserted,
+        deja_la = total.present,
+        ecartes = total.skipped,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "[import] historique en ligne recopié dans la base locale"
     );
-    match result {
-        Ok(total) => {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_millis() as i64)
-                .unwrap_or(0);
-            if let Err(err) =
-                HistoryStore::open(&path).and_then(|mut store| store.mark_import_done(uid, now_ms))
-            {
-                tracing::warn!(%err, "[import] fin d'import non notée (sera refait, sans doublon)");
-            }
-            tracing::info!(
-                ajoutes = total.inserted,
-                deja_la = total.present,
-                ecartes = total.skipped,
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "[import] historique en ligne recopié dans la base locale"
-            );
+    Ok(total)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// **Dit au site que ce compte a récupéré son historique** (`POST /api/v1/history/imported`,
+/// colonne `users.history_imported`, 2026-11-28) : le mainteneur sait ainsi qui prévenir avant
+/// l'arrêt du serveur. Appelé seulement après un import complet sans erreur ; noté dans la base
+/// locale pour ne pas le refaire à chaque connexion.
+pub(crate) fn report_history_imported(uid: &str, token: &str) -> Result<(), String> {
+    use overlay_history::HistoryStore;
+    overlay_sync::client::mark_history_imported(token).map_err(|err| err.to_string())?;
+    if let Ok(path) = HistoryStore::default_path() {
+        if let Err(err) = HistoryStore::open(&path)
+            .and_then(|mut store| store.mark_import_reported(uid, now_ms()))
+        {
+            tracing::debug!(%err, "[import] compte rendu non noté localement (sera renvoyé)");
         }
-        Err(err) => tracing::warn!(%err, "[import] interrompu — repris à la prochaine connexion"),
+    }
+    tracing::info!("[import] récupération notée par le site");
+    Ok(())
+}
+
+/// [`report_history_imported`] après un import automatique, s'il n'a pas déjà été fait. Un échec
+/// est seulement journalisé : la prochaine connexion réessaiera.
+fn report_if_needed(path: &std::path::Path, uid: &str, token: &str) {
+    let reported = overlay_history::HistoryStore::open(path)
+        .and_then(|store| store.import_reported(uid))
+        .unwrap_or(false);
+    if reported {
+        return;
+    }
+    if let Err(err) = report_history_imported(uid, token) {
+        tracing::warn!("[import] récupération non notée par le site (réessai à la prochaine connexion) : {err}");
     }
 }
 

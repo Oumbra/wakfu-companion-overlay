@@ -5947,6 +5947,7 @@ impl App {
             OptionsModalAction::OpenUrl(_) => {}
             OptionsModalAction::InstallUpdate => post_redraw = PostRedraw::InstallUpdate,
             OptionsModalAction::PurgeLocalData => post_redraw = PostRedraw::PurgeLocalData,
+            OptionsModalAction::RecoverHistory => overlay_ui::history_recovery::start(),
             OptionsModalAction::Quit => post_redraw = PostRedraw::Quit,
             OptionsModalAction::Restart => post_redraw = PostRedraw::Restart,
         }

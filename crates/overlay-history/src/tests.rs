@@ -457,3 +457,15 @@ fn les_sorts_d_un_combattant_se_lisent_a_la_demande() {
         .unwrap()
         .is_empty());
 }
+
+/// Le compte rendu au site (`POST /api/v1/history/imported`) se note par compte, à part de la fin
+/// d'import : un import fait avant que le site sache le noter doit encore être signalé.
+#[test]
+fn compte_rendu_note_par_compte() {
+    let mut store = store();
+    store.mark_import_done("a", 1).unwrap();
+    assert!(!store.import_reported("a").unwrap());
+    store.mark_import_reported("a", 2).unwrap();
+    assert!(store.import_reported("a").unwrap());
+    assert!(!store.import_reported("b").unwrap());
+}

@@ -665,6 +665,10 @@ pub enum OptionsModalAction {
     /// est de ne plus tourner. Immédiat et sans retour, plus encore que `Disconnect` — il faudra
     /// relancer l'overlay, réappairer le compte et reposer le chemin de `wakfu.log`.
     PurgeLocalData,
+    /// « Récupérer mon historique en ligne », sous « Vos données » de l'onglet « À propos »
+    /// (2026-11-28, jusqu'à janvier 2027) : l'hôte lance `history_recovery::start`. Immédiat,
+    /// rien à confirmer — la connexion elle-même se valide dans le navigateur.
+    RecoverHistory,
     /// Résoudre les ingrédients de cet objet, depuis l'onglet « Suivi » — l'appelant seul a le
     /// réseau (`overlay_sync::client::fetch_item_detail`, sur un thread).
     ResolveRecipe(i64),
@@ -1046,6 +1050,9 @@ pub fn show(
                 a_propos_tab::AProposTabAction::Restart => state.pending_restart = true,
                 a_propos_tab::AProposTabAction::Quit => state.pending_quit = true,
                 a_propos_tab::AProposTabAction::PurgeLocalData => state.pending_purge = true,
+                a_propos_tab::AProposTabAction::RecoverHistory => {
+                    action = OptionsModalAction::RecoverHistory
+                }
             }
             return;
         }

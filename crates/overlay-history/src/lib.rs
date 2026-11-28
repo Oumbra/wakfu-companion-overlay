@@ -63,6 +63,10 @@ fn import_done_key(uid: &str) -> String {
     format!("import_done:{uid}")
 }
 
+fn import_reported_key(uid: &str) -> String {
+    format!("import_reported:{uid}")
+}
+
 /// Les référentiels dont les recalculs ont besoin — ceux du référentiel embarqué.
 #[derive(Clone, Copy)]
 pub struct Referentiels<'a> {
@@ -182,6 +186,18 @@ impl HistoryStore {
     /// Note l'import complet de ce compte (valeur : date, en ms UTC).
     pub fn mark_import_done(&mut self, uid: &str, now_ms: i64) -> Result<(), HistoryError> {
         account::meta_set(&self.conn, &import_done_key(uid), &now_ms.to_string())?;
+        Ok(())
+    }
+
+    /// Le site a-t-il déjà été prévenu que ce compte a récupéré son historique
+    /// (`POST /api/v1/history/imported`, 2026-11-28) ?
+    pub fn import_reported(&self, uid: &str) -> Result<bool, HistoryError> {
+        Ok(account::meta_get(&self.conn, &import_reported_key(uid))?.is_some())
+    }
+
+    /// Note que le site a été prévenu (valeur : date, en ms UTC).
+    pub fn mark_import_reported(&mut self, uid: &str, now_ms: i64) -> Result<(), HistoryError> {
+        account::meta_set(&self.conn, &import_reported_key(uid), &now_ms.to_string())?;
         Ok(())
     }
 

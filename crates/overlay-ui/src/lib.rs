@@ -74,6 +74,7 @@ pub mod frame;
 pub mod game_servers;
 pub mod game_window;
 pub mod history_placement;
+pub mod history_recovery;
 pub mod hit_region;
 #[cfg(not(target_os = "windows"))]
 pub mod linux_tray;
