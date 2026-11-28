@@ -1988,7 +1988,7 @@ impl App {
             if event.id == *tray.options.id() {
                 self.open_settings_card(event_loop);
             } else if event.id == *tray.history.id() {
-                launch_history_process();
+                launch_history_process("zone de notification");
             } else if event.id == *tray.update.id() {
                 self.open_manual_update_window(event_loop);
             } else if event.id == *tray.disconnect.id() {
@@ -5948,6 +5948,7 @@ impl App {
             OptionsModalAction::OpenUrl(_) => {}
             OptionsModalAction::InstallUpdate => post_redraw = PostRedraw::InstallUpdate,
             OptionsModalAction::PurgeLocalData => post_redraw = PostRedraw::PurgeLocalData,
+            OptionsModalAction::OpenHistory => launch_history_process("options"),
             OptionsModalAction::Quit => post_redraw = PostRedraw::Quit,
             OptionsModalAction::Restart => post_redraw = PostRedraw::Restart,
         }
@@ -6286,6 +6287,10 @@ impl ApplicationHandler<UserEvent> for App {
                 ShortcutAction::Toggle => self.toggle_interactive(),
                 ShortcutAction::Refresh => self.force_refresh(event_loop),
                 ShortcutAction::Details => self.open_details(),
+                ShortcutAction::History => launch_history_process(&format!(
+                    "raccourci {}",
+                    self.hotkeys.bindings().label(ShortcutAction::History)
+                )),
                 ShortcutAction::Options => {
                     tracing::info!(
                         ">>> Options ({})",
@@ -6456,10 +6461,12 @@ impl App {
     }
 }
 
-/// Entrée « Historique » du menu de la zone de notification : lance le processus d'historique
-/// (`--historique`), qui ramène sa fenêtre au premier plan s'il tourne déjà.
-fn launch_history_process() {
-    tracing::info!(">>> Historique (zone de notification).");
+/// Lance le processus d'historique (`--historique`), qui ramène sa fenêtre au premier plan s'il
+/// tourne déjà. Trois portes, nommées par `source` dans le journal : l'entrée « Historique » du
+/// menu de la zone de notification, le raccourci `ShortcutAction::History` et le bouton « Ouvrir
+/// l'historique » de l'onglet « À propos » (`OptionsModalAction::OpenHistory`).
+fn launch_history_process(source: &str) {
+    tracing::info!(">>> Historique ({source}).");
     let exe = match env::current_exe() {
         Ok(exe) => exe,
         Err(err) => {

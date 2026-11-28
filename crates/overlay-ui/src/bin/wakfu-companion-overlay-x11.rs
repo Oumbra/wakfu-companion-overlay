@@ -1141,7 +1141,9 @@ mod linux_main {
                     overlay_ui::linux_tray::TrayEvent::Settings => {
                         self.open_settings_card(event_loop);
                     }
-                    overlay_ui::linux_tray::TrayEvent::History => launch_history_process(),
+                    overlay_ui::linux_tray::TrayEvent::History => {
+                        launch_history_process("zone de notification")
+                    }
                     overlay_ui::linux_tray::TrayEvent::ManualUpdate => {
                         self.open_manual_update_window(event_loop);
                     }
@@ -4387,6 +4389,7 @@ mod linux_main {
                         OptionsModalAction::PurgeLocalData => {
                             post_redraw = PostRedraw::PurgeLocalData
                         }
+                        OptionsModalAction::OpenHistory => launch_history_process("options"),
                         OptionsModalAction::Quit => post_redraw = PostRedraw::Quit,
                         OptionsModalAction::Restart => post_redraw = PostRedraw::Restart,
                     }
@@ -4587,6 +4590,10 @@ mod linux_main {
                     ShortcutAction::FollowPartner => {
                         self.send_partner_command(ChatCommand::Follow);
                     }
+                    ShortcutAction::History => launch_history_process(&format!(
+                        "raccourci {}",
+                        self.hotkeys.bindings().label(ShortcutAction::History)
+                    )),
                     // Jamais enregistrées ici — voir `ShortcutAction::LINUX_SUPPORTED`.
                     autre => tracing::debug!(
                         ">>> Action {autre:?} sans câblage dans le binaire Linux — ignorée."
@@ -4778,14 +4785,15 @@ mod linux_main {
         }
     }
 
-    /// Entrée « Historique » du menu de la zone de notification : lance le processus d'historique
-    /// (`--historique`) — voir `main.rs::launch_history_process`, même geste. S'il tourne déjà, le
+    /// Lance le processus d'historique (`--historique`) depuis la zone de notification, le
+    /// raccourci ou l'onglet « À propos » (`source`, pour le journal) — voir
+    /// `main.rs::launch_history_process`, même geste. S'il tourne déjà, le
     /// nouveau processus bute sur son verrou (`single_instance::history_guard`) et s'arrête ;
     /// contrairement à Windows, la fenêtre déjà ouverte n'est PAS ramenée au premier plan
     /// (`single_instance::focus_existing_history` ne sait chercher une fenêtre par son titre que
     /// sous Windows).
-    fn launch_history_process() {
-        tracing::info!(">>> Historique (zone de notification).");
+    fn launch_history_process(source: &str) {
+        tracing::info!(">>> Historique ({source}).");
         let exe = match env::current_exe() {
             Ok(exe) => exe,
             Err(err) => {

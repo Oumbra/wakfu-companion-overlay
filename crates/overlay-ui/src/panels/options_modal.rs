@@ -665,6 +665,10 @@ pub enum OptionsModalAction {
     /// est de ne plus tourner. Immédiat et sans retour, plus encore que `Disconnect` — il faudra
     /// relancer l'overlay, réappairer le compte et reposer le chemin de `wakfu.log`.
     PurgeLocalData,
+    /// « Ouvrir l'historique », sous « Vos données » de l'onglet « À propos » (2026-11-28) :
+    /// l'hôte lance la fenêtre d'historique, comme le raccourci `ShortcutAction::History`.
+    /// Immédiat, rien à confirmer : la fenêtre Options reste ouverte.
+    OpenHistory,
     /// Résoudre les ingrédients de cet objet, depuis l'onglet « Suivi » — l'appelant seul a le
     /// réseau (`overlay_sync::client::fetch_item_detail`, sur un thread).
     ResolveRecipe(i64),
@@ -1046,6 +1050,9 @@ pub fn show(
                 a_propos_tab::AProposTabAction::Restart => state.pending_restart = true,
                 a_propos_tab::AProposTabAction::Quit => state.pending_quit = true,
                 a_propos_tab::AProposTabAction::PurgeLocalData => state.pending_purge = true,
+                a_propos_tab::AProposTabAction::OpenHistory => {
+                    action = OptionsModalAction::OpenHistory
+                }
             }
             return;
         }

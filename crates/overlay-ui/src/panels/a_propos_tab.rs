@@ -394,6 +394,8 @@ pub enum AProposTabAction {
     /// « Supprimer les données locales » — à confirmer : l'hôte efface tout ce que l'overlay a
     /// écrit sur cet ordinateur, puis ferme (voir `OptionsModalAction::PurgeLocalData`).
     PurgeLocalData,
+    /// « Ouvrir l'historique » : l'hôte lance la fenêtre d'historique.
+    OpenHistory,
 }
 
 pub fn show(
@@ -618,6 +620,26 @@ fn show_sections(
         // forte : c'est la seule action de toute la fenêtre qui ne laisse RIEN derrière elle.
         // La confirmation, chez l'appelant, nomme les deux conséquences dans l'ordre.
         if section.title == VOS_DONNEES_TITLE {
+            // **« Ouvrir l'historique »** (2026-11-28) : l'historique des combats, de l'Hôtel de
+            // Vente et des échanges est la donnée que l'overlay garde sur ce poste — sa place est
+            // sous la section qui le dit, avant l'effacement qui le supprimerait.
+            ui.add_space(INFO_GAP);
+            let history = design::button("Ouvrir l'historique")
+                .variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Height(ROW_HEIGHT))
+                .tooltip("Consulter les combats, l'Hôtel de Vente et les échanges enregistrés")
+                .log_name("options-ouvrir-historique");
+            let history_size = history.desired_size(ui);
+            let history_row = ui.allocate_space(egui::vec2(inner_width, ROW_HEIGHT)).1;
+            if ui
+                .put(
+                    egui::Rect::from_center_size(history_row.center(), history_size),
+                    history,
+                )
+                .clicked()
+            {
+                action = AProposTabAction::OpenHistory;
+            }
             ui.add_space(INFO_GAP);
             ui.add(
                 design::info_text(PURGE_INFO)
