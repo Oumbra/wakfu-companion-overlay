@@ -182,7 +182,7 @@ impl RemoteIconStore {
     /// de production — mais pas `#[cfg(test)]` : les tests d'intégration d'un AUTRE crate ne
     /// compilent pas la lib en `cfg(test)`.
     pub fn preload(&self, icon: &IconRef, bytes: &[u8]) -> bool {
-        let Some(decoded) = decode_icon(bytes) else {
+        let Some(decoded) = decode_icon(bytes, icon.kind) else {
             return false;
         };
         let key = key_of(icon);
@@ -260,7 +260,7 @@ fn fetch_and_decode(icon: &IconRef) -> Option<DecodedIcon> {
         Some(fetched)
     })?;
 
-    let decoded = decode_icon(&bytes);
+    let decoded = decode_icon(&bytes, icon.kind);
     if decoded.is_none() {
         tracing::warn!(path = %icon.image_path(), "icône distante récupérée mais illisible");
     }
@@ -270,15 +270,100 @@ fn fetch_and_decode(icon: &IconRef) -> Option<DecodedIcon> {
 /// Décode un fichier image (PNG/WebP, voir les features de `image` dans `Cargo.toml`) en RGBA8 —
 /// partagé entre le thread réseau (`fetch_and_decode`) et l'injection de fixtures
 /// (`RemoteIconStore::preload`).
-fn decode_icon(bytes: &[u8]) -> Option<DecodedIcon> {
+fn decode_icon(bytes: &[u8], kind: IconKind) -> Option<DecodedIcon> {
     let image = image::load_from_memory(bytes).ok()?;
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
+    let mut rgba = rgba.into_raw();
+    if kind == IconKind::BossIllustration {
+        strip_white_outline(&mut rgba, width, height);
+    }
     Some(DecodedIcon {
         width,
         height,
-        rgba: rgba.into_raw(),
+        rgba,
     })
+}
+
+/// Épaisseur (px) du liseré blanc des illustrations de donjon — voir [`strip_white_outline`].
+const OUTLINE_WIDTH: u8 = 4;
+
+/// **Liseré blanc des illustrations de donjon** (2026-11-28, retour utilisateur) : les
+/// `bossIllustrations` de wakassets (391 × 194) sont détourées d'un trait blanc opaque de deux à
+/// trois pixels, pensé pour la taille d'origine. Réduites cinq fois dans la fenêtre d'historique,
+/// il devenait un pointillé blanc crénelé autour des portes. Les pixels clairs à moins de
+/// [`OUTLINE_WIDTH`] px du transparent (voisinage de huit) deviennent transparents : le liseré
+/// disparaît, l'image garde sa silhouette (à cette échelle, quatre pixels d'un pelage blanc en
+/// bordure pèsent moins d'un pixel affiché).
+fn strip_white_outline(rgba: &mut [u8], width: u32, height: u32) {
+    let (w, h) = (width as usize, height as usize);
+    let mut distance = vec![u8::MAX; w * h];
+    let mut queue = std::collections::VecDeque::new();
+    for (index, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        if pixel[3] < 8 {
+            distance[index] = 0;
+            queue.push_back(index);
+        }
+    }
+    while let Some(index) = queue.pop_front() {
+        let d = distance[index];
+        if d >= OUTLINE_WIDTH {
+            continue;
+        }
+        let (x, y) = (index % w, index / w);
+        for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                let next = ny * w + nx;
+                if distance[next] == u8::MAX {
+                    distance[next] = d + 1;
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    for (pixel, d) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(distance) {
+        if d != 0 && d != u8::MAX && pixel[0].min(pixel[1]).min(pixel[2]) > 170 {
+            pixel[3] = 0;
+        }
+    }
+}
+
+/// Niveau de réduction le plus fin à garder pour afficher `size` (px) dans `target` (px), image
+/// contenue : chaque niveau divise par deux, le GPU (bilinéaire, sans mipmaps chez egui-wgpu)
+/// ne réduit plus ensuite que d'un facteur inférieur à deux.
+fn reduction_level(size: [u32; 2], target: egui::Vec2) -> u32 {
+    if target.x <= 0.0 || target.y <= 0.0 {
+        return 0;
+    }
+    let ratio = (size[0] as f32 / target.x).max(size[1] as f32 / target.y);
+    if ratio < 2.0 {
+        0
+    } else {
+        (ratio.log2().floor() as u32).min(6)
+    }
+}
+
+/// L'image réduite de `2^level`, filtrée (Catmull-Rom) en alpha prémultiplié — sans quoi les
+/// pixels transparents déteindraient en halo sur les bords.
+fn downscaled(decoded: &DecodedIcon, level: u32) -> egui::ColorImage {
+    let (w, h) = (
+        (decoded.width >> level).max(1),
+        (decoded.height >> level).max(1),
+    );
+    let mut source = image::Rgba32FImage::new(decoded.width, decoded.height);
+    for (pixel, rgba) in source.pixels_mut().zip(decoded.rgba.as_chunks::<4>().0) {
+        let alpha = f32::from(rgba[3]) / 255.0;
+        let channel = |c: u8| f32::from(c) / 255.0 * alpha;
+        *pixel = image::Rgba([channel(rgba[0]), channel(rgba[1]), channel(rgba[2]), alpha]);
+    }
+    let small = image::imageops::resize(&source, w, h, image::imageops::FilterType::CatmullRom);
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for pixel in small.pixels() {
+        let alpha = pixel[3].clamp(0.0, 1.0);
+        let byte = |v: f32| (v.clamp(0.0, alpha) * 255.0 + 0.5) as u8;
+        out.extend([byte(pixel[0]), byte(pixel[1]), byte(pixel[2]), byte(alpha)]);
+    }
+    egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &out)
 }
 
 /// Cache PAR FENÊTRE des textures déjà uploadées — voir la doc de module. Un champ de plus sur
@@ -286,6 +371,8 @@ fn decode_icon(bytes: &[u8]) -> Option<DecodedIcon> {
 #[derive(Default)]
 pub struct RemoteIconTextures {
     uploaded: HashMap<IconKey, egui::TextureHandle>,
+    /// Les versions réduites (niveau ≥ 1) — voir [`Self::resolve_fit`].
+    reduced: HashMap<(IconKey, u32), egui::TextureHandle>,
 }
 
 impl RemoteIconTextures {
@@ -316,5 +403,105 @@ impl RemoteIconTextures {
         );
         self.uploaded.insert(key, handle.clone());
         Some(handle)
+    }
+
+    /// Comme [`Self::resolve`], pour une image affichée **bien plus petite** que sa taille
+    /// d'origine dans `target` (pixels physiques, image contenue) : une version réduite sur le
+    /// CPU, filtrée — le GPU, sans mipmaps, la crénelait (2026-11-28 : illustrations de donjon de
+    /// 391 px affichées en 72, icônes de monstre de 200 px en 36).
+    pub fn resolve_fit(
+        &mut self,
+        ctx: &egui::Context,
+        store: &RemoteIconStore,
+        icon: &IconRef,
+        target: egui::Vec2,
+    ) -> Option<egui::TextureHandle> {
+        let key = key_of(icon);
+        let decoded = store.decoded_or_request(icon, ctx.cumulative_pass_nr())?;
+        let level = reduction_level([decoded.width, decoded.height], target);
+        if level == 0 {
+            return self.resolve(ctx, store, icon);
+        }
+        if let Some(handle) = self.reduced.get(&(key.clone(), level)) {
+            return Some(handle.clone());
+        }
+        let handle = ctx.load_texture(
+            format!("remote-icon-{:?}-{}-{level}", icon.kind, icon.gfx_id),
+            downscaled(&decoded, level),
+            egui::TextureOptions::LINEAR,
+        );
+        self.reduced.insert((key, level), handle.clone());
+        Some(handle)
+    }
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+
+    #[test]
+    fn niveau_de_reduction() {
+        // 391 × 194 dans 72 × 36 : rapport 5,4 -> deux réductions (97 × 48), puis le GPU.
+        assert_eq!(reduction_level([391, 194], egui::vec2(72.0, 36.0)), 2);
+        assert_eq!(reduction_level([200, 200], egui::vec2(36.0, 36.0)), 2);
+        assert_eq!(reduction_level([32, 32], egui::vec2(36.0, 36.0)), 0);
+        assert_eq!(reduction_level([391, 194], egui::vec2(300.0, 150.0)), 0);
+    }
+
+    /// Le trait blanc du bord part, le blanc au cœur de l'image reste.
+    #[test]
+    fn liseré_blanc_retiré() {
+        // 12 × 1 : transparent, deux blancs (liseré), deux sombres, quatre blancs loin du bord.
+        let mut row = Vec::new();
+        for px in [
+            [0, 0, 0, 0],
+            [255, 255, 255, 255],
+            [250, 250, 250, 200],
+            [40, 30, 20, 255],
+            [40, 30, 20, 255],
+            [40, 30, 20, 255],
+            [40, 30, 20, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+            [40, 30, 20, 255],
+        ] {
+            row.extend(px);
+        }
+        strip_white_outline(&mut row, 12, 1);
+        let alpha: Vec<u8> = row.chunks_exact(4).map(|p| p[3]).collect();
+        assert_eq!(
+            alpha,
+            [0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn reduction_sans_halo() {
+        // Un carré opaque rouge sur fond transparent blanc : réduit, aucun pixel ne blanchit.
+        let mut rgba = Vec::new();
+        for y in 0..8 {
+            for x in 0..8 {
+                let inside = (2..6).contains(&x) && (2..6).contains(&y);
+                rgba.extend(if inside {
+                    [200, 0, 0, 255]
+                } else {
+                    [255, 255, 255, 0]
+                });
+            }
+        }
+        let image = downscaled(
+            &DecodedIcon {
+                width: 8,
+                height: 8,
+                rgba,
+            },
+            1,
+        );
+        assert_eq!(image.size, [4, 4]);
+        for pixel in &image.pixels {
+            assert!(pixel.g() <= pixel.r() / 4 + 2, "halo : {pixel:?}");
+        }
     }
 }

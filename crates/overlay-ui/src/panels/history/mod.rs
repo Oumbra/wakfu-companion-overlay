@@ -490,7 +490,8 @@ pub(crate) fn paint_remote_icon(
     store: &RemoteIconStore,
     textures: &mut RemoteIconTextures,
 ) -> Option<egui::Rect> {
-    let texture = textures.resolve(ui.ctx(), store, icon)?;
+    let pixels = rect.size() * ui.ctx().pixels_per_point();
+    let texture = textures.resolve_fit(ui.ctx(), store, icon, pixels)?;
     // Proportions gardées, image centrée (`object-fit: contain` du site) : une illustration de
     // donjon est en paysage, une icône de monstre carrée.
     let size = texture.size_vec2();
@@ -516,7 +517,8 @@ pub(crate) fn paint_remote_icon_bottom(
     store: &RemoteIconStore,
     textures: &mut RemoteIconTextures,
 ) {
-    if let Some(texture) = textures.resolve(ui.ctx(), store, icon) {
+    let pixels = rect.size() * ui.ctx().pixels_per_point();
+    if let Some(texture) = textures.resolve_fit(ui.ctx(), store, icon, pixels) {
         let size = texture.size_vec2();
         let scale = (rect.width() / size.x).min(rect.height() / size.y);
         let drawn = size * scale;
