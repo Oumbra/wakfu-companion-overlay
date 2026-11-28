@@ -33,6 +33,11 @@ pub enum WakfuDungeonType {
     Breach,
     UltimateBreach,
     Arcade,
+    /// **Faux donjon** (2026-11-28) : combat de boss que le jeu ne range dans aucun donjon, joué
+    /// comme un donjon de trois salles — le « Donjon Chacha » (Maine Cooyne) du référentiel
+    /// (`tools/referentiel`, `FAUX_DONJONS`). Regroupé en runs comme `ThreeRooms`, sans pierre ni
+    /// classement, dans sa propre section.
+    PseudoThreeRooms,
 }
 
 impl WakfuDungeonType {
@@ -42,7 +47,7 @@ impl WakfuDungeonType {
     pub fn room_count(self) -> usize {
         match self {
             WakfuDungeonType::TwoRooms => 2,
-            WakfuDungeonType::ThreeRooms => 3,
+            WakfuDungeonType::ThreeRooms | WakfuDungeonType::PseudoThreeRooms => 3,
             WakfuDungeonType::FourRooms => 4,
             WakfuDungeonType::ThreePlayers
             | WakfuDungeonType::UltimateBoss
@@ -84,7 +89,8 @@ pub struct DungeonEntry {
     /// Vrai pour les rares donjons avec un combat d'archimonstre supplémentaire avant le boss (ex.
     /// Kokokolantha) — voir `dungeon_run.rs::group_dungeon_runs`.
     pub has_pre_boss_archi: bool,
-    /// Son illustration (`bossIllustrations/{n}.png`), quand le référentiel en donne une — l'image
+    /// Son illustration (`bossIllustrations/{n}.png` ; pour un faux donjon, son boss :
+    /// `monsters/{gfxId}.png`), quand le référentiel en donne une — l'image
     /// d'un groupe ou d'un run de donjon dans la fenêtre d'historique.
     pub picture: Option<crate::IconRef>,
 }

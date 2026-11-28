@@ -360,6 +360,8 @@ pub const PICTURE_FOLDERS: &[(&str, IconKind)] = &[
     ("timePointBonus", IconKind::TimePointBonus),
     ("monstersfamily", IconKind::MonsterFamily),
     ("bossIllustrations", IconKind::BossIllustration),
+    // L'image d'un faux donjon : son boss (`FAUX_DONJONS` de `tools/referentiel`, 2026-11-28).
+    ("monsters", IconKind::Monster),
 ];
 
 #[cfg(test)]

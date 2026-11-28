@@ -1,7 +1,6 @@
 //! Icône de zone de notification sous Linux/KDE (StatusNotifierItem sur DBus, §17.2 du plan) —
-//! équivalent Linux de `main.rs::install_tray`/`sync_tray_menu`/`handle_tray_menu` (Windows,
-//! `tray-icon`). Même menu (Paramètres / Historique / Mise à jour / Déconnecter ou Se connecter /
-//! Quitter), même politique
+//! équivalent Linux de `main.rs::install_tray`/`handle_tray_menu` (Windows, `tray-icon`). Même
+//! menu (Historique / Paramètres / Mise à jour / À propos, puis Quitter), même politique
 //! (jamais fatal si la pose échoue), mais via `ksni` : implémentation pure Rust du protocole SNI,
 //! sans GTK/libappindicator — voir la doc de module de `bin/wakfu-companion-overlay-x11.rs`, qui
 //! expliquait pourquoi `tray-icon` avait été écarté côté Linux. KDE Plasma (et tout hôte SNI,
@@ -29,18 +28,14 @@ pub enum TrayEvent {
     /// `main.rs::launch_history_process`.
     History,
     ManualUpdate,
-    /// La troisième entrée, dont le libellé suit l'état du compte : « Se déconnecter » quand il y en
-    /// a un, « Se connecter » sinon. Les deux ouvrent la Carte — voir `menu`.
-    Account,
+    /// « À propos » (2026-11-28) — remplace « Se connecter » / « Se déconnecter » : voir
+    /// `main.rs::App::open_about`.
+    About,
     Quit,
 }
 
 pub struct LinuxTray {
     event_tx: mpsc::Sender<TrayEvent>,
-    /// Un compte est-il lié ? Le menu ne grise plus rien (2026-09-22) : cet état ne décide plus
-    /// que du LIBELLÉ de la troisième entrée — même politique que
-    /// `main.rs::TrayMenu::enabled_for_account`.
-    enabled_for_account: bool,
 }
 
 impl ksni::Tray for LinuxTray {
@@ -73,23 +68,23 @@ impl ksni::Tray for LinuxTray {
         let options_tx = self.event_tx.clone();
         let history_tx = self.event_tx.clone();
         let update_tx = self.event_tx.clone();
-        let disconnect_tx = self.event_tx.clone();
+        let about_tx = self.event_tx.clone();
         let quit_tx = self.event_tx.clone();
+        // Même ordre que côté Windows (`main.rs::App::install_tray`, 2026-11-28) : quatre entrées
+        // d'un bloc, un seul séparateur avant « Quitter ».
         vec![
-            StandardItem {
-                label: "Paramètres".into(),
-                activate: Box::new(move |_| {
-                    let _ = options_tx.send(TrayEvent::Settings);
-                }),
-                ..Default::default()
-            }
-            .into(),
-            // Même place que côté Windows (`main.rs::App::install_tray`) : juste sous
-            // « Paramètres », avant « Mise à jour ».
             StandardItem {
                 label: "Historique".into(),
                 activate: Box::new(move |_| {
                     let _ = history_tx.send(TrayEvent::History);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Paramètres".into(),
+                activate: Box::new(move |_| {
+                    let _ = options_tx.send(TrayEvent::Settings);
                 }),
                 ..Default::default()
             }
@@ -102,15 +97,10 @@ impl ksni::Tray for LinuxTray {
                 ..Default::default()
             }
             .into(),
-            MenuItem::Separator,
             StandardItem {
-                label: if self.enabled_for_account {
-                    "Se déconnecter".into()
-                } else {
-                    "Se connecter".into()
-                },
+                label: "À propos".into(),
                 activate: Box::new(move |_| {
-                    let _ = disconnect_tx.send(TrayEvent::Account);
+                    let _ = about_tx.send(TrayEvent::About);
                 }),
                 ..Default::default()
             }
@@ -133,14 +123,11 @@ impl ksni::Tray for LinuxTray {
 /// sans tray.
 pub fn install_tray() -> Option<(ksni::blocking::Handle<LinuxTray>, mpsc::Receiver<TrayEvent>)> {
     let (event_tx, event_rx) = mpsc::channel();
-    let tray = LinuxTray {
-        event_tx,
-        enabled_for_account: false,
-    };
+    let tray = LinuxTray { event_tx };
     match tray.spawn() {
         Ok(handle) => {
             tracing::info!(
-                "[zone de notification] icône posée — menu Paramètres / Historique / Mise à jour / compte / Quitter."
+                "[zone de notification] icône posée — menu Historique / Paramètres / Mise à jour / À propos / Quitter."
             );
             Some((handle, event_rx))
         }
@@ -149,12 +136,4 @@ pub fn install_tray() -> Option<(ksni::blocking::Handle<LinuxTray>, mpsc::Receiv
             None
         }
     }
-}
-
-/// Grise/dégrise Options et Déconnecter selon l'état du compte — même politique que
-/// `main.rs::sync_tray_menu`. L'appelant ne doit invoquer cette fonction QUE sur un changement
-/// (voir `App::sync_session_windows`) : contrairement à `tray-icon` (appel Win32 local),
-/// `Handle::update` traverse un canal vers le thread DBus du service.
-pub fn sync_tray_menu(handle: &ksni::blocking::Handle<LinuxTray>, connected: bool) {
-    handle.update(|tray| tray.enabled_for_account = connected);
 }

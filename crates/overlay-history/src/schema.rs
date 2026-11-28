@@ -171,6 +171,16 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE fight_participants ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0;
     ",
+    // Version 6 (2026-11-28) — entrées supprimées à la main (`delete`) : une pierre tombale par
+    // clé (signature, `client_key`), pour que ni la relecture du log ni l'import ne les recréent.
+    "
+    CREATE TABLE deleted_entries (
+        table_name TEXT NOT NULL,
+        key TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL,
+        PRIMARY KEY (table_name, key)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 /// La version de schéma que ce binaire sait lire et écrire.

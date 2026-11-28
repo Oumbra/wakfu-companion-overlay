@@ -11905,7 +11905,7 @@
 [1787,"Ratchitik","107700210",19,0,0,0],
 [1789,"Rat'Os","102801789",19,0,0,0],
 [1790,"Ratgnagna","102801790",19,0,0,0],
-[1816,"Maine Cooyne","117601816",20,0,0,0],
+[1816,"Maine Cooyne","117601816",20,1,0,0],
 [1825,"Chauffe-Souris Dodue","140501825",21,0,0,0],
 [1827,"Goule","140501827",21,0,0,0],
 [1828,"Gouloutony","140501828",21,0,0,0],
@@ -18366,7 +18366,8 @@
 {"bossMonsterId":[],"bracket":65,"fr":"Horlogers","hasPreBossArchi":false,"id":224,"level":51,"monsterFamilyId":[],"picture":"bossIllustrations/224.png","type":"ARCADE"},
 {"bossMonsterId":[],"bracket":65,"fr":"Thalos-Kyarrelmne","hasPreBossArchi":false,"id":225,"level":51,"monsterFamilyId":[],"picture":"bossIllustrations/225.png","type":"ARCADE"},
 {"bossMonsterId":[5922],"bracket":65,"fr":"Donjon Hominideux","hasPreBossArchi":false,"id":226,"level":51,"monsterFamilyId":[175],"picture":"bossIllustrations/226.png","type":"TWO_ROOMS"},
-{"bossMonsterId":[5928],"bracket":65,"fr":"Donjon Verts de vase","hasPreBossArchi":false,"id":227,"level":51,"monsterFamilyId":[176],"picture":"bossIllustrations/227.png","type":"TWO_ROOMS"}
+{"bossMonsterId":[5928],"bracket":65,"fr":"Donjon Verts de vase","hasPreBossArchi":false,"id":227,"level":51,"monsterFamilyId":[176],"picture":"bossIllustrations/227.png","type":"TWO_ROOMS"},
+{"bossMonsterId":[1816],"bracket":null,"fr":"Donjon Chacha","hasPreBossArchi":false,"id":900001,"level":null,"monsterFamilyId":[20],"picture":"monsters/117601816.png","type":"PSEUDO_THREE_ROOMS"}
 ],
 "monsterFamilies": [
 {"fr":"Bouftous","id":1,"picture":"monstersfamily/68.png"},

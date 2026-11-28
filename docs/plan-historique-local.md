@@ -162,6 +162,11 @@ homonymes (à reconsidérer plus tard si le besoin réapparaît), internationali
 - `CatalogIndex`, `DungeonIndex` et `MonsterFamilyIndex` ont perdu les colonnes en/es/pt.
 - Les serveurs de jeu sont une liste embarquée (`GameServers::embedded` : Pandora, Rubilax,
   Ogrest — mêmes codes que la table `game_servers` du site, pour l'import).
+- **Faux donjons** (2026-11-28) : `FAUX_DONJONS` de `tools/referentiel` ajoute des donjons que le
+  jeu ne connaît pas. Le seul : « Donjon Chacha » (id 900001, type `PSEUDO_THREE_ROOMS`), trois
+  salles, Maine Cooyne en boss, image du boss (`monsters/117601816.png`). Ses runs se regroupent
+  comme un donjon de trois salles, dans une section « Donjon hors classement », sans pierre ni
+  classement.
 
 ## 5. Images du jeu
 
@@ -286,6 +291,13 @@ avec les seules images absentes de wakassets, converties en PNG (350 fichiers, 2
   thread de synchronisation et insère par transactions groupées. Pas de réseau, pas de backoff.
 - Le recalcul fait aujourd'hui par le serveur à l'ingestion est porté : rattachement d'un combat à
   son run de donjon sur **tout** l'historique (`dungeon-run.ts`) et type de combat (`fight-type.ts`).
+- **Rattrapage des runs** (2026-11-28) : un donjon ajouté au référentiel après coup réclame ses
+  combats déjà en base. Une fois par clé `dungeon_backfill:<date>` (méta), au premier
+  enregistrement, chaque combat de boss sans donjon est relu avec les combats des trois heures qui
+  le précèdent. Changer la clé relance le rattrapage.
+- **Suppression à la main** (2026-11-28) : `HistoryStore::delete_entry` retire un combat, un achat,
+  un échange ou un pacte et laisse une pierre tombale par clé (`deleted_entries`, migration 6) ;
+  l'écriture depuis le log et l'import la consultent : l'entrée ne revient jamais.
 
 ### 6.3 Lecture et agrégats
 
@@ -430,6 +442,14 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
   ouvraient le site, qui ne servait qu'à consulter l'historique : ils ouvrent désormais la fenêtre
   (bouton renommé « Historique », raccourci « Ouvrir l'historique », même clé de config
   `details`), sous Windows comme sous Linux. Pas de raccourci ni de bouton supplémentaires.
+- **Mode suppression caché** (2026-11-28) : Alt maintenu cinq secondes l'active pour toute la
+  fenêtre, le même geste le coupe (avis en pastille). Une corbeille paraît devant l'horloge des
+  combats et runs de donjon (tous leurs combats), des achats (tous ceux cumulés sur la ligne), des
+  échanges et des pactes ; jamais dans le Récap. Confirmation, puis suppression définitive. Pour
+  retirer un doublon ou une ligne fautive.
+- **Menu de la zone de notification** (2026-11-28) : Historique, Paramètres, Mise à jour, À propos,
+  séparateur, Quitter. « À propos » remplace « Se connecter » / « Se déconnecter » : fenêtre Options
+  sur À propos en jeu, fenêtre de l'overlay sur À propos hors jeu.
 - Reste :
   - captures de référence de la fenêtre dans le harnais `overlay-testkit` ;
   - Linux : ramener une fenêtre déjà ouverte au premier plan ; essai à l'écran.

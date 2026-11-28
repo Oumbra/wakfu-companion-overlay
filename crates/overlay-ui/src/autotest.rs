@@ -151,6 +151,9 @@ pub enum Step {
     Memory(&'static str),
     /// Attendre, sans rien peindre.
     Pause(Duration),
+    /// Alt maintenu (`true`) ou relâché, puis une frame peinte — le mode suppression caché de
+    /// l'historique se bascule après cinq secondes d'appui.
+    Alt(bool),
 }
 
 /// Taille de la fenêtre pendant l'essai — celle d'ouverture, sur laquelle sont relevées les
@@ -211,7 +214,7 @@ pub fn history_scenario() -> Vec<Step> {
                 // Le premier allié du combat déplié : ses sorts.
                 Step::Click {
                     x: 200.0,
-                    y: 383.0,
+                    y: 391.0,
                     label: "premier allié",
                 },
                 Step::Pause(Duration::from_secs(1)),
@@ -220,14 +223,14 @@ pub fn history_scenario() -> Vec<Step> {
                 // refermé par un clic à côté, sans rien choisir.
                 Step::RightClick {
                     x: 200.0,
-                    y: 383.0,
+                    y: 391.0,
                     label: "classe de l'allié",
                 },
                 Step::Pause(Duration::from_millis(500)),
                 Step::Capture("combats-classe"),
                 Step::Click {
                     x: 382.0,
-                    y: 408.0,
+                    y: 416.0,
                     label: "grands portraits",
                 },
                 Step::Pause(Duration::from_millis(500)),
@@ -240,14 +243,14 @@ pub fn history_scenario() -> Vec<Step> {
                 // Clic droit sur son premier sort : à qui le réattribuer, alliés puis ennemis.
                 Step::RightClick {
                     x: 200.0,
-                    y: 410.0,
+                    y: 418.0,
                     label: "flèche explosive",
                 },
                 Step::Pause(Duration::from_millis(500)),
                 Step::Capture("combats-sort"),
                 Step::Click {
                     x: 476.0,
-                    y: 435.0,
+                    y: 443.0,
                     label: "ennemis",
                 },
                 Step::Pause(Duration::from_millis(500)),
@@ -261,31 +264,31 @@ pub fn history_scenario() -> Vec<Step> {
                 // Sagittarius (qui devient premier allié), puis ce dernier devient Iop féminin.
                 Step::RightClick {
                     x: 200.0,
-                    y: 410.0,
+                    y: 418.0,
                     label: "flèche explosive",
                 },
                 Step::Pause(Duration::from_millis(500)),
                 Step::Click {
                     x: 300.0,
-                    y: 551.0,
+                    y: 559.0,
                     label: "ebenus sagittarius",
                 },
                 Step::Pause(Duration::from_secs(1)),
                 Step::Capture("combats-sort-reattribue"),
                 Step::RightClick {
                     x: 200.0,
-                    y: 383.0,
+                    y: 391.0,
                     label: "classe du premier allié",
                 },
                 Step::Pause(Duration::from_millis(500)),
                 Step::Click {
                     x: 442.0,
-                    y: 408.0,
+                    y: 416.0,
                     label: "féminin",
                 },
                 Step::Click {
                     x: 228.0,
-                    y: 491.0,
+                    y: 499.0,
                     label: "iop",
                 },
                 Step::Pause(Duration::from_secs(1)),
@@ -293,7 +296,7 @@ pub fn history_scenario() -> Vec<Step> {
                 // La vue « Tour » du combat déplié.
                 Step::Click {
                     x: 591.0,
-                    y: 325.0,
+                    y: 333.0,
                     label: "vue tour",
                 },
                 Step::Pause(Duration::from_secs(1)),
@@ -302,7 +305,7 @@ pub fn history_scenario() -> Vec<Step> {
                 // correction, refermé par un clic à côté.
                 Step::RightClick {
                     x: 400.0,
-                    y: 741.0,
+                    y: 749.0,
                     label: "anneau sanglant",
                 },
                 Step::Capture("combats-correction"),
@@ -497,6 +500,37 @@ pub fn history_scenario() -> Vec<Step> {
             y: 700.0,
             label: "hors du menu",
         },
+        // Le mode suppression caché : Alt maintenu cinq secondes, la corbeille devant la ligne,
+        // sa confirmation refusée ; puis les combats avec leurs corbeilles, et le mode coupé du
+        // même geste. Rien n'est supprimé (et la base est une copie).
+        Step::Alt(true),
+        Step::Pause(Duration::from_millis(5300)),
+        Step::Alt(true),
+        Step::Capture("suppression-achats"),
+        Step::Alt(false),
+        Step::Click {
+            x: 55.0,
+            y: 238.0,
+            label: "corbeille",
+        },
+        Step::Pause(Duration::from_millis(500)),
+        Step::Capture("suppression-confirmation"),
+        Step::Click {
+            x: 462.0,
+            y: 449.0,
+            label: "annuler",
+        },
+        Step::Click {
+            x: TAB_CENTERS[1].0,
+            y: TAB_Y,
+            label: "combats",
+        },
+        Step::Pause(Duration::from_secs(2)),
+        Step::Capture("suppression-combats"),
+        Step::Alt(true),
+        Step::Pause(Duration::from_millis(5300)),
+        Step::Alt(true),
+        Step::Alt(false),
         Step::Click {
             x: 1071.0,
             y: 28.0,
@@ -731,7 +765,7 @@ mod tests {
                 .iter()
                 .filter(|s| matches!(s, Step::Capture(_)))
                 .count(),
-            34
+            37
         );
     }
 
