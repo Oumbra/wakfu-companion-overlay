@@ -424,7 +424,7 @@ pub struct RecapState {
     /// Les agrégats de la période affichée, et ce qui les a produits.
     cache: Option<(Granularity, NaiveDate, bool, PeriodStats)>,
     /// La classe de chaque personnage (portraits des lignes d'expérience).
-    classes: Option<HashMap<String, String>>,
+    classes: Option<HashMap<String, (String, overlay_engine::Gender)>>,
     /// Le calendrier ouvert, sur cette page ; `None` : fermé.
     picker: Option<NaiveDate>,
     /// Sections repliées (`portée/section` : `cumul/xp`, `<ligne>/butin`…).
@@ -1015,7 +1015,7 @@ fn xp_section(
     ui: &mut Ui,
     width: f32,
     xp: &[XpTotal],
-    classes: &HashMap<String, String>,
+    classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     fold: Fold<'_>,
 ) {
@@ -1053,7 +1053,7 @@ fn xp_section(
         if let Some(texture) = classes
             .get(&entry.name)
             .zip(ctx.portraits)
-            .and_then(|(class, atlas)| atlas.texture(class, overlay_engine::Gender::M, false))
+            .and_then(|((class, gender), atlas)| atlas.texture(class, *gender, false))
         {
             painter.image(
                 texture.id(),
@@ -1225,7 +1225,7 @@ fn group_block(
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
-    classes: &HashMap<String, String>,
+    classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
 ) {
@@ -1264,7 +1264,7 @@ fn group_content(
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
-    classes: &HashMap<String, String>,
+    classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
 ) {

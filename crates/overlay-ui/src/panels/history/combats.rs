@@ -26,7 +26,7 @@ use overlay_history::read::{FightRow, ItemLine, ParticipantRow, SpellColumn, Spe
 use overlay_history::HistoryStore;
 
 use super::items::{self, CompactRow, ListState};
-use super::{format, HistoryContext};
+use super::{format, reattribution, HistoryContext};
 use crate::design::{self, text, tokens};
 use crate::remote_icons::RemoteIconTextures;
 
@@ -1558,6 +1558,7 @@ fn combat_columns(
                 metric,
                 bar,
                 fight_id: fight.id,
+                everyone: &fight.participants,
                 detail,
                 turn_rows: turn_rows.as_ref(),
             },
@@ -1733,7 +1734,19 @@ fn xp_section(
         return;
     }
     for participant in xp {
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::hover());
+        // Clic droit : choisir la classe du personnage (`onXpContextMenu` du site).
+        let (row, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
+        if response.secondary_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                reattribution::open(
+                    ui.ctx(),
+                    reattribution::Request::Class {
+                        name: participant.name.clone(),
+                        pos,
+                    },
+                );
+            }
+        }
         let painter = ui.painter_at(row);
         let icon = Rect::from_center_size(
             egui::pos2(row.left() + 12.0 + SECTION_ICON / 2.0, row.center().y),
@@ -1743,7 +1756,7 @@ fn xp_section(
             .class_name
             .as_deref()
             .zip(ctx.portraits)
-            .and_then(|(class, atlas)| atlas.texture(class, overlay_engine::Gender::M, false))
+            .and_then(|(class, atlas)| atlas.texture(class, participant.gender, false))
         {
             painter.image(
                 texture.id(),
@@ -1842,6 +1855,8 @@ struct Column<'a> {
     metric: Metric,
     bar: Color32,
     fight_id: i64,
+    /// Tous les combattants du combat : à qui réattribuer un sort.
+    everyone: &'a [ParticipantRow],
     detail: &'a DetailState,
     /// En vue « Tour » : valeurs et sorts recalculés sur le tour affiché.
     turn_rows: Option<&'a TurnRows>,
@@ -1858,6 +1873,7 @@ fn participants_column(
         metric,
         bar,
         fight_id,
+        everyone,
         detail,
         turn_rows,
     }: Column<'_>,
@@ -1945,10 +1961,11 @@ fn participants_column(
             None => value != 0,
         };
         let open = has_detail && detail.open_participants.contains(&key);
+        // Un allié se clique aussi sans détail : son clic droit choisit sa classe.
         let mut response = ui.interact(
             row,
             ui.id().with(("historique.combattant", &key)),
-            if has_detail {
+            if has_detail || participant.is_ally {
                 Sense::click()
             } else {
                 Sense::hover()
@@ -1957,7 +1974,18 @@ fn participants_column(
         if has_detail {
             response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
-        if response.clicked() {
+        if participant.is_ally && response.secondary_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                reattribution::open(
+                    ui.ctx(),
+                    reattribution::Request::Class {
+                        name: participant.name.clone(),
+                        pos,
+                    },
+                );
+            }
+        }
+        if has_detail && response.clicked() {
             tracing::info!(
                 ">>> clic historique.combats.combattant {} ({})",
                 participant.name,
@@ -2009,7 +2037,7 @@ fn participants_column(
             .as_deref()
             .zip(ctx.portraits)
             .and_then(|(class, atlas)| {
-                atlas.texture(class, overlay_engine::Gender::M, participant.defeated)
+                atlas.texture(class, participant.gender, participant.defeated)
             });
         if let Some(texture) = portrait {
             painter.image(
@@ -2079,6 +2107,8 @@ fn participants_column(
                 participant,
                 spells,
                 metric != Metric::Armor,
+                // Seuls les dégâts se réattribuent (`statKind() === 'damage'` du site).
+                (metric == Metric::Damage).then_some((fight_id, everyone)),
                 ctx,
                 textures,
             );
@@ -2098,6 +2128,7 @@ fn paint_spells(
     caster: &ParticipantRow,
     spells: &[SpellLine],
     show_elements: bool,
+    reassign: Option<(i64, &[ParticipantRow])>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
 ) -> f32 {
@@ -2163,17 +2194,88 @@ fn paint_spells(
             egui::pos2(name_left, top),
             egui::pos2(x, top + SPELL_ROW - 2.0),
         );
-        let tint = tokens::OVERLAY_TEXT_MUTED;
+        let label = resolved.map_or(spell.spell.as_str(), |spell| spell.name);
+        // Clic droit : réattribuer ce sort à un autre combattant (`onSpellContextMenu`).
+        let mut tint = tokens::OVERLAY_TEXT_MUTED;
+        if let Some((fight_id, everyone)) = reassign {
+            let line = Rect::from_min_max(
+                egui::pos2(column.left() + 4.0, top),
+                egui::pos2(column.right(), top + SPELL_ROW - 2.0),
+            );
+            let response = ui
+                .interact(
+                    line,
+                    ui.id().with((
+                        "historique.sort",
+                        fight_id,
+                        &caster.name,
+                        caster.instance_index,
+                        &spell.spell,
+                    )),
+                    Sense::click(),
+                )
+                .on_hover_text("Clic droit pour réattribuer");
+            if response.hovered() {
+                tint = Color32::WHITE;
+            }
+            if response.secondary_clicked() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    reattribution::open(
+                        ui.ctx(),
+                        reattribution::Request::Spell {
+                            fight_id,
+                            spell: spell.spell.clone(),
+                            spell_label: label.to_string(),
+                            from: (caster.name.clone(), caster.instance_index),
+                            candidates: reassign_candidates(everyone, caster),
+                            pos,
+                        },
+                    );
+                }
+            }
+        }
         painter.with_clip_rect(name_rect).text(
             egui::pos2(name_left, center_y),
             Align2::LEFT_CENTER,
-            resolved.map_or(spell.spell.as_str(), |spell| spell.name),
+            label,
             text::label_font(ui.ctx(), 12.0),
             tint,
         );
         top += SPELL_ROW;
     }
     top
+}
+
+/// Les autres combattants de `everyone`, vers qui réattribuer un sort de `from` : rang `#i` dès
+/// que plusieurs partagent un nom (`displayName` du site).
+fn reassign_candidates(
+    everyone: &[ParticipantRow],
+    from: &ParticipantRow,
+) -> Vec<reattribution::Candidate> {
+    everyone
+        .iter()
+        .filter(|p| !(p.name == from.name && p.instance_index == from.instance_index))
+        .map(|p| {
+            let same = everyone.iter().filter(|other| other.name == p.name);
+            let label = if same.clone().count() > 1 {
+                let rank = 1 + same
+                    .filter(|other| other.instance_index < p.instance_index)
+                    .count();
+                format!("{} #{rank}", p.name)
+            } else {
+                p.name.clone()
+            };
+            reattribution::Candidate {
+                name: p.name.clone(),
+                instance_index: p.instance_index,
+                label,
+                is_ally: p.is_ally,
+                monster_id: p.monster_id,
+                class_name: p.class_name.clone(),
+                gender: p.gender,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2187,6 +2289,7 @@ mod tests {
             is_ally: ally,
             monster_id: None,
             class_name: None,
+            gender: overlay_engine::Gender::M,
             damage,
             heal: 0,
             armor: 0,

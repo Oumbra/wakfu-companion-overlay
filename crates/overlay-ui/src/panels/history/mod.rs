@@ -14,6 +14,7 @@ pub mod format;
 pub mod items;
 pub mod pactes;
 pub mod pager;
+pub mod reattribution;
 pub mod recap;
 
 use chrono::NaiveDate;
@@ -272,6 +273,8 @@ pub struct HistoryWindowState {
     pub pactes: pactes::PactesState,
     /// Le menu de correction d'un objet, s'il est ouvert.
     pub corrections: corrections::CorrectionState,
+    /// Le choix de la classe d'un allié ou du lanceur d'un sort, s'il est ouvert.
+    pub reattribution: reattribution::ReattributionState,
 }
 
 impl HistoryWindowState {
@@ -303,6 +306,8 @@ pub struct HistoryContext<'a> {
     pub dungeons: &'a DungeonIndex,
     /// Portraits de classe des alliés (vue Combats) ; `None` : icônes de monstre seulement.
     pub portraits: Option<&'a crate::portraits::PortraitAtlas>,
+    /// Bustes de classe (mode « grands portraits » du choix de classe) ; `None` : icônes seules.
+    pub avatars: Option<&'a crate::avatars::AvatarAtlas>,
     /// Icônes d'objets (wakassets, puis le CDN de l'overlay), partagées par le processus.
     pub remote_icons: &'a RemoteIconStore,
     /// Jour local courant (« Aujourd'hui », « Hier »…), fourni par l'hôte pour que les captures
@@ -559,6 +564,9 @@ pub fn show(
         HistoryTab::Pactes => pactes::show(ui, zones, &mut state.pactes, ctx, textures),
     });
     if corrections::show(ui, &mut state.corrections, ctx, textures) {
+        state.invalidate();
+    }
+    if reattribution::show(ui, &mut state.reattribution, ctx, textures) {
         state.invalidate();
     }
     outcome.close = chrome.close;

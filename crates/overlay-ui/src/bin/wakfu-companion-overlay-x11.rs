@@ -1368,6 +1368,8 @@ mod linux_main {
                 Arc::clone(&self.dungeons),
             ));
 
+            // Les bustes de classe : le mode « grands portraits » du choix de classe d'un allié.
+            let avatars = Some(AvatarAtlas::load(&gpu.egui_ctx));
             let overlay = OverlayWindow {
                 window,
                 gpu,
@@ -1375,7 +1377,7 @@ mod linux_main {
                 portraits,
                 combat_frame,
                 icons,
-                avatars: None,
+                avatars,
                 remote_icon_textures: RemoteIconTextures::default(),
                 combat_side: CombatSide::default(),
                 combat_metric: CombatMetric::default(),

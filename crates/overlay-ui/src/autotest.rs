@@ -216,6 +216,80 @@ pub fn history_scenario() -> Vec<Step> {
                 },
                 Step::Pause(Duration::from_secs(1)),
                 Step::Capture("combats-sorts"),
+                // Clic droit sur l'allié : le choix de sa classe, puis ses grands portraits ;
+                // refermé par un clic à côté, sans rien choisir.
+                Step::RightClick {
+                    x: 200.0,
+                    y: 383.0,
+                    label: "classe de l'allié",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Capture("combats-classe"),
+                Step::Click {
+                    x: 382.0,
+                    y: 408.0,
+                    label: "grands portraits",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Capture("combats-classe-portraits"),
+                Step::Click {
+                    x: 150.0,
+                    y: 400.0,
+                    label: "hors du menu",
+                },
+                // Clic droit sur son premier sort : à qui le réattribuer, alliés puis ennemis.
+                Step::RightClick {
+                    x: 200.0,
+                    y: 410.0,
+                    label: "flèche explosive",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Capture("combats-sort"),
+                Step::Click {
+                    x: 476.0,
+                    y: 435.0,
+                    label: "ennemis",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Capture("combats-sort-ennemis"),
+                Step::Click {
+                    x: 150.0,
+                    y: 400.0,
+                    label: "hors du menu",
+                },
+                // Pour de vrai, sur la copie de la base : la Flèche explosive passe à Ebenus
+                // Sagittarius (qui devient premier allié), puis ce dernier devient Iop féminin.
+                Step::RightClick {
+                    x: 200.0,
+                    y: 410.0,
+                    label: "flèche explosive",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Click {
+                    x: 300.0,
+                    y: 551.0,
+                    label: "ebenus sagittarius",
+                },
+                Step::Pause(Duration::from_secs(1)),
+                Step::Capture("combats-sort-reattribue"),
+                Step::RightClick {
+                    x: 200.0,
+                    y: 383.0,
+                    label: "classe du premier allié",
+                },
+                Step::Pause(Duration::from_millis(500)),
+                Step::Click {
+                    x: 442.0,
+                    y: 408.0,
+                    label: "féminin",
+                },
+                Step::Click {
+                    x: 228.0,
+                    y: 491.0,
+                    label: "iop",
+                },
+                Step::Pause(Duration::from_secs(1)),
+                Step::Capture("combats-classe-choisie"),
                 // La vue « Tour » du combat déplié.
                 Step::Click {
                     x: 591.0,
@@ -657,7 +731,7 @@ mod tests {
                 .iter()
                 .filter(|s| matches!(s, Step::Capture(_)))
                 .count(),
-            28
+            34
         );
     }
 

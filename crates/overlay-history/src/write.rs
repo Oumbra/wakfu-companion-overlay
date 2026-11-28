@@ -165,8 +165,12 @@ fn write_fight(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (fight_id, name, instance_index) DO UPDATE SET
             side = excluded.side, monster_id = excluded.monster_id,
-            class_name = excluded.class_name, damage = excluded.damage,
-            defeated = excluded.defeated, fled = excluded.fled, spells = excluded.spells,
+            class_name = excluded.class_name,
+            damage = CASE WHEN fight_participants.corrected = 0
+                THEN excluded.damage ELSE fight_participants.damage END,
+            defeated = excluded.defeated, fled = excluded.fled,
+            spells = CASE WHEN fight_participants.corrected = 0
+                THEN excluded.spells ELSE fight_participants.spells END,
             heal = excluded.heal, armor = excluded.armor, heal_spells = excluded.heal_spells,
             armor_spells = excluded.armor_spells, xp_gained = excluded.xp_gained",
     )?;

@@ -163,76 +163,40 @@ pub fn show(
     };
     let candidates = ctx.catalog.item_homonyms(&open.request.name).to_vec();
 
-    // Le menu ne déborde pas de la fenêtre (`updateDisplayPosition` du site).
-    let screen = ui.ctx().content_rect();
-    let size = ui
-        .ctx()
-        .memory(|memory| memory.area_rect(modal_id()))
-        .map_or(egui::vec2(WIDTH, 200.0), |rect| rect.size());
-    let pos = egui::pos2(
-        open.request
-            .pos
-            .x
-            .min(screen.right() - size.x - MARGIN)
-            .max(MARGIN),
-        open.request
-            .pos
-            .y
-            .min(screen.bottom() - size.y - MARGIN)
-            .max(MARGIN),
-    );
-    let frame = egui::Frame::new()
-        .fill(FILL)
-        .stroke(egui::Stroke::new(1.0, tokens::OVERLAY_ACCENT))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(10))
-        .shadow(egui::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(150),
-        });
     let mut chosen = None;
-    let response = egui::Modal::new(modal_id())
-        .area(
-            egui::Modal::default_area(modal_id())
-                .anchor(Align2::LEFT_TOP, pos.to_vec2() - screen.min.to_vec2()),
-        )
-        .backdrop_color(Color32::from_black_alpha(102))
-        .frame(frame)
-        .show(ui.ctx(), |ui| {
-            ui.set_width(WIDTH);
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-            title(ui);
-            ui.add_space(4.0);
-            if candidates.len() < 2 {
-                return;
+    let response = menu(modal_id(), open.request.pos, WIDTH).show(ui.ctx(), |ui| {
+        ui.set_width(WIDTH);
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
+        title(ui);
+        ui.add_space(4.0);
+        if candidates.len() < 2 {
+            return;
+        }
+        match &open.request.target {
+            Target::FightLoot { quantity, .. } | Target::TradeItem { quantity, .. } => {
+                quantity_row(ui, &mut open.quantity, (*quantity).max(1));
             }
-            match &open.request.target {
-                Target::FightLoot { quantity, .. } | Target::TradeItem { quantity, .. } => {
-                    quantity_row(ui, &mut open.quantity, (*quantity).max(1));
-                }
-                Target::Purchases(records) => {
-                    records_list(ui, records, &mut open.selected);
-                }
+            Target::Purchases(records) => {
+                records_list(ui, records, &mut open.selected);
             }
-            let has_selection = match &open.request.target {
-                Target::FightLoot { .. } | Target::TradeItem { .. } => true,
-                Target::Purchases(_) => !open.selected.is_empty(),
-            };
-            for &id in &candidates {
-                if candidate(
-                    ui,
-                    id,
-                    open.request.current_id,
-                    has_selection,
-                    ctx,
-                    textures,
-                ) {
-                    chosen = Some(id);
-                }
+        }
+        let has_selection = match &open.request.target {
+            Target::FightLoot { .. } | Target::TradeItem { .. } => true,
+            Target::Purchases(_) => !open.selected.is_empty(),
+        };
+        for &id in &candidates {
+            if candidate(
+                ui,
+                id,
+                open.request.current_id,
+                has_selection,
+                ctx,
+                textures,
+            ) {
+                chosen = Some(id);
             }
-        });
+        }
+    });
     let close = response.should_close() || response.backdrop_response.secondary_clicked();
     let mut changed = false;
     if let (Some(new_id), Some(store)) = (chosen, ctx.store) {
@@ -298,14 +262,69 @@ pub fn show(
 const WIDTH: f32 = 300.0;
 const MARGIN: f32 = 8.0;
 /// `--surface-raised`, `--surface-active`, `--border-strong`, `--text-bright`.
-const FILL: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
-const ACTIVE: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-const BORDER: Color32 = Color32::from_rgb(0x4D, 0x4D, 0x4D);
-const BRIGHT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
+pub(super) const FILL: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+pub(super) const ACTIVE: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
+pub(super) const BORDER: Color32 = Color32::from_rgb(0x4D, 0x4D, 0x4D);
+pub(super) const BRIGHT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
 const KAMA_GOLD: Color32 = Color32::from_rgb(255, 215, 0);
 
+/// Le cadre commun des menus de la fenêtre (`.item-picker`, `.class-picker`,
+/// `.damage-reassign-picker` du site) : modale sur fond assombri, ancrée en `wanted` (le pointeur)
+/// sans déborder de la fenêtre (`updateDisplayPosition`), bord bleu, ombre.
+pub(super) fn menu(id: egui::Id, wanted: egui::Pos2, width: f32) -> MenuModal {
+    MenuModal { id, wanted, width }
+}
+
+pub(super) struct MenuModal {
+    id: egui::Id,
+    wanted: egui::Pos2,
+    width: f32,
+}
+
+impl MenuModal {
+    pub(super) fn show<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::ModalResponse<R> {
+        let screen = ctx.content_rect();
+        let size = ctx
+            .memory(|memory| memory.area_rect(self.id))
+            .map_or(egui::vec2(self.width, 200.0), |rect| rect.size());
+        let pos = egui::pos2(
+            self.wanted
+                .x
+                .min(screen.right() - size.x - MARGIN)
+                .max(MARGIN),
+            self.wanted
+                .y
+                .min(screen.bottom() - size.y - MARGIN)
+                .max(MARGIN),
+        );
+        let frame = egui::Frame::new()
+            .fill(FILL)
+            .stroke(egui::Stroke::new(1.0, tokens::OVERLAY_ACCENT))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::same(10))
+            .shadow(egui::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_black_alpha(150),
+            });
+        egui::Modal::new(self.id)
+            .area(
+                egui::Modal::default_area(self.id)
+                    .anchor(Align2::LEFT_TOP, pos.to_vec2() - screen.min.to_vec2()),
+            )
+            .backdrop_color(Color32::from_black_alpha(102))
+            .frame(frame)
+            .show(ctx, add_contents)
+    }
+}
+
 /// Texte en capitales espacées.
-fn spaced_caps(
+pub(super) fn spaced_caps(
     ui: &Ui,
     label: &str,
     size: f32,

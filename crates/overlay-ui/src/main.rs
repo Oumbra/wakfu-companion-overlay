@@ -294,9 +294,10 @@ struct OverlayWindow {
     /// Icônes du switch Alliés/Ennemis + portrait générique d'ennemi — même remarque que
     /// `portraits` (une texture par fenêtre, coût négligeable).
     icons: UiIcons,
-    /// Les bustes de classe de l'onglet « Personnages » — **`Some` seulement pour la fenêtre
-    /// Options**, la seule qui les affiche (voir `overlay_ui::avatars`, doc de module) : 36 PNG
-    /// décodés et 1,8 Mo de textures par fenêtre de jeu seraient payés pour rien.
+    /// Les bustes de classe de l'onglet « Personnages » — **`Some` seulement pour les fenêtres
+    /// Options et Historique** (choix de la classe d'un allié), les seules qui les affichent (voir
+    /// `overlay_ui::avatars`, doc de module) : 36 PNG décodés et 1,8 Mo de textures par fenêtre
+    /// de jeu seraient payés pour rien.
     avatars: Option<AvatarAtlas>,
     /// Cache PAR FENÊTRE des icônes réelles d'objets/monstres déjà uploadées (voir
     /// `remote_icons::RemoteIconTextures`) — sans objet pour une fenêtre `Combat`.
@@ -1689,11 +1690,13 @@ impl App {
                 Arc::clone(&self.dungeons),
             ));
         }
+        // Les bustes de classe : le mode « grands portraits » du choix de classe d'un allié.
+        let avatars = Some(AvatarAtlas::load(&gpu.egui_ctx));
         let overlay = OverlayWindow {
             window,
             gpu,
             kind: OverlayKind::History,
-            avatars: None,
+            avatars,
             portraits,
             combat_frame,
             icons,

@@ -160,6 +160,17 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE trade_items ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0;
     ",
+    // Version 5 (2026-11-28) — classe d'un personnage choisie à la main (par nom, pour tous ses
+    // combats, comme `setManualClass` du site) et sort réattribué à un autre combattant : un
+    // combattant corrigé garde ses sorts et ses dégâts quand le log est relu.
+    "
+    CREATE TABLE class_overrides (
+        name TEXT PRIMARY KEY,
+        class_name TEXT NOT NULL,
+        gender TEXT NOT NULL CHECK (gender IN ('m', 'f'))
+    );
+    ALTER TABLE fight_participants ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// La version de schéma que ce binaire sait lire et écrire.

@@ -95,6 +95,7 @@ fn main() {
             catalog: &referentiel.catalog,
             dungeons: &referentiel.dungeons,
             portraits: None,
+            avatars: None,
             remote_icons: &remote_icons,
             today,
         };

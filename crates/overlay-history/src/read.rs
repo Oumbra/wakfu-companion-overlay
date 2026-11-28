@@ -11,6 +11,7 @@
 //! l'import écrit les pages du plus récent au plus ancien — l'ordre des id locaux est donc
 //! l'inverse de celui du serveur, et l'ordre affiché reste celui du site.
 
+use overlay_engine::Gender;
 use rusqlite::params;
 
 use crate::{HistoryError, HistoryStore};
@@ -65,7 +66,10 @@ pub struct ParticipantRow {
     pub instance_index: i64,
     pub is_ally: bool,
     pub monster_id: Option<i64>,
+    /// La classe choisie à la main pour ce nom (`class_overrides`), sinon celle du log.
     pub class_name: Option<String>,
+    /// Le sexe du portrait : celui choisi avec la classe, masculin sinon (le log ne le dit pas).
+    pub gender: Gender,
     pub damage: i64,
     pub heal: i64,
     pub armor: i64,
@@ -154,9 +158,13 @@ impl HistoryStore {
             .map(|(position, fight)| (fight.id, position))
             .collect();
         let mut stmt = self.conn.prepare_cached(
-            "SELECT fight_id, name, side, monster_id, class_name, damage, heal, armor, defeated,
-                fled, xp_gained, instance_index
-             FROM fight_participants ORDER BY fight_id, rowid",
+            "SELECT p.fight_id, p.name, p.side, p.monster_id,
+                CASE WHEN p.side = 'ally' THEN COALESCE(o.class_name, p.class_name)
+                    ELSE p.class_name END,
+                p.damage, p.heal, p.armor, p.defeated, p.fled, p.xp_gained, p.instance_index,
+                CASE WHEN p.side = 'ally' THEN o.gender END
+             FROM fight_participants p LEFT JOIN class_overrides o ON o.name = p.name
+             ORDER BY p.fight_id, p.rowid",
         )?;
         let mut rows = stmt.query(params![])?;
         while let Some(row) = rows.next()? {
@@ -173,6 +181,7 @@ impl HistoryStore {
                     fled: row.get(9)?,
                     xp_gained: row.get(10)?,
                     instance_index: row.get(11)?,
+                    gender: gender_of(row.get::<_, Option<String>>(12)?.as_deref()),
                 });
             }
         }
@@ -266,17 +275,28 @@ impl HistoryStore {
             .collect())
     }
 
-    /// La classe de chaque personnage allié déjà vu (`nom → classe`, la plus récente l'emporte) —
-    /// le portrait d'une ligne d'expérience du Récap, qui ne connaît que des noms
-    /// (`app-entity-icon` du site résout de même un nom en classe).
-    pub fn ally_classes(&self) -> Result<std::collections::HashMap<String, String>, HistoryError> {
+    /// La classe de chaque personnage allié déjà vu (`nom → (classe, sexe)`, la plus récente
+    /// l'emporte, une classe choisie à la main plus encore) — le portrait d'une ligne d'expérience
+    /// du Récap, qui ne connaît que des noms (`app-entity-icon` du site résout de même un nom en
+    /// classe).
+    pub fn ally_classes(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (String, Gender)>, HistoryError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT name, class_name FROM fight_participants
-             WHERE side = 'ally' AND class_name IS NOT NULL ORDER BY rowid",
+            "SELECT name, class_name, NULL FROM fight_participants
+             WHERE side = 'ally' AND class_name IS NOT NULL
+             UNION ALL
+             SELECT name, class_name, gender FROM class_overrides",
         )?;
         let rows = stmt
             .query_map(params![], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        gender_of(row.get::<_, Option<String>>(2)?.as_deref()),
+                    ),
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows.into_iter().collect())
@@ -394,6 +414,15 @@ impl HistoryStore {
             }
         }
         Ok(pacts)
+    }
+}
+
+/// `'f'` : féminin ; tout le reste, masculin.
+fn gender_of(value: Option<&str>) -> Gender {
+    if value == Some("f") {
+        Gender::F
+    } else {
+        Gender::M
     }
 }
 

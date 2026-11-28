@@ -543,4 +543,14 @@ ds_icons! {
         /// Entité inconnue (`icons/icon-unknown-entity.png`, 15 × 13) — vignette de la ligne
         /// « Autres » du Récap (`unknown-entity-236e6908.png` du site, rogné à son encre).
         UnknownEntity => "icon-unknown-entity", couleur;
+
+        /// Grille de quatre carrés au trait (`icons/icon-grid-squares.png`, 14 × 12) — case
+        /// « Petites icônes » du choix de classe du site (`class-picker`, trait 2), rastérisée à
+        /// 16 px le 2026-11-28. À ne pas confondre avec [`DsIcon::Grid`], la grille de points du
+        /// jeu.
+        GridSquares => "icon-grid-squares", libre;
+
+        /// Buste au trait (`icons/icon-person.png`, 12 × 12) — case « Grands portraits » du même
+        /// switch, même traitement.
+        Person => "icon-person", libre;
 }

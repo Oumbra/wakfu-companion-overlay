@@ -6,9 +6,16 @@
 //! Une ligne corrigée porte `corrected = 1` : relire le même `wakfu.log` ne l'écrase plus (voir
 //! `write`). Une ligne d'objets vidée par une correction reste en base à quantité nulle plutôt que
 //! d'être supprimée — sinon la relecture du log la recréerait — et les lectures l'ignorent.
+//!
+//! Même principe pour les combattants : la **classe** d'un personnage se choisit à la main
+//! (`setManualClass` du site, par nom, pour tous ses combats : table `class_overrides`, appliquée
+//! à la lecture) et un **sort** passe d'un combattant à un autre (`reassignSpell` : le log ne dit
+//! jamais quelle instance a lancé une attaque quand plusieurs combattants partagent un nom).
 
+use overlay_engine::Gender;
 use rusqlite::types::ToSql;
 use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
+use serde_json::{Map, Value};
 
 use crate::{HistoryError, HistoryStore};
 
@@ -80,6 +87,95 @@ impl HistoryStore {
         )?;
         tx.commit()?;
         Ok(moved)
+    }
+
+    /// Donne au personnage `name` la classe `class_name` (clé de `CLASS_PORTRAIT_ORDER`) et le
+    /// sexe `gender`, pour tous ses combats passés et à venir.
+    pub fn set_class_override(
+        &self,
+        name: &str,
+        class_name: &str,
+        gender: Gender,
+    ) -> Result<(), HistoryError> {
+        self.conn.execute(
+            "INSERT INTO class_overrides (name, class_name, gender) VALUES (?1, ?2, ?3)
+             ON CONFLICT (name) DO UPDATE SET
+                class_name = excluded.class_name, gender = excluded.gender",
+            params![
+                name,
+                class_name,
+                match gender {
+                    Gender::F => "f",
+                    Gender::M => "m",
+                }
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Passe le sort `spell` (ses dégâts, par élément et par tour) du combattant `from` au
+    /// combattant `to` du combat `fight_id` — `(nom, rang de l'instance)`. Il rejoint le sort du
+    /// même nom si `to` en a déjà un (`reassignHistoricalSpell` du site), et les dégâts des deux
+    /// combattants suivent. Rend `false` si l'un des deux ou le sort est introuvable.
+    pub fn reassign_spell(
+        &self,
+        fight_id: i64,
+        spell: &str,
+        from: (&str, i64),
+        to: (&str, i64),
+    ) -> Result<bool, HistoryError> {
+        if from == to {
+            return Ok(false);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let read = |who: (&str, i64)| -> Result<Option<Vec<Value>>, HistoryError> {
+            let json: Option<String> = tx
+                .query_row(
+                    "SELECT spells FROM fight_participants
+                     WHERE fight_id = ?1 AND name = ?2 AND instance_index = ?3",
+                    params![fight_id, who.0, who.1],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(json.map(|json| match serde_json::from_str(&json) {
+                Ok(Value::Array(spells)) => spells,
+                _ => Vec::new(),
+            }))
+        };
+        let (Some(mut source), Some(mut target)) = (read(from)?, read(to)?) else {
+            return Ok(false);
+        };
+        let Some(position) = source
+            .iter()
+            .position(|line| line.get("spell").and_then(Value::as_str) == Some(spell))
+        else {
+            return Ok(false);
+        };
+        let moved = source.remove(position);
+        let amount = number(moved.get("total"));
+        match target
+            .iter_mut()
+            .find(|line| line.get("spell").and_then(Value::as_str) == Some(spell))
+        {
+            Some(existing) => merge_spell(existing, &moved),
+            None => target.push(moved),
+        }
+        for (who, spells, delta) in [(from, &source, -amount), (to, &target, amount)] {
+            tx.execute(
+                "UPDATE fight_participants
+                 SET spells = ?4, damage = damage + ?5, corrected = 1
+                 WHERE fight_id = ?1 AND name = ?2 AND instance_index = ?3",
+                params![
+                    fight_id,
+                    who.0,
+                    who.1,
+                    Value::Array(spells.clone()).to_string(),
+                    delta
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Passe les achats `ids` sur l'objet `new_id`, chacun en bloc avec sa quantité et son coût
@@ -210,6 +306,74 @@ fn reassign_lines(
         }
     }
     Ok(moved)
+}
+
+/// Un nombre du JSON des sorts (entier, ou flottant arrondi), 0 sinon.
+fn number(value: Option<&Value>) -> i64 {
+    value
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|v| v.round() as i64)))
+        .unwrap_or(0)
+}
+
+/// Ajoute `byElement` de `from` à celui de `into`.
+fn add_elements(into: &mut Map<String, Value>, from: Option<&Value>) {
+    let Some(from) = from.and_then(Value::as_object) else {
+        return;
+    };
+    let elements = into
+        .entry("byElement")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !elements.is_object() {
+        *elements = Value::Object(Map::new());
+    }
+    let elements = elements
+        .as_object_mut()
+        .expect("objet posé juste au-dessus");
+    for (element, amount) in from {
+        let sum = number(elements.get(element)) + number(Some(amount));
+        elements.insert(element.clone(), Value::from(sum));
+    }
+}
+
+/// Fusionne le sort `moved` dans `existing` (même nom) : total, éléments, et tour par tour.
+fn merge_spell(existing: &mut Value, moved: &Value) {
+    let Some(into) = existing.as_object_mut() else {
+        return;
+    };
+    let total = number(into.get("total")) + number(moved.get("total"));
+    into.insert("total".to_string(), Value::from(total));
+    add_elements(into, moved.get("byElement"));
+    let moved_turns = moved
+        .get("byTurn")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if moved_turns.is_empty() {
+        return;
+    }
+    let turns = into
+        .entry("byTurn")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !turns.is_array() {
+        *turns = Value::Array(Vec::new());
+    }
+    let turns = turns.as_array_mut().expect("tableau posé juste au-dessus");
+    for moved_turn in moved_turns {
+        let turn = number(moved_turn.get("turn"));
+        match turns
+            .iter_mut()
+            .find(|existing| number(existing.get("turn")) == turn)
+            .and_then(Value::as_object_mut)
+        {
+            Some(existing) => {
+                let total = number(existing.get("total")) + number(moved_turn.get("total"));
+                existing.insert("total".to_string(), Value::from(total));
+                add_elements(existing, moved_turn.get("byElement"));
+            }
+            None => turns.push(moved_turn),
+        }
+    }
+    turns.sort_by_key(|turn| number(turn.get("turn")));
 }
 
 /// Les valeurs de `owner`, puis `extra` : les paramètres d'une requête de [`reassign_lines`].
