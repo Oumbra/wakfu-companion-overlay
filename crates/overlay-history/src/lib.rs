@@ -18,7 +18,9 @@
 
 mod account;
 mod correct;
+mod delete;
 pub use correct::TradeSide;
+pub use delete::EntryKind;
 mod derive;
 pub mod import;
 pub mod read;

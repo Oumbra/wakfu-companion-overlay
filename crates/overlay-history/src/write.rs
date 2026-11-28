@@ -48,6 +48,25 @@ pub(crate) fn record_events(
 ) -> rusqlite::Result<Vec<i64>> {
     let mut touched_fights = Vec::new();
     for event in events {
+        // Supprimée à la main (`delete`) : jamais recréée, ni par sa signature, ni par sa clé de
+        // compte.
+        let (table, kind) = match &event.payload {
+            HistoryPayload::Fight(_) => ("fights", "fight"),
+            HistoryPayload::Purchase(_) => ("purchases", "purchase"),
+            HistoryPayload::Trade(_) => ("trades", "trade"),
+            HistoryPayload::PactExtraction(_) => ("pact_extractions", "pact"),
+        };
+        if crate::delete::is_deleted(tx, table, &event.signature)?
+            || match uid {
+                Some(uid) => {
+                    crate::delete::is_deleted(tx, table, &client_key(uid, kind, &event.signature))?
+                }
+                None => false,
+            }
+        {
+            report.skipped += 1;
+            continue;
+        }
         match &event.payload {
             HistoryPayload::Fight(fight) => {
                 match write_fight(tx, &event.signature, fight, uid, report)? {
