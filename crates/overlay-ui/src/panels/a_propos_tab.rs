@@ -291,17 +291,6 @@ pub const SECTIONS: &[Section] = &[
 /// « Supprimer les données locales » ([`PURGE_INFO`]).
 pub const VOS_DONNEES_TITLE: &str = "Vos données";
 
-/// Le bloc d'alerte qui précède le bouton « Supprimer les données locales » — ce que « tout »
-/// recouvre, et ce qui reste (le compte, sur le site). Sorti en constante pour être vérifiable
-/// par un test, comme les blocs de [`SECTIONS`].
-///
-/// **Sous « Vos données » depuis le 2026-09-21** (demande utilisateur : « déplace le bloc
-/// d'information "Supprimer les données locales" et son bouton associé en dessous de la section
-/// "Vos données" »). Il fermait jusque-là la section « Compte » de l'onglet « Paramètres », à
-/// côté de « Se déconnecter » — mais ce n'est pas un réglage de compte : c'est le droit à
-/// l'effacement (RGPD art. 17, constat C5 de `docs/analyse-rgpd.md`), et le bloc qui dit ce
-/// que l'overlay conserve sur la machine est ici. Le geste et son explication se lisent au même
-/// endroit.
 /// Ce que dit le bloc « Récupérer mon historique en ligne » avant tout clic (2026-11-28, voir
 /// `history_recovery`) — jusqu'à la fin de la période d'import, en janvier 2027.
 pub const RECOVERY_INFO: &str = "Jusqu'en janvier 2027, récupérez sur cet ordinateur l'historique \
@@ -340,13 +329,31 @@ fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, Inf
     }
 }
 
+/// Le bloc d'alerte qui précède le bouton « Supprimer les données locales » — ce que « tout »
+/// recouvre, et ce qui ne se retrouve pas. Sorti en constante pour être vérifiable
+/// par un test, comme les blocs de [`SECTIONS`].
+///
+/// **Sous « Vos données » depuis le 2026-09-21** (demande utilisateur : « déplace le bloc
+/// d'information "Supprimer les données locales" et son bouton associé en dessous de la section
+/// "Vos données" »). Il fermait jusque-là la section « Compte » de l'onglet « Paramètres », à
+/// côté de « Se déconnecter » — mais ce n'est pas un réglage de compte : c'est le droit à
+/// l'effacement (RGPD art. 17, constat C5 de `docs/analyse-rgpd.md`), et le bloc qui dit ce
+/// que l'overlay conserve sur la machine est ici. Le geste et son explication se lisent au même
+/// endroit.
+///
+/// **L'historique local en tête de liste depuis le 2026-11-28** : il vit dans le dossier de données
+/// (`history.sqlite3`), que l'effacement emporte, et le site — qui en gardait une copie — s'arrête
+/// après la période d'import. L'ancienne fin (« votre compte et son historique, eux, restent sur
+/// le site ») n'était plus vraie.
 pub const PURGE_INFO: &str = "« Supprimer les données locales » efface de cet ordinateur ce que \
-                              l'overlay y a écrit : réglages, combats en cours, file d'envoi, \
-                              gabarits de tour, journaux, caches, session enregistrée, \
-                              inscription au démarrage de l'ordinateur et entrées du registre \
-                              (Windows). L'overlay se ferme ensuite, et repart comme une \
-                              installation neuve — votre compte et son historique, eux, restent \
-                              sur le site.";
+                              l'overlay y a écrit : votre historique (combats, achats, échanges, \
+                              pactes), réglages, combats en cours, file d'envoi, gabarits de \
+                              tour, journaux, caches, session enregistrée, inscription au \
+                              démarrage de l'ordinateur et entrées du registre (Windows). \
+                              L'overlay se ferme ensuite et repart comme une installation neuve. \
+                              L'historique effacé ne se retrouve pas : seul celui encore \
+                              enregistré sur votre compte en ligne peut être récupéré, jusqu'en \
+                              janvier 2027.";
 
 /// **Ce qu'efface « Se déconnecter »** (2026-09-25, audit des textes contre le code) — partagé par
 /// la section « Compte » de la fenêtre Options, celle de la Carte et la confirmation de la Carte.
