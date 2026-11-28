@@ -422,13 +422,9 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
   élément et par tour). Un combattant corrigé garde ses sorts et ses dégâts quand le log est relu.
   La classe choisie ne vaut que pour la fenêtre d'historique : le panneau Combat en direct garde
   le roster et la détection.
-- **Suivre un ennemi** (`overlay_engine::watch_requests`) : clic droit sur un ennemi du détail
-  d'un combat, comme `addWatchedEnemy` du site (le site a retiré « Suivre » du menu du butin : seul
-  l'ennemi reste). La fenêtre d'historique n'a pas de moteur ; elle dépose la demande dans
-  `suivi-demandes.json`, à côté de la base, et le thread moteur de l'overlay la reprend au plus une
-  fois par seconde, **après** l'application de la liste du compte (qui l'écraserait sinon) : ajout
-  en mode incrémental, doublon ignoré (même id, sinon même nom). Overlay fermé : la demande attend
-  son prochain démarrage. Un avis bref confirme l'ajout dans la fenêtre.
+- **Pas de « Suivre » depuis l'historique** (décision du 2026-11-28) : le clic droit du site sur
+  un ennemi (`addWatchedEnemy`) n'est pas repris. Une première version, retirée à la demande de
+  l'utilisateur, passait la demande à l'overlay par un fichier du dossier de données.
 - **Trois portes** (décision du 2026-11-28) : entrée « Historique » de la zone de notification,
   bouton du carré de contrôle du suivi et son raccourci `Ctrl+Shift+S`. Ce bouton et ce raccourci
   ouvraient le site, qui ne servait qu'à consulter l'historique : ils ouvrent désormais la fenêtre
