@@ -239,16 +239,16 @@ politique de confidentialité du site. L'essentiel :
   récupérées à l'Hôtel des ventes, échanges avec le nom du partenaire, extractions de pacte), vos
   personnages, votre Suivi, vos alertes et vos recherches de chat restent sur la machine.
   `wakfu.log` n'est jamais téléversé.
-- **La connexion à un compte `wakfu-companion.com`**, jusqu'en janvier 2027, ne sert qu'à
-  récupérer l'historique et les réglages que le site gardait ; l'overlay signale ensuite au site
-  que la récupération est faite.
+- **Aucun compte n'est nécessaire.** Jusqu'en janvier 2027, le bouton « Récupérer mon historique
+  en ligne » (Options › À propos) ouvre une connexion à votre compte `wakfu-companion.com` le temps
+  de recopier l'historique et les réglages que le site gardait ; l'overlay signale au site que la
+  récupération est faite, puis ferme la session. Aucune session n'est conservée ; celle qu'une
+  version antérieure aurait laissée est terminée de la même façon au lancement.
 - **Les autres connexions** : GitHub, à chaque lancement (vérification de mise à jour, sans
   identifiant) et pour les icônes du jeu pas encore en cache.
-- **Ce qui reste sur la machine** : historique, configuration et réglages, jeton de session
-  (trousseau du système quand il existe), combats en cours, journaux techniques (14 derniers jours
-  d'utilisation), caches, et quelques entrées de registre sous Windows. Se déconnecter efface la
-  session, les combats en cours, l'image des noms et le contenu des journaux ; le bouton
-  « Supprimer les données locales » efface tout le reste.
+- **Ce qui reste sur la machine** : historique, configuration et réglages, combats en cours,
+  journaux techniques (14 derniers jours d'utilisation), caches, et quelques entrées de registre
+  sous Windows. Le bouton « Supprimer les données locales » efface tout.
 
 ## Licence
 

@@ -14,6 +14,19 @@ du dépôt `wakfu-companion` (section 8 pour le reliquat issu de l'overlay).
 | --- | --- | --- | --- |
 | — | Optionnel, écarté le 2026-09-18 : `--purge-local-data` en ligne de commande ; à rouvrir seulement si un désinstalleur arrive | C5 | — |
 
+## Mis à jour le 2026-11-29 (plus de connexion persistante)
+
+L'overlay démarre sans compte et ne garde aucune session (`docs/plan-historique-local.md` §9.2).
+Conséquences sur les constats clos :
+
+| Constat | Ce qui change |
+| --- | --- |
+| C4 | La ligne d'acceptation sous « Se connecter » a disparu avec l'écran ; « Vos données » dit que l'overlay fonctionne sans compte et ce que fait le bouton « Récupérer mon historique en ligne » |
+| C5 | Plus de portée « déconnexion » ni de rotation du jeton : chaque connexion (bouton de récupération, session d'une version antérieure retrouvée au démarrage) se termine par `DELETE /api/v1/auth/native/session` et l'effacement du jeton. « Supprimer les données locales » reste, et révoque côté serveur un jeton qui subsisterait |
+| C6, C8 | Plus de vidage des journaux ni de `turn-templates/` « à la déconnexion » : il n'y a plus de déconnexion ; « Supprimer les données locales » les efface toujours |
+| C7 | Plus d'avis « session conservée en clair » dans les Options : aucune session n'est conservée. Le fichier de repli en `0600` reste le temps d'une fin de session antérieure |
+| C22 | Caduc : `DISCONNECT_INFO` est retiré avec la déconnexion |
+
 ## Fait le 2026-09-25 (audit des textes contre le code)
 
 Relecture de chaque phrase de « À propos », des écrans de connexion et de déconnexion, du README
@@ -63,10 +76,10 @@ déploiement » ci-dessous sont retirées et le lien de l'en-tête vise `main`.
 - C2 : §10 du plan d'architecture réécrit.
 - C3 : autocomplétion retirée, `fight-*.json` purgés à la fermeture du jeu, file de synchro vidée à
   la déconnexion et sans écriture hors compte.
-- C4 : section « Vos données » dans « À propos », ligne d'acceptation sous « Se connecter »,
-  licence MIT.
-- C5 : purge à la déconnexion, bouton « Supprimer les données locales », appel de
-  `DELETE /api/v1/auth/native/session` et rotation du jeton au démarrage passé 7 jours.
+- C4 : section « Vos données » dans « À propos », licence MIT (la ligne d'acceptation sous
+  « Se connecter » a disparu avec l'écran le 2026-11-29).
+- C5 : bouton « Supprimer les données locales », appel de `DELETE /api/v1/auth/native/session` à
+  la fin de chaque connexion ; plus de session persistante depuis le 2026-11-29.
 - C6 : plus rien de personnel au niveau `info`, plafond de 16 Mio/jour, « Journal détaillé »
   décoché par défaut, journaux vidés à la déconnexion.
 - C8 : `turn-templates/` effacé à la déconnexion et par le bouton.

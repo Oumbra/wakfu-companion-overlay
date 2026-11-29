@@ -527,16 +527,17 @@ hasard, l'overlay de façon stable (premier ennemi dans l'ordre du log). Écart 
 
 ## 9. Retrait du compte et de la connexion
 
-En deux temps (décision du mainteneur, 2026-11-29) : le site se réduit à une page de présentation,
-aux pages légales et à `/pair` ; la période d'import dure **jusqu'en janvier 2027**. Côté overlay,
-on retire tout de suite ce qui est mort, et on garde l'appairage et l'import jusqu'à la fin de la
-période.
+En trois temps (décisions du mainteneur, 2026-11-29) : le site se réduit à une page de
+présentation, aux pages légales et à `/pair` ; la période d'import dure **jusqu'en janvier 2027**.
+Côté overlay, on retire d'abord ce qui est mort (§9.1), puis, le même jour, la porte de connexion et
+la connexion persistante (§9.2) ; l'appairage et l'import restent jusqu'à la fin de la période
+(§9.3).
 
 ### 9.1 Fait le 2026-11-29 — retrait du mort
 
 | Zone | Retiré | Gardé |
 | --- | --- | --- |
-| `overlay-sync` | `queue.rs` (file d'envoi SQLite) et `rusqlite` ; les `PATCH /api/v1/settings` (`patch_settings`, `patch_roster`, `patch_profile`, `patch_chat_filters`, `patch_watchlist`) ; `AccountSettings`/`fetch_settings` ; la lecture de `Retry-After` | `pairing.rs`, `token_store.rs` (`keyring`), rotation et suppression de la session native, `GET /api/v1/auth/me`, lecture paginée des quatre historiques, `POST /api/v1/history/imported`, mise à jour signée, icônes |
+| `overlay-sync` | `queue.rs` (file d'envoi SQLite) et `rusqlite` ; les `PATCH /api/v1/settings` (`patch_settings`, `patch_roster`, `patch_profile`, `patch_chat_filters`, `patch_watchlist`) ; `AccountSettings`/`fetch_settings` ; la lecture de `Retry-After` | `pairing.rs`, `token_store.rs` (`keyring`), suppression de la session native, `GET /api/v1/auth/me`, lecture paginée des quatre historiques, `POST /api/v1/history/imported`, mise à jour signée, icônes |
 | `overlay-ui` | Le thread Sync (`spawn_sync_thread`, `SyncCommand`) ; les écritures au compte à la validation des onglets Personnages, Alertes et Chat ; la relecture du compte à l'ouverture des Options et au rafraîchissement ; `AuthCommand::SessionExpired` | Le thread Auth (appairage, validation du jeton, rotation, déconnexion), l'import automatique, la porte de connexion des deux hôtes |
 | Moteur | `RosterPatch`/`patch_against`, `*_patch_entry`, le suivi « à répliquer » de la liste suivie (`dirty`, `drain_pending_sync`, `drain_watchlist_sync`), `HistoryEventKind::endpoint_path` | — |
 | `local_data.rs` | `watchlist-counts.json` ne fait plus partie d'`OnDisconnect` ; `sync-queue.sqlite3` (et `-wal`, `-shm`) est supprimé au démarrage, ce qu'il retenait étant déjà dans `history.sqlite3` | `OnDisconnect` (jeton, combats en cours, image des noms, journal), `Everything` |
@@ -560,25 +561,57 @@ un 404 enregistre les valeurs par défaut, toute autre erreur réessaie à la co
 - Les anciens overlays envoient encore `POST /api/v1/history/*` et `PATCH /api/v1/settings` tant
   qu'ils ne sont pas à jour : ces routes peuvent répondre une erreur, l'historique est déjà local.
 
-**Appels restants vers `wakfu-companion.com`** : `POST /api/v1/auth/native/pair` et `poll`,
-`POST`/`DELETE /api/v1/auth/native/session`, `GET /api/v1/auth/me`,
-`GET /api/v1/history/{fights,purchases,trades,pacts}`, `POST /api/v1/history/imported`,
-`GET /api/v1/settings` (une fois par poste) ; la page `/pair?code=` ouverte dans le navigateur.
+**Non retiré ce jour-là** : la connexion persistante et la porte de connexion — fait dans la
+foulée, voir §9.2.
+
+### 9.2 Fait le 2026-11-29 — plus de porte de connexion ni de connexion persistante
+
+Décision du mainteneur, le même jour, sans attendre janvier 2027 : l'overlay démarre sans compte
+et ne garde aucune session.
+
+| Zone | Retiré | Gardé |
+| --- | --- | --- |
+| `overlay-ui` — démarrage | La porte de connexion des deux hôtes : la Carte ne montre plus que le démarrage (référentiel, rattrapage de `wakfu.log`, vérification et téléchargement d'une mise à jour), l'écran de mise à jour manuelle et ses volets « Paramètres » et « À propos » ; les overlays de jeu s'ouvrent dès la fin du démarrage | La Carte, son écran de chargement et ses volets |
+| `overlay-ui` — compte | Le thread Auth (`spawn_auth_thread`, `AuthStatus`, `AuthCommand`, `AuthFailure`, `UserEvent::AuthStatusChanged`) ; les écrans « non connecté », appairage, erreur, « Connecté » et la confirmation de déconnexion de la Carte ; la section « Compte » des Options (bouton « Se déconnecter », avis du jeton en clair) ; les états « aucun compte lié » des onglets Alertes et Chat ; `EngineCommand::Disconnect` | Le bouton « Récupérer mon historique en ligne » (`history_recovery`), seule connexion restante |
+| `overlay-ui` — fin de session | — | `background::spawn_legacy_session_thread` : un jeton laissé dans le trousseau par une version antérieure déclenche en arrière-plan la recopie unique des réglages, l'import, `POST /api/v1/history/imported`, puis `DELETE /api/v1/auth/native/session` et l'effacement du jeton. Un échec garde le jeton et réessaie au lancement suivant, sans rien bloquer |
+| `engine_thread.rs` | L'attente systématique de la connexion avant d'ingérer `wakfu.log` | L'attente seulement si une session antérieure existe et que `local-settings.json` manque (`EngineHandles::await_account_settings`), bornée à 20 s (`ACCOUNT_SETTINGS_WAIT`) ; `EngineCommand::AccountReady` devient `AccountSettings` |
+| `overlay-sync` | La rotation du jeton (`rotate_native_session`, `RotatedSession`, `POST /api/v1/auth/native/session`), `token_store::token_age`, `token_file_in_use`, `token_file_location` | `pairing.rs`, `token_store.rs` et `keyring` (le jeton ne vit que le temps d'un import), `delete_native_session` |
+| `local_data.rs` | La portée `OnDisconnect` (`Scope`, `truncate_logs`), `has_user_data` et son horodatage de démarrage (`build_info::mark_process_start`, `config::config_path`) | « Supprimer les données locales », dans la fenêtre Options |
+| Textes | Toute mention d'un compte obligatoire, de « connecté / non connecté » et de « Se déconnecter » ; « Vos données » dit que l'overlay fonctionne sans compte et que la session du bouton de récupération est fermée à la fin | Liens vers `/privacy-policy` et `/terms-of-service` |
+
+**Premier lancement de cette version** :
+
+- **Sans jeton dans le trousseau** (nouvel utilisateur, ou session déjà terminée) : écran de
+  chargement le temps du démarrage et de la vérification de mise à jour, puis les fenêtres de
+  l'overlay. Aucun appel à `wakfu-companion.com`.
+- **Avec un jeton** (utilisateur déjà connecté) : même affichage ; en arrière-plan,
+  `GET /api/v1/auth/me`, puis `GET /api/v1/settings` si `local-settings.json` n'existe pas, les
+  quatre `GET /api/v1/history/*` si l'import n'est pas noté fait, `POST /api/v1/history/imported`
+  s'il n'est pas noté envoyé, et enfin `DELETE /api/v1/auth/native/session` et l'effacement du
+  jeton. Un 401/403 sur `auth/me` efface le jeton aussitôt (session déjà morte) ; toute autre
+  panne garde le jeton pour le lancement suivant. L'ingestion de `wakfu.log` attend la recopie
+  des réglages au plus 20 s, et seulement si `local-settings.json` manque.
+
+**Appels restants vers `wakfu-companion.com`** :
+
+| Appel | Quand |
+| --- | --- |
+| `POST /api/v1/auth/native/pair`, puis `POST /api/v1/auth/native/poll` | Clic sur « Récupérer mon historique en ligne » ; la page `/pair?code=` s'ouvre dans le navigateur |
+| `GET /api/v1/auth/me` | Après l'appairage du bouton ; au démarrage s'il reste un jeton d'une version antérieure |
+| `GET /api/v1/settings` | Dans ces deux cas, une seule fois par poste, tant que `local-settings.json` n'existe pas |
+| `GET /api/v1/history/{fights,purchases,trades,pacts}` | Bouton : toujours ; jeton antérieur : si l'import n'est pas noté fait |
+| `POST /api/v1/history/imported` | Après un import complet (bouton) ; jeton antérieur : s'il n'a pas déjà été envoyé |
+| `DELETE /api/v1/auth/native/session` | À la fin de chaque récupération et de chaque fin de session antérieure ; avant « Supprimer les données locales » s'il reste un jeton |
+
 La mise à jour et les icônes passent par GitHub.
 
-**Non retiré, et pourquoi** : la connexion persistante et la porte de connexion. Dans les deux
-hôtes, l'overlay ne s'affiche qu'avec un compte connecté ; la retirer, c'est refaire le démarrage
-(`panels/login.rs`, écran de chargement réduit à la mise à jour, captures), c'est-à-dire le §9.2,
-pas du code mort.
-
-### 9.2 Reste à faire après la période d'import (janvier 2027)
-
+### 9.3 Reste à faire après la période d'import (janvier 2027)
 | Zone | Contenu retiré |
 | --- | --- |
 | `overlay-sync` | `pairing.rs`, `token_store.rs`, l'authentification de `client.rs` (dont `fetch_account_settings_data`) ; le crate se réduit à la mise à jour signée et au téléchargement d'icônes |
-| `overlay-ui` | `panels/login.rs` (connexion, appairage ; l'écran de chargement ne survit que pour le téléchargement et la vérification d'une nouvelle version — décision du 2026-11-27 —, le démarrage ouvre directement les fenêtres overlay), le thread Auth de `background.rs` et l'import automatique, `AccountReady`/`AccountSettingsImport` et l'ingestion différée d'`engine_thread.rs`, les branches compte de `main.rs`, du binaire X11, de `render_content.rs`, d'`options_modal.rs` (l'onglet « À propos » de la modale reste : décision du 2026-11-27) |
-| `local_data.rs` | Le périmètre `OnDisconnect` disparaît ; `Everything` reste |
-| Textes | « Vos données » et la carte ne parlent plus de la période d'import |
+| `overlay-ui` | `history_recovery.rs` et son bouton, `spawn_legacy_session_thread` et l'import de `background.rs`, `AccountSettings`/`AccountSettingsImport` et l'ingestion différée d'`engine_thread.rs` (l'onglet « À propos » de la modale reste : décision du 2026-11-27) |
+| `local_data.rs` | `revoke_server_session` |
+| Textes | « Vos données » ne parle plus de la période d'import |
 | Dépendances | `keyring` (et `secret-service` sous Linux) |
 | Build | `overlay-sync/build.rs` (base d'API par profil), `WAKFU_COMPANION_API_URL` |
 
@@ -622,7 +655,7 @@ pas du code mort.
 | **1 — Stockage** ✅ | `history.sqlite3`, écriture depuis le moteur, recalcul runs de donjon et type de combat | Rejeu 10× du même log : aucun doublon ✅ ; totaux identiques au site sur un même log : vérifiés contre le moteur, la comparaison avec le site se fait sur un import réel (phase 2) |
 | **2 — Import** ✅ | Import de l'historique en ligne, automatique à la connexion ; bouton et progression dans la fenêtre (phase 3) | Historique d'un compte réel importé ✅ (1 562 entrées, 4,6 s, 3,2 Mo), totaux et lignes identiques au site ✅ |
 | **3 — Fenêtre** | Fenêtre application, 5 composants, vues Récap / Combats / Achats / Échanges / Pactes, Windows et X11 | Parité fonctionnelle avec le site sur le périmètre §3.1 ; captures de référence |
-| **4 — Nettoyage** | Retrait du mort ✅ (§9.1, 2026-11-29) ; retrait compte et connexion après la période d'import (§9.2), du multilingue du catalogue, mise à jour de `plan-architecture.md` | Plus aucun appel à `wakfu-companion.com` hors liens ouverts dans le navigateur |
+| **4 — Nettoyage** | Retrait du mort ✅ (§9.1, 2026-11-29) ; porte de connexion et connexion persistante ✅ (§9.2, 2026-11-29) ; appairage et import après la période d'import (§9.3), du multilingue du catalogue, mise à jour de `plan-architecture.md` | Plus aucun appel à `wakfu-companion.com` hors liens ouverts dans le navigateur |
 | **5 — Site** | Page statique, pages légales réécrites, arrêt des Functions (sauf téléchargement) et de Neon | Coût d'hébergement nul hors domaine |
 | Plus tard | Sauvegarde chiffrée (§11) | — |
 
