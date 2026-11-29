@@ -12,7 +12,7 @@ embarqués depuis le 2026-11-27 (`overlay_engine::referentiel`, `docs/plan-histo
 | --- | --- |
 | `pairing.rs` | `pair_and_wait(on_started)` : `POST /api/v1/auth/native/pair`, affiche le code (callback `on_started`, appelé avant tout sondage), ouvre le navigateur par défaut (`open`, best-effort), sonde `POST /api/v1/auth/native/poll` toutes les ~3 s jusqu'à confirmation/expiration. |
 | `token_store.rs` | `save_token`/`load_token`/`clear_token` — trousseau OS (`keyring`) en priorité, repli fichier `0600` explicite (jamais silencieux, `tracing::warn!`) sous le dossier de données de l'app (`directories::ProjectDirs`) si aucun trousseau n'est disponible. |
-| `client.rs` | Le temps de la période d'import (jusqu'en janvier 2027) : `fetch_account_id(token)` (`GET /api/v1/auth/me`, valide le jeton), `fetch_history_page` (les quatre `GET /api/v1/history/*`), `mark_history_imported` (`POST /api/v1/history/imported`), `fetch_account_settings_data(token)` (`GET /api/v1/settings`, une fois par poste, pour remplir `local-settings.json`), suppression de la session native (`DELETE /api/v1/auth/native/session`, fin de chaque connexion). La rotation du jeton a été retirée le 2026-11-29 avec la connexion persistante. Plus aucune écriture de réglages ni d'historique depuis le 2026-11-29. `icon_urls(paths)` : les URL d'une icône, wakassets (`vertylo.github.io/wakassets`) puis CDN de l'overlay (`oumbra.github.io/wakfu-companion-overlay`, dossier `cdn/` publié par `pages.yml`). `fetch_public_bytes(url)` : octets bruts d'une URL publique, sans authentification. Origine de l'API configurable (`WAKFU_COMPANION_API_URL`, repli sur **`claude-dev.wakfu-companion.com`** — voir la note ci-dessous, pas la prod) ; les icônes ne passent jamais par cette origine. |
+| `client.rs` | Le temps de la période d'import (jusqu'en janvier 2027) : `fetch_account_id(token)` (`GET /api/v1/auth/me`, valide le jeton), `fetch_history_page` (les quatre `GET /api/v1/history/*`), `mark_history_imported` (`POST /api/v1/history/imported`), `fetch_account_settings_data(token)` (`GET /api/v1/settings`, une fois par poste, pour remplir `local-settings.json`), suppression de la session native (`DELETE /api/v1/auth/native/session`, fin de chaque connexion). La rotation du jeton a été retirée le 2026-11-29 avec la connexion persistante. Plus aucune écriture de réglages ni d'historique depuis le 2026-11-29. `icon_urls(paths)` : les URL d'une icône, wakassets (`vertylo.github.io/wakassets`) puis CDN de l'overlay (`oumbra.github.io/wakfu-companion-overlay`, dossier `cdn/` publié par `pages.yml`). `fetch_public_bytes(url)` : octets bruts d'une URL publique, sans authentification. Origine de l'API configurable (`WAKFU_COMPANION_API_URL`, repli sur la prod pour tous les profils — voir la note ci-dessous) ; les icônes ne passent jamais par cette origine. |
 | `icon_cache.rs` | Cache disque des icônes (un PNG par genre et `gfx_id`, jamais d'expiration — le contenu d'un `gfx_id` donné ne change pas). |
 
 ## Pourquoi `ureq` plutôt que `reqwest`+`tokio`
@@ -22,13 +22,14 @@ son propre thread (`overlay-ui` le spawn dédié, jamais le thread Engine ni le 
 jamais sur un chemin chaud. La file d'envoi (L5) a tourné sur `ureq` aussi, puis a été retirée le
 2026-11-29 : `reqwest`+`tokio` n'a jamais été nécessaire.
 
-## ⚠️ Repli par défaut sur le domaine DEV, pas la prod
+## Origine de l'API : la prod pour tous les profils
 
-`DEFAULT_BASE_URL` (`client.rs`) pointe vers `claude-dev.wakfu-companion.com` — retour utilisateur
-2026-09-01 : les routes d'appairage natif (`/api/v1/auth/native/*`) ne sont pas encore déployées en
-prod à ce stade (confirmé : `POST /api/v1/auth/native/pair` renvoie 405 sur `wakfu-companion.com`,
-200 sur le domaine dev). À repointer vers `wakfu-companion.com` dès que l'appairage natif y est
-déployé, avant toute release réelle de l'overlay.
+`DEFAULT_BASE_URL` (`client.rs`) vaut `https://wakfu-companion.com` quel que soit le profil de
+compilation (2026-11-29). Avant, un `build.rs` faisait viser le déploiement dev
+(`claude-dev.wakfu-companion.com`) à tout exe hors Release ; ce déploiement a été retiré avec les
+previews du site. Pour essayer contre une base locale, poser `WAKFU_COMPANION_API_URL`
+(`http://localhost:8788`, `npm start` du dépôt `wakfu-companion`). Sans surcharge, une récupération
+d'historique lancée depuis un exe de debug marque le vrai compte comme récupéré.
 
 ## Ce qui manque volontairement ici
 
