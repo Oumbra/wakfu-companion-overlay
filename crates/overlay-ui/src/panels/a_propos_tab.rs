@@ -31,8 +31,9 @@
 //! 2. **« Conditions d'utilisation de Wakfu »** — ce que l'overlay fait et ne fait pas vis-à-vis du
 //!    client de jeu, ce que les CGU d'Ankama en disent, et à qui revient l'appréciation du risque
 //!    (au joueur : c'est son compte). Lien : les CGU sur wakfu.com.
-//! 3. **« Vos données »** — ce qui est lu, ce qui part au compte et à quels tiers, ce qui reste
-//!    sur la machine et où, comment exercer ses droits. Liens : politique de confidentialité et
+//! 3. **« Vos données »** — ce qui est lu, ce qui reste sur le poste, ce que le bouton de
+//!    récupération lit au compte le temps de la période d'import, à quels tiers l'overlay parle,
+//!    ce qui reste sur la machine et où, comment exercer ses droits. Liens : politique de confidentialité et
 //!    conditions d'utilisation du service, sur le site.
 //!
 //! Les textes sont ceux de [`SECTIONS`] — des constantes, pour que le contenu se relise et se
@@ -79,27 +80,33 @@ pub const WAKFU_TERMS_URL: &str = "https://www.wakfu.com/fr/cgu";
 /// Adresse de contact du service — celle des mentions légales du site.
 pub const CONTACT_EMAIL: &str = "contact@wakfu-companion.com";
 
-/// Le site — la même origine que l'API (`overlay_sync::client::base_url`), donc prod pour un
-/// binaire de Release et le déploiement dev pour tout autre profil : un lien de l'overlay ouvre
-/// le site auquel il parle, jamais un autre.
+/// Le site public — toujours la production, quel que soit le profil de compilation.
+///
+/// Jusqu'au 2026-11-29, c'était l'origine de l'API (`overlay_sync::client::base_url`), pour qu'un
+/// exe de preview ouvre le site de preview. Ce déploiement a été retiré ce jour-là (le site n'a
+/// plus qu'une branche, `main`, servie en production) : un exe hors Release ouvrait une adresse
+/// morte. Les pages légales n'existent qu'ici.
+pub const SITE_URL: &str = "https://wakfu-companion.com";
+
 pub fn site_url() -> String {
-    overlay_sync::client::base_url()
-        .trim_end_matches('/')
-        .to_string()
+    SITE_URL.to_string()
 }
 
-/// La politique de confidentialité du service. Le chemin sans préfixe de langue
-/// (`/privacy-policy`) est celui que le site redirige vers la langue du visiteur
-/// (`app.routes.ts`, dépôt `wakfu-companion`) ; il est servi en lien direct par le `_redirects`
-/// de Cloudflare Pages.
+/// Les mentions légales du service (éditeur, hébergeur, propriété intellectuelle) — page
+/// `/legal-notice` du site (dépôt `wakfu-companion`, `features/legal`). Le site est en français
+/// seulement depuis le 2026-11-29 : plus de préfixe de langue.
+pub fn legal_notice_url() -> String {
+    format!("{SITE_URL}/legal-notice")
+}
+
+/// La politique de confidentialité du service — page `/privacy-policy` du site.
 pub fn privacy_policy_url() -> String {
-    format!("{}/privacy-policy", site_url())
+    format!("{SITE_URL}/privacy-policy")
 }
 
-/// Les conditions générales d'utilisation du service — même mécanique que
-/// [`privacy_policy_url`].
+/// Les conditions d'utilisation du service — page `/terms-of-service` du site.
 pub fn terms_of_service_url() -> String {
-    format!("{}/terms-of-service", site_url())
+    format!("{SITE_URL}/terms-of-service")
 }
 
 /// Un bloc d'information d'une section : son texte et son ton.
@@ -127,6 +134,7 @@ const fn alert(text: &'static str) -> InfoBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
     Site,
+    LegalNotice,
     Source,
     WakfuTerms,
     PrivacyPolicy,
@@ -137,6 +145,7 @@ impl Link {
     pub fn label(self) -> &'static str {
         match self {
             Link::Site => "Site web",
+            Link::LegalNotice => "Mentions légales",
             Link::Source => "Code source",
             Link::WakfuTerms => "CGU de Wakfu",
             Link::PrivacyPolicy => "Politique de confidentialité",
@@ -147,6 +156,7 @@ impl Link {
     pub fn tooltip(self) -> &'static str {
         match self {
             Link::Site => "Ouvrir wakfu-companion.com dans le navigateur",
+            Link::LegalNotice => "Ouvrir les mentions légales du service dans le navigateur",
             Link::Source => "Ouvrir le dépôt GitHub de l'overlay dans le navigateur",
             Link::WakfuTerms => {
                 "Ouvrir les Conditions Générales d'Utilisation d'Ankama sur wakfu.com"
@@ -163,6 +173,7 @@ impl Link {
     pub fn url(self) -> String {
         match self {
             Link::Site => site_url(),
+            Link::LegalNotice => legal_notice_url(),
             Link::Source => SOURCE_URL.to_string(),
             Link::WakfuTerms => WAKFU_TERMS_URL.to_string(),
             Link::PrivacyPolicy => privacy_policy_url(),
@@ -173,6 +184,7 @@ impl Link {
     fn log_name(self) -> &'static str {
         match self {
             Link::Site => "a-propos-lien-site",
+            Link::LegalNotice => "a-propos-lien-mentions",
             Link::Source => "a-propos-lien-source",
             Link::WakfuTerms => "a-propos-lien-cgu-wakfu",
             Link::PrivacyPolicy => "a-propos-lien-confidentialite",
@@ -210,7 +222,7 @@ pub const SECTIONS: &[Section] = &[
                  illustrer ; tout contenu lui appartenant est retiré sur simple demande de sa part.",
             ),
         ],
-        links: &[Link::Site, Link::Source],
+        links: &[Link::Site, Link::LegalNotice, Link::Source],
     },
     Section {
         title: "Conditions d'utilisation de Wakfu",
@@ -248,39 +260,43 @@ pub const SECTIONS: &[Section] = &[
                  connaît ni votre e-mail, ni votre mot de passe.",
             ),
             info(
-                "Une fois un compte appairé, l'overlay envoie à wakfu-companion.com ce que le \
-                 site enregistrerait à votre place : vos combats (pour chaque participant : nom, \
-                 classe, dégâts, soins, armure et sorts ; pour le combat : durée, butin, \
-                 expérience, kamas et serveur), vos achats et vos ventes récupérées à l'Hôtel \
-                 des ventes, vos échanges (avec le nom du partenaire), vos extractions de pacte, \
-                 vos personnages, votre Suivi, vos alertes et vos recherches de chat. Ce que \
-                 wakfu.log contient déjà au lancement part au moment de l'appairage. Avant \
-                 l'appairage, seule la liste publique des serveurs de jeu est demandée, sans \
-                 rien qui vous concerne.",
+                "Tout ce que l'overlay enregistre reste sur cet ordinateur : vos combats (pour \
+                 chaque participant : nom, classe, dégâts, soins, armure et sorts ; pour le \
+                 combat : durée, butin, expérience, kamas et serveur), vos achats et vos ventes \
+                 récupérées à l'Hôtel des ventes, vos échanges (avec le nom du partenaire), vos \
+                 extractions de pacte, vos personnages, votre Suivi, vos alertes et vos recherches \
+                 de chat. Rien de tout cela n'est envoyé à wakfu-companion.com.",
             ),
             info(
-                "Un seul service tiers est contacté : GitHub, à chaque lancement, pour vérifier \
-                 s'il existe une nouvelle version — il voit votre adresse IP, comme tout site \
-                 consulté, sans identifiant ni numéro de version. Les icônes d'objets, de \
-                 monstres et de sorts sont servies par wakfu-companion.com.",
+                "L'overlay fonctionne sans compte. Jusqu'en janvier 2027, le bouton « Récupérer \
+                 mon historique en ligne », ci-dessous, ouvre une connexion à votre compte Wakfu \
+                 Companion le temps de recopier sur cet ordinateur l'historique et les réglages \
+                 que le site gardait : l'overlay les lit, signale au site que la récupération est \
+                 faite, puis ferme la session. Aucune session n'est conservée et rien d'autre \
+                 n'est envoyé.",
             ),
             info(
-                "Sur cet ordinateur, l'overlay conserve sa configuration, le jeton de session \
-                 (dans le trousseau du système quand il en existe un), les combats en cours, la \
-                 file d'envoi, un journal technique de vos 14 derniers jours d'utilisation, ses \
-                 caches et, si la notification de tour est active, l'image du nom de vos \
-                 personnages — sous %APPDATA% (Windows) ou ~/.config et ~/.local/share (Linux). \
-                 Sous Windows, il inscrit aussi dans le registre ce qu'il faut à ses \
-                 notifications. Se déconnecter efface le jeton — ici, et sur le serveur si la \
-                 connexion le permet —, les combats en cours, l'historique pas encore envoyé, \
-                 les compteurs de suivi, l'image des noms et le contenu du journal ; « Supprimer \
-                 les données locales », ci-dessous, efface tout le reste puis ferme l'overlay.",
+                "Un seul service tiers est contacté : GitHub. À chaque lancement, github.com, \
+                 pour vérifier s'il existe une nouvelle version et la télécharger ; pour une \
+                 image du jeu pas encore en cache, le projet communautaire wakassets puis, à \
+                 défaut, le CDN de l'overlay, tous deux hébergés par GitHub Pages. GitHub voit \
+                 votre adresse IP et les images demandées, comme tout site consulté, sans \
+                 identifiant ni numéro de version.",
             ),
             info(
-                "Vos droits d'accès, de rectification, d'effacement et de portabilité s'exercent \
-                 depuis la page « Mon compte » du site (export et suppression du compte) ou par \
-                 courriel à contact@wakfu-companion.com. La politique de confidentialité et les \
-                 conditions d'utilisation du service détaillent le reste.",
+                "Sur cet ordinateur, l'overlay conserve votre historique, sa configuration et vos \
+                 réglages, les combats en cours, un journal technique de vos 14 derniers jours \
+                 d'utilisation, ses caches et, si la notification de tour est active, l'image du \
+                 nom de vos personnages — sous %APPDATA% (Windows) ou ~/.config et ~/.local/share \
+                 (Linux). Sous Windows, il inscrit aussi dans le registre ce qu'il faut à ses \
+                 notifications. « Supprimer les données locales », ci-dessous, efface tout puis \
+                 ferme l'overlay.",
+            ),
+            info(
+                "Pour les données encore conservées par le site, vos droits d'accès, de \
+                 rectification, d'effacement et de portabilité s'exercent par courriel à \
+                 contact@wakfu-companion.com. La politique de confidentialité et les conditions \
+                 d'utilisation du service détaillent le reste.",
             ),
         ],
         links: &[Link::PrivacyPolicy, Link::TermsOfService],
@@ -295,8 +311,8 @@ pub const VOS_DONNEES_TITLE: &str = "Vos données";
 /// `history_recovery`) — jusqu'à la fin de la période d'import, en janvier 2027.
 pub const RECOVERY_INFO: &str = "Jusqu'en janvier 2027, récupérez sur cet ordinateur l'historique \
                                  enregistré sur votre compte en ligne : combats, achats, échanges \
-                                 et pactes. La connexion se fait dans votre navigateur ; rien \
-                                 n'est doublé si vous recommencez.";
+                                 et pactes. La connexion se fait dans votre navigateur et se \
+                                 ferme à la fin ; rien n'est doublé si vous recommencez.";
 
 /// Le texte et le ton du bloc de récupération pour `state`.
 fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, InfoTone) {
@@ -335,8 +351,8 @@ fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, Inf
 ///
 /// **Sous « Vos données » depuis le 2026-09-21** (demande utilisateur : « déplace le bloc
 /// d'information "Supprimer les données locales" et son bouton associé en dessous de la section
-/// "Vos données" »). Il fermait jusque-là la section « Compte » de l'onglet « Paramètres », à
-/// côté de « Se déconnecter » — mais ce n'est pas un réglage de compte : c'est le droit à
+/// "Vos données" »). Il fermait jusque-là la section « Compte » de l'onglet « Paramètres »
+/// (retirée le 2026-11-29) — mais ce n'est pas un réglage de compte : c'est le droit à
 /// l'effacement (RGPD art. 17, constat C5 de `docs/analyse-rgpd.md`), et le bloc qui dit ce
 /// que l'overlay conserve sur la machine est ici. Le geste et son explication se lisent au même
 /// endroit.
@@ -347,24 +363,13 @@ fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, Inf
 /// le site ») n'était plus vraie.
 pub const PURGE_INFO: &str = "« Supprimer les données locales » efface de cet ordinateur ce que \
                               l'overlay y a écrit : votre historique (combats, achats, échanges, \
-                              pactes), réglages, combats en cours, file d'envoi, gabarits de \
-                              tour, journaux, caches, session enregistrée, inscription au \
-                              démarrage de l'ordinateur et entrées du registre (Windows). \
+                              pactes), réglages, compteurs de suivi, combats en cours, gabarits de \
+                              tour, journaux, caches, inscription au démarrage de \
+                              l'ordinateur et entrées du registre (Windows). \
                               L'overlay se ferme ensuite et repart comme une installation neuve. \
                               L'historique effacé ne se retrouve pas : seul celui encore \
                               enregistré sur votre compte en ligne peut être récupéré, jusqu'en \
                               janvier 2027.";
-
-/// **Ce qu'efface « Se déconnecter »** (2026-09-25, audit des textes contre le code) — partagé par
-/// la section « Compte » de la fenêtre Options, celle de la Carte et la confirmation de la Carte.
-/// Ces textes ne parlaient que de la session, alors que la déconnexion vide aussi la file d'envoi
-/// (`background.rs`, `SyncCommand::Deactivate`) : l'historique pas encore transmis est perdu, et
-/// c'est la seule conséquence qu'on ne rattrape pas en se reconnectant. Même liste que le bloc
-/// « Sur cet ordinateur » de [`SECTIONS`] (`local_data::purge`, `Scope::OnDisconnect`).
-pub const DISCONNECT_INFO: &str = "Se déconnecter efface la session enregistrée — ici, et sur le \
-                                   serveur si la connexion le permet —, les combats en cours, \
-                                   l'historique pas encore envoyé, les compteurs de suivi, \
-                                   l'image des noms et le contenu du journal.";
 
 /// Titre de la première section — celle sous laquelle se peint [`copyright_notice`].
 pub const WAKFU_COMPANION_TITLE: &str = "Wakfu Companion";
@@ -400,7 +405,7 @@ pub const FROZEN_COPYRIGHT_YEAR: i32 = 2026;
 pub fn api_override_notice(api_override: Option<&str>) -> Option<String> {
     api_override.map(|origin| {
         format!(
-            "Cet overlay n'envoie pas ses données à wakfu-companion.com mais à {origin} : \
+            "Cet overlay ne se connecte pas à wakfu-companion.com mais à {origin} : \
              l'origine du serveur est surchargée par la variable d'environnement \
              WAKFU_COMPANION_API_URL. Si vous ne l'avez pas posée vous-même, retirez-la."
         )
@@ -941,26 +946,29 @@ mod tests {
         assert_eq!(tone, design::InfoTone::Alert);
     }
 
-    /// Les liens du service partent de la même origine que l'API — un binaire de Release ouvre la
-    /// prod, un binaire de dev le déploiement dev, jamais l'inverse — et visent les chemins sans
-    /// préfixe de langue que le site redirige (voir `privacy_policy_url`).
+    /// Les liens du service visent toujours le site de production, quel que soit le profil (le
+    /// déploiement de preview n'existe plus depuis le 2026-11-29), sur les trois pages légales
+    /// que le pied du site liste aussi.
     #[test]
-    fn les_liens_du_service_suivent_l_origine_de_l_api() {
-        let origine = overlay_sync::client::base_url();
-        let origine = origine.trim_end_matches('/');
-        assert_eq!(Link::Site.url(), origine);
+    fn les_liens_du_service_visent_le_site_de_production() {
+        assert_eq!(Link::Site.url(), "https://wakfu-companion.com");
+        assert_eq!(
+            Link::LegalNotice.url(),
+            "https://wakfu-companion.com/legal-notice"
+        );
         assert_eq!(
             Link::PrivacyPolicy.url(),
-            format!("{origine}/privacy-policy")
+            "https://wakfu-companion.com/privacy-policy"
         );
         assert_eq!(
             Link::TermsOfService.url(),
-            format!("{origine}/terms-of-service")
+            "https://wakfu-companion.com/terms-of-service"
         );
         assert_eq!(Link::Source.url(), SOURCE_URL);
         assert_eq!(Link::WakfuTerms.url(), WAKFU_TERMS_URL);
         for link in [
             Link::Site,
+            Link::LegalNotice,
             Link::Source,
             Link::WakfuTerms,
             Link::PrivacyPolicy,
@@ -1024,9 +1032,9 @@ mod tests {
         assert!(texte.contains("WAKFU est une marque d'Ankama"));
         assert!(texte.contains(CONTACT_EMAIL));
         assert!(texte.contains("jamais téléversé"));
-        // Les quatre types d'historique envoyés au compte (`overlay_engine::HistoryEventKind`),
-        // tous nommés : la liste se lit comme exhaustive, elle doit l'être (2026-09-21).
-        // Le Suivi et les ventes récupérées à l'Hôtel des ventes partent aussi (2026-09-25).
+        // Les quatre types d'historique enregistrés (`overlay_engine::HistoryEventKind`), tous
+        // nommés : la liste se lit comme exhaustive, elle doit l'être (2026-09-21). Le Suivi et
+        // les ventes récupérées à l'Hôtel des ventes aussi (2026-09-25).
         for flux in [
             "vos combats",
             "vos achats",
@@ -1045,19 +1053,28 @@ mod tests {
             .collect();
         assert_eq!(alertes.len(), 1);
         assert!(alertes[0].text.contains("votre seule responsabilité"));
+        // Plus rien ne part au site (2026-11-29) : le texte le dit, et ne promet plus une page
+        // « Mon compte » que le site n'a plus.
+        assert!(texte.contains("Rien de tout cela n'est envoyé à wakfu-companion.com"));
+        assert!(!texte.contains("Mon compte"));
+        assert!(!texte.contains("file d'envoi"));
     }
 
-    /// La déconnexion vide la file d'envoi : le texte partagé doit le dire, et le bloc « Sur cet
-    /// ordinateur » aussi (2026-09-25).
+    /// L'overlay ne garde plus de session (2026-11-29) : aucun texte ne parle plus de se
+    /// déconnecter, d'un jeton conservé, ni d'historique « pas encore envoyé ».
     #[test]
-    fn la_deconnexion_annonce_la_perte_de_l_historique_non_envoye() {
-        assert!(DISCONNECT_INFO.contains("l'historique pas encore envoyé"));
+    fn aucun_texte_ne_parle_d_une_session_conservee() {
         let texte: String = SECTIONS
             .iter()
             .flat_map(|s| s.blocks.iter().map(|b| b.text))
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(texte.contains("l'historique pas encore envoyé"));
+        for bloc in [texte.as_str(), PURGE_INFO, RECOVERY_INFO] {
+            assert!(!bloc.contains("pas encore envoyé"), "{bloc}");
+            assert!(!bloc.contains("déconnect"), "{bloc}");
+            assert!(!bloc.contains("jeton"), "{bloc}");
+        }
+        assert!(texte.contains("Aucune session n'est conservée"));
         assert!(PURGE_INFO.contains("inscription au démarrage"));
     }
 }

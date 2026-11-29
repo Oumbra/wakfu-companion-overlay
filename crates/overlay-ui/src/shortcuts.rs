@@ -58,8 +58,7 @@
 //!
 //! **Toutes les actions ne sont pas câblées sur les deux OS** : le binaire Linux
 //! (`bin/wakfu-companion-overlay-x11.rs`) n'enregistre que les actions de
-//! [`ShortcutAction::LINUX_SUPPORTED`] (voir sa doc de module : pas de thread Auth/Catalogue ni de
-//! compte lié). Les autres restent personnalisables et persistées, simplement inertes là-bas.
+//! [`ShortcutAction::LINUX_SUPPORTED`] (voir sa doc de module). Les autres restent personnalisables et persistées, simplement inertes là-bas.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

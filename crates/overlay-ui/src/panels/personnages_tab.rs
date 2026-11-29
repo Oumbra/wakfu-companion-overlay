@@ -9,9 +9,9 @@
 //!
 //! Il édite un **brouillon** du roster du compte ([`overlay_engine::Roster`]), comme les trois
 //! autres onglets de liste : rien n'est écrit tant que « Valider » n'a pas été cliqué, et
-//! « Annuler » abandonne tout (voir `panels::options_modal`). La validation n'envoie au compte
-//! que l'écart avec le roster connu (`Roster::patch_against`, `overlay_sync::client::patch_roster`)
-//! — d'où la forme fidèle du brouillon, `id`/`isDefault` compris, expliquée dans
+//! « Annuler » abandonne tout (voir `panels::options_modal`). La validation remet le roster au
+//! thread Engine, qui l'enregistre dans les réglages locaux (`overlay_engine::local_settings`) —
+//! la forme fidèle du brouillon, `id`/`isDefault` compris, est expliquée dans
 //! `overlay_engine::roster`.
 //!
 //! ## Les règles de l'écran
@@ -174,8 +174,8 @@ fn class_index(class_name: &str) -> Option<usize> {
 // -------------------------------------------------------------------------------------------
 
 /// Le brouillon est-il là ? Mêmes cas que `ChatAvailability`, pour la même raison : le roster
-/// descend du compte. Pas de variante « sans compte » — l'overlay ne s'utilise pas déconnecté
-/// (décision du 2026-09-13), et la maquette a retiré cet état le 2026-09-16.
+/// est publié par le thread Engine depuis les réglages locaux. Pas de variante « sans compte »
+/// (retirée de la maquette le 2026-09-16) : depuis le 2026-11-29 l'overlay n'en a plus.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum PersonnagesAvailability {
     #[default]

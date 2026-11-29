@@ -28,8 +28,8 @@ pub(crate) const KEYED_TABLES: [(&str, &str); 4] = [
     ("pact_extractions", "pact"),
 ];
 
-/// Même calcul que `overlay_sync::client_key` et que le site (`HistoryEventService`) — vérifié
-/// par un test d'égalité.
+/// Même calcul que le site (`HistoryEventService`) et que l'ancienne file d'envoi — vérifié par
+/// des valeurs figées (`tests::import`).
 pub fn client_key(uid: &str, kind: &str, signature: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(uid.as_bytes());

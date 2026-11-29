@@ -67,15 +67,20 @@ fn fight_key(store: &HistoryStore) -> String {
         .unwrap()
 }
 
+/// `sha256(uid|type|signature)` en hexadécimal minuscule — la formule du site
+/// (`HistoryEventService`) et de l'ancienne file d'envoi, retirée le 2026-11-29 : valeurs figées
+/// pour qu'un écart ne passe pas inaperçu.
 #[test]
-fn la_cle_du_site_est_celle_de_la_file_d_envoi() {
+fn la_cle_du_site_est_sha256_de_uid_type_signature() {
+    assert_eq!(HistoryEventKind::Fight.as_str(), "fight");
+    assert_eq!(HistoryEventKind::Pact.as_str(), "pact");
     assert_eq!(
-        client_key(UID, "fight", "10:01:00,000|3|won"),
-        overlay_sync::client_key(UID, HistoryEventKind::Fight, "10:01:00,000|3|won")
+        client_key(UID, HistoryEventKind::Fight.as_str(), "10:01:00,000|3|won"),
+        "a85a1ba0c96a9c024dcd20fb37116ca393d8e5709706d665ba0b197a9452b9f2"
     );
     assert_eq!(
-        client_key(UID, "pact", "x"),
-        overlay_sync::client_key(UID, HistoryEventKind::Pact, "x")
+        client_key(UID, HistoryEventKind::Pact.as_str(), "x"),
+        "e013969c372bf1e2324b90166dfb07a8f752a47bea525c292716386217458142"
     );
 }
 

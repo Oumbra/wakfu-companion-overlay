@@ -1,46 +1,33 @@
-//! **Fenêtre de connexion** (2026-09-14, §9.1 undecies du plan) — la première interface de
-//! l'overlay, et la seule tant qu'aucun compte n'est lié.
+//! **La Carte** (2026-09-14, §9.1 undecies du plan) — la fenêtre logicielle de l'overlay, à côté
+//! des overlays posés sur le jeu.
 //!
 //! Elle reproduit la maquette validée par l'utilisateur (direction « Fidèle au web », révisée en
 //! quatre passes) : une carte de 400 px sur fond noir translucide, le logo du site, le titre
 //! « WAKFU COMPANION » dans l'accent cyan du site suivi d'« OVERLAY » en italique gris, le badge
 //! « beta » en haut à droite, un séparateur gravé (ligne sombre puis claire), un corps aligné à
 //! gauche, et le numéro de version en pied, en bas à droite, au style du badge « beta ». Un
-//! **anneau lumineux tourne en permanence** autour de la carte — gris translucide au repos, cyan
-//! pendant l'appairage, rouge en erreur : la fenêtre est toujours vivante.
+//! **anneau lumineux tourne en permanence** autour de la carte — bleu au repos, arc-en-ciel quand
+//! une mise à jour travaille, rouge en erreur : la fenêtre est toujours vivante.
 //!
-//! Quatre états — l'écran de chargement, puis trois calqués sur [`AuthStatus`] — **plus l'écran
-//! de mise à jour** (2026-09-18, [`paint_manual_update`]), qui n'a rien à voir avec le compte :
-//! l'entrée « Mise à jour » du menu de la zone de notification ouvre CETTE fenêtre
-//! ([`LoginState::manual_update`]), rouage compris, pour que la recherche se voie au lieu de
-//! courir en silence — et elle vit alors à côté des overlays de jeu, seule exception à « compte
-//! lié = pas de fenêtre de connexion ».
+//! **Plus de compte depuis le 2026-11-29** (`docs/plan-historique-local.md` §9) : l'overlay
+//! démarre sans connexion, et les écrans « non connecté », appairage, erreur de connexion,
+//! « Connecté » et la confirmation de déconnexion ont disparu. La Carte montre :
 //!
-//! Les états du compte :
-//!
-//! - **chargement** ([`LoginState::loading`], et `Connecting`) : la même carte, avec le rouage du
-//!   jeu (`design::loader`) centré dans le corps et rien d'autre. C'est **la toute première
-//!   image de l'overlay** : elle masque tout le démarrage — catalogue, référentiels, rattrapage
-//!   de `wakfu.log`, vérification du jeton stocké et récupération des réglages du compte (voir
-//!   `crate::startup`) — et ne cède la place qu'à l'overlay (compte lié) ou à l'écran suivant ;
-//! - **non connecté** (`Disconnected { failure: None }`) : « Vous n'êtes pas connecté » + « Se
-//!   connecter », et dessous la ligne d'acceptation — « En vous connectant, vous acceptez » les
-//!   conditions d'utilisation et la politique de confidentialité du service, nommées sans lien
-//!   depuis le 2026-09-22 (née le 2026-09-18, constat C4 de `docs/analyse-rgpd.md` :
-//!   l'information des personnes se donne avant le geste) ;
-//! - **appairage** (`PairingStarted`) : le code en grand, le compte à rebours, « Copier le code »,
-//!   « Rouvrir la page », et le lien « Annuler l'appairage » ;
-//! - **erreur** (`Disconnected { failure: Some(_) }`) : « Connexion impossible », le titre court de
-//!   l'échec, le détail technique, « Réessayer » et « Copier le détail » (pour le support) ;
+//! - **le démarrage** ([`LoginState::loading`]) : le rouage du jeu (`design::loader`) centré dans
+//!   le corps, et sous lui l'avancement d'une mise à jour qui se télécharge. Elle masque les
+//!   chargements initiaux — référentiel, rattrapage de `wakfu.log`, vérification de mise à jour
+//!   (voir `crate::startup`) — puis cède la place aux overlays ;
+//! - **la mise à jour obligatoire en échec** ([`paint_update_required`]), seule issue
+//!   « Réessayer » ;
+//! - **l'écran de mise à jour** demandé depuis la zone de notification ([`paint_manual_update`],
+//!   [`LoginState::manual_update`]) ;
+//! - **les volets « Paramètres » et « À propos »** ([`CardPanel`]), ouverts depuis son pied ou
+//!   depuis la zone de notification quand aucun jeu n'est lancé.
 //!
 //! **Palette du site, pas du jeu.** C'est un choix délibéré et validé : cette fenêtre n'est pas un
-//! overlay posé sur le jeu mais une fenêtre logicielle classique, la porte d'entrée du compte
-//! Wakfu Companion — elle reprend donc l'en-tête du site (`app-header.component`, accent
+//! overlay posé sur le jeu mais une fenêtre logicielle classique — elle reprend donc l'en-tête du site (`app-header.component`, accent
 //! `#00d2ff`, badge *beta*, logo `logo-purple.png`) et ses boutons (`.btn-primary`), pas les
 //! textures 9-slice de `crate::design`. Seul le rouage de l'écran de chargement vient du jeu.
-//!
-//! **Pas de mode invité.** Cette fenêtre n'a aucun bouton pour la contourner, et n'en aura jamais :
-//! un compte est obligatoire (décision utilisateur, 2026-09-13/14).
 //!
 //! Comme tout panneau de ce crate, elle est **pure** : elle n'ouvre aucune page elle-même
 //! (`LoginOutcome::open_url`), ne déplace pas sa fenêtre (`LoginOutcome::drag_window`) et ne
@@ -59,7 +46,6 @@ use super::notifications;
 use crate::build_info;
 use crate::design::{self, text};
 use crate::recap_session;
-use crate::render_content::{AuthCommand, AuthCommandSink, AuthStatus};
 use crate::ui_icons::UiIcons;
 
 /// Largeur de la carte, et donc de la fenêtre OS (maquette : 400 px).
@@ -137,24 +123,12 @@ const RULE_LIGHT: Color32 = Color32::from_rgb(0x31, 0x3a, 0x45);
 const SECONDARY_BORDER: Color32 = Color32::from_rgb(0x2a, 0x30, 0x38);
 const SECONDARY_BORDER_HOVER: Color32 = Color32::from_rgb(0x3b, 0x44, 0x4f);
 const SECONDARY_FILL_HOVER: Color32 = Color32::from_rgba_premultiplied(12, 12, 12, 13); // .05
-/// Bouton **destructif** de la Carte ([`ButtonKind::Danger`]) : le bouton bordé, en rouge. Même
-/// rouge que les liens destructifs ([`LinkKind::Danger`]), bordure assourdie pour qu'il ne crie
-/// pas plus fort que le bouton principal de l'écran.
-const DANGER_BORDER: Color32 = Color32::from_rgb(0x5c, 0x2f, 0x2c);
-const DANGER_BORDER_HOVER: Color32 = Color32::from_rgb(0x7a, 0x3b, 0x38);
-const DANGER_FILL_HOVER: Color32 = Color32::from_rgba_premultiplied(18, 7, 6, 20); // rouge .08
-const CODE_BORDER: Color32 = Color32::from_rgba_premultiplied(0, 59, 71, 71); // cyan .28
-const CODE_FILL: Color32 = Color32::from_rgba_premultiplied(0, 11, 13, 13); // cyan .05
 const ERROR_TEXT: Color32 = Color32::from_rgb(0xff, 0x8a, 0x83);
 const ERROR_DOT: Color32 = Color32::from_rgb(0xe5, 0x53, 0x4b);
 const ERROR_DOT_HALO: Color32 = Color32::from_rgba_premultiplied(41, 15, 13, 46); // .18
 /// Auréole de la pastille cyan (écran de mise à jour manuelle) — l'accent du site à .18, comme
 /// [`ERROR_DOT_HALO`] l'est du rouge d'erreur.
 const ACCENT_HALO: Color32 = Color32::from_rgba_premultiplied(0, 37, 45, 46);
-/// D'où part la teinte de la pastille arc-en-ciel — voir [`StatusTone::rainbow`]. Trois quarts de
-/// tour, soit le violet : au repos (captures de référence, animation figée) la pastille ne doit
-/// ressembler ni au cyan de « CONNECTÉ » ni au rouge d'un échec.
-const RAINBOW_DOT_OFFSET: f32 = 0.75;
 const DETAIL_FILL: Color32 = Color32::from_rgba_premultiplied(8, 8, 8, 8); // blanc .03
 const VERSION: Color32 = BETA;
 
@@ -165,8 +139,6 @@ const RING_PERIOD: Duration = Duration::from_secs(3);
 const RING_WIDTH: f32 = 1.5;
 /// Cadence de redessin de l'animation — ~30 images/s, comme les confettis du toast de suivi.
 const ANIMATION_FRAME: Duration = Duration::from_millis(33);
-/// Période de la pulsation des trois points d'attente (`v-web-pulse 1.4s`).
-const DOTS_PERIOD: Duration = Duration::from_millis(1400);
 
 // ── Onde de la pastille d'état (2026-09-22) ────────────────────────────────────────────────────
 /// Période de l'onde qui part de la pastille de [`paint_status_row`]. Deux secondes : 1,5 s
@@ -217,35 +189,12 @@ const H2_LINE: f32 = 21.0;
 const H2_GAP: f32 = 8.0;
 const P_SIZE: f32 = 13.0;
 const P_LINE: f32 = 20.0;
-const P_GAP: f32 = 6.0;
 const ACTIONS_MARGIN_TOP: f32 = 22.0;
-const ACTIONS_GAP: f32 = 10.0;
 const BUTTON_HEIGHT: f32 = 40.0;
 const BUTTON_RADIUS: f32 = 6.0;
 const BUTTON_FONT: f32 = 14.0;
 const LINK_MARGIN_TOP: f32 = 14.0;
 const LINK_SIZE: f32 = 12.0;
-// ── Ligne d'acceptation (voir [`paint_consent_notice`]) ────────────────────────────────────────
-/// Ce que l'écran « non connecté » dit avant « Se connecter ». Les deux textes y sont **nommés**,
-/// pas liés : le pied les ouvre, sur tous les écrans.
-const CONSENT_NOTICE: &str = "En vous connectant, vous acceptez les conditions d'utilisation et \
-                              la politique de confidentialité de Wakfu Companion.";
-const CONSENT_SIZE: f32 = 11.0;
-const CONSENT_LINE: f32 = 16.0;
-/// Plus gris que le corps : une mention, pas une phrase du discours.
-const CONSENT_TEXT: Color32 = Color32::from_rgb(0x6b, 0x75, 0x80);
-const CODE_MARGIN_TOP: f32 = 18.0;
-const CODE_PAD_TOP: f32 = 16.0;
-const CODE_PAD_BOTTOM: f32 = 14.0;
-const CODE_VALUE_SIZE: f32 = 30.0;
-const CODE_VALUE_SPACING: f32 = 4.0;
-const CODE_LABEL_GAP: f32 = 8.0;
-const CODE_LABEL_SIZE: f32 = 11.0;
-const WAIT_MARGIN_TOP: f32 = 14.0;
-const WAIT_SIZE: f32 = 12.0;
-const WAIT_DOT: f32 = 5.0;
-const WAIT_DOT_GAP: f32 = 4.0;
-const WAIT_TEXT_GAP: f32 = 10.0;
 const STATUS_SIZE: f32 = 11.0;
 const STATUS_DOT: f32 = 7.0;
 const STATUS_GAP: f32 = 7.0;
@@ -358,21 +307,10 @@ pub struct LoginState {
     /// demandé, pas basculer sur l'écran de démarrage. Seule une mise à jour **obligatoire** en
     /// échec passe devant (voir `paint_update_required`).
     pub manual_update: bool,
-    /// **La confirmation d'effacement des données locales est-elle ouverte ?** (2026-09-18,
-    /// constat C5 de `docs/analyse-rgpd.md` §3.5) — le lien « Supprimer les données locales » de
-    /// l'écran « non connecté » la lève, ses deux boutons la referment.
-    ///
-    /// Un état de la carte plutôt qu'une boîte de dialogue : `design::confirm_dialog` est du jeu
-    /// (textures 9-slice, crête dorée) et cette fenêtre est du SITE — voir « Palette du site, pas
-    /// du jeu » dans la doc de module. Poser la boîte du jeu ici aurait été le seul endroit de
-    /// l'overlay où les deux langages visuels se superposent.
-    pub purge_confirm: bool,
     /// **Le volet ouvert par-dessus l'écran en cours**, s'il y en a un — voir [`CardPanel`]. Le
     /// lien du pied le lève, le bouton « Retour » le baisse, et la Carte revient exactement à
     /// l'écran qu'elle montrait : rien d'autre n'est mémorisé, parce que rien d'autre n'a changé.
     pub panel: CardPanel,
-    /// **La question posée par-dessus tout le reste**, s'il y en a une — voir [`CardConfirm`].
-    pub confirm: Option<CardConfirm>,
     /// Les champs de saisie du volet des paramètres, le temps qu'il est ouvert — voir
     /// [`SettingsInputs`]. Repris à la valeur en vigueur à chaque ouverture.
     pub settings_inputs: Option<SettingsInputs>,
@@ -392,11 +330,6 @@ pub struct LoginState {
     /// seul à connaître le moniteur (`window.current_monitor()`). Sert au plafond du volet
     /// À propos ; une valeur nulle ou absurde le ramène à [`CARD_HEIGHT`], jamais à rien.
     pub monitor_height: f32,
-    /// **L'overlay a-t-il déjà écrit sur cette machine ?** — `None` tant que la question n'a pas
-    /// été posée au disque (`local_data::has_user_data`), puis la réponse, gardée pour la vie de
-    /// la fenêtre. Elle décide d'offrir ou non « Supprimer les données locales » : à la première
-    /// ouverture, ce lien ne propose d'effacer rien du tout, et inquiète pour rien.
-    pub has_local_data: Option<bool>,
 }
 
 impl LoginState {
@@ -407,13 +340,10 @@ impl LoginState {
             loading: true,
             update: UpdateStatus::Idle,
             manual_update: false,
-            purge_confirm: false,
             panel: CardPanel::None,
-            confirm: None,
             settings_inputs: None,
             check_floor_until: None,
             monitor_height: CARD_HEIGHT,
-            has_local_data: None,
         }
     }
 }
@@ -454,12 +384,12 @@ impl Phases {
 /// Ce que la fenêtre demande à son hôte — voir la doc de module.
 #[derive(Debug, Default)]
 pub struct LoginOutcome {
-    /// « Rouvrir la page » : l'URL de vérification à ouvrir dans le navigateur.
+    /// Un lien du pied ou du volet « À propos » : l'URL à ouvrir dans le navigateur.
     pub open_url: Option<String>,
     /// Appui sur l'en-tête : la fenêtre, sans décorations OS, veut être déplacée à la souris.
     pub drag_window: bool,
-    /// Hauteur exacte que la carte vient d'occuper — l'hôte y ajuste la fenêtre OS (chaque état
-    /// a la sienne : la carte d'appairage est plus haute que l'écran d'accueil).
+    /// Hauteur exacte que la carte vient d'occuper — l'hôte y ajuste la fenêtre OS (un volet
+    /// ouvert la fait grandir).
     pub content_height: f32,
     /// « Réessayer » de l'écran « Mise à jour requise » : l'hôte relance la vérification avec
     /// installation (`background::UpdateCommand::Check { install_if_available: true }`).
@@ -473,24 +403,12 @@ pub struct LoginOutcome {
     /// même carte, puis l'overlay se relance.
     pub install_update: bool,
     /// « Fermer » / « Plus tard » de l'écran de mise à jour manuelle : l'hôte sort du mode
-    /// manuel (`LoginState::manual_update`), ce qui referme la fenêtre si un compte est lié, ou
-    /// la ramène à l'écran de connexion sinon.
+    /// manuel (`LoginState::manual_update`), ce qui referme la fenêtre une fois le démarrage
+    /// terminé.
     pub close_update: bool,
-    /// **« Supprimer »** de l'écran de confirmation d'effacement (2026-09-18, constat C5) :
-    /// l'hôte efface les données locales (`local_data::Scope::Everything`) puis arrête le
-    /// programme — comme l'action `PurgeLocalData` de la fenêtre Options, dont c'est le pendant
-    /// pour un overlay sans compte lié, où cette fenêtre est la seule interface.
-    pub purge_local_data: bool,
-    /// « Fermer » d'un écran de compte : l'utilisateur referme la Carte sans rien engager.
-    ///
-    /// **L'écran de connexion en a un depuis le 2026-09-22** (demande utilisateur) : il n'avait
-    /// aucune sortie, et la mention de consentement juste au-dessus engage sur les conditions
-    /// d'utilisation et la politique de confidentialité. Un consentement qu'on ne peut pas
-    /// refuser n'en est pas un (constat C4 de `docs/analyse-rgpd.md`). L'overlay reste dans la zone de
-    /// notification, d'où l'entrée « Se connecter » le ramène.
+    /// « Retour » d'un volet : l'hôte referme la Carte, sauf si elle montre encore le démarrage
+    /// ou l'écran de mise à jour (la Carte revient alors à cet écran).
     pub close_window: bool,
-    /// Déconnexion **confirmée** dans la boîte de la Carte — voir [`CardConfirm`].
-    pub disconnect: bool,
     /// Un réglage du volet « Paramètres » vient de changer : l'hôte écrit `config.toml` et
     /// applique. **Il n'y a rien à valider** — voir la section « Volet Paramètres ».
     pub settings_changed: bool,
@@ -518,24 +436,11 @@ pub enum CardPanel {
     Settings,
 }
 
-/// Ce que la boîte de confirmation de la Carte demande. Une seule question à la fois, posée
-/// **par-dessus** l'écran en cours plutôt qu'à sa place : l'utilisateur voit d'où il vient, et
-/// « Annuler » l'y remet exactement (2026-09-22, demande utilisateur).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CardConfirm {
-    /// Ouverte par « Se déconnecter » — celui de l'écran « Compte connecté », celui de la section
-    /// « Compte » du volet des paramètres, et l'entrée du menu de la zone de notification, qui
-    /// n'avait aucune garde jusque-là.
-    Disconnect,
-}
-
-/// Peint la fenêtre de connexion dans tout `ui` et rend ce qu'elle demande à l'hôte.
+/// Peint la Carte dans tout `ui` et rend ce qu'elle demande à l'hôte.
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut LoginState,
     icons: &UiIcons,
-    auth_status: &AuthStatus,
-    auth_command_tx: &dyn AuthCommandSink,
     settings: &mut CardSettings,
     now: Instant,
 ) -> LoginOutcome {
@@ -566,9 +471,7 @@ pub fn show(
             | UpdateStatus::Installing { .. }
     ) || (state.manual_update
         && matches!(state.update, UpdateStatus::Idle | UpdateStatus::Checking));
-    let failed = update_required
-        || update_failed
-        || matches!(auth_status, AuthStatus::Disconnected { failure: Some(_) });
+    let failed = update_required || update_failed;
     let ring_style = if failed {
         RingStyle::Error
     } else if update_working {
@@ -611,26 +514,13 @@ pub fn show(
         Pos2::new(card.right(), foot_top),
     );
 
-    // **La boîte de confirmation gèle ce qu'il y a dessous** : l'écran reste lisible — on voit
-    // d'où l'on vient — mais aucun de ses gestes ne répond tant que la question est posée. Le
-    // corps et le pied sont donc peints dans un `Ui` enfant, désactivé le temps de la question ;
-    // l'en-tête, lui, reste sur le `Ui` parent, pour qu'on puisse encore déplacer la fenêtre.
-    let asking = state.confirm.is_some();
+    // Le corps et le pied sont peints dans un `Ui` enfant ; l'en-tête reste sur le `Ui` parent,
+    // qui porte la poignée de déplacement de la fenêtre.
     let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(card));
-    if asking {
-        body_ui.disable();
-    }
     let inner_ui = &mut body_ui;
 
     if state.panel == CardPanel::Settings {
-        paint_settings(
-            inner_ui,
-            body_rect,
-            state,
-            settings,
-            matches!(auth_status, AuthStatus::Connected),
-            &mut outcome,
-        );
+        paint_settings(inner_ui, body_rect, state, settings, &mut outcome);
     } else if state.panel == CardPanel::About {
         paint_about(inner_ui, body_rect, state, phases, &mut outcome);
     } else {
@@ -655,10 +545,6 @@ pub fn show(
                         card,
                         inner_top,
                         state,
-                        auth_status,
-                        auth_command_tx,
-                        now,
-                        elapsed,
                         phases,
                         &mut LoginOutcome::default(),
                     ) - inner_top;
@@ -667,26 +553,11 @@ pub fn show(
             height
         };
         let top = (inner_top + ((inner_bottom - inner_top) - measured) / 2.0).max(inner_top);
-        paint_body(
-            inner_ui,
-            card,
-            top,
-            state,
-            auth_status,
-            auth_command_tx,
-            now,
-            elapsed,
-            phases,
-            &mut outcome,
-        );
+        paint_body(inner_ui, card, top, state, phases, &mut outcome);
     }
 
     paint_foot(inner_ui, card, foot_top, state, &mut outcome);
     drop(body_ui);
-
-    if let Some(confirm) = state.confirm {
-        paint_confirm(ui, card, confirm, phases, state, &mut outcome);
-    }
 
     outcome.content_height = card_height(state, panel_t);
     outcome
@@ -819,28 +690,12 @@ fn paint_head(
     height
 }
 
-/// **Y a-t-il quelque chose à effacer sur cette machine ?** — la question n'est posée au disque
-/// qu'une fois par fenêtre, puis retenue (voir `LoginState::has_local_data`).
-fn has_local_data(state: &mut LoginState) -> bool {
-    *state.has_local_data.get_or_insert_with(|| {
-        let answer = crate::local_data::has_user_data(crate::build_info::process_start());
-        tracing::info!(
-            "[données locales] sondage pour la Carte : {}.",
-            if answer {
-                "des données existent"
-            } else {
-                "rien à effacer"
-            }
-        );
-        answer
-    })
-}
-
 /// **Le volet « À propos »** (2026-09-22, demande utilisateur) — les mêmes textes que l'onglet
 /// « À propos » de la fenêtre Options, dans le langage de la Carte.
 ///
 /// Une seule source pour les phrases : [`super::a_propos_tab::SECTIONS`], plus la mention de
-/// droits d'auteur et l'avertissement d'effacement du même module. **La fenêtre Options, elle, ne
+/// droits d'auteur du même module. L'effacement des données locales se fait depuis la fenêtre
+/// Options (onglet « À propos ») : la Carte ne le propose plus depuis le 2026-11-29. **La fenêtre Options, elle, ne
 /// change pas** : elle garde ses boutons de liens, et c'est la Carte qui porte sa propre table de
 /// liens par section — vide pour « Vos données », dont les deux liens vivent déjà dans le pied,
 /// visible en permanence sous le volet.
@@ -863,8 +718,6 @@ fn paint_about(
         Pos2::new(body_rect.right(), backbar_top.max(body_rect.top())),
     );
     let mut url = None;
-    let mut purge = false;
-    let has_data = has_local_data(state);
 
     let mut scroll_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -878,17 +731,12 @@ fn paint_about(
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(&mut scroll_ui, |ui| {
             ui.add_space(ABOUT_PAD_TOP);
-            paint_about_content(ui, scroll_rect.width(), has_data, &mut url, &mut purge);
+            paint_about_content(ui, scroll_rect.width(), &mut url);
             ui.add_space(ABOUT_PAD_BOTTOM);
         });
     paint_card_scrollbar(ui, scroll_rect, &output);
     if let Some(url) = url {
         outcome.open_url = Some(url);
-    }
-    if purge {
-        tracing::info!("[données locales] effacement demandé depuis le volet À propos.");
-        state.panel = CardPanel::None;
-        state.purge_confirm = true;
     }
 
     // La bande du bas ne porte que le bouton : aucun fond à elle. La zone défilante s'arrête à
@@ -913,39 +761,20 @@ fn paint_about(
     ) {
         tracing::info!("[carte] « Retour » — volet À propos refermé.");
         state.panel = CardPanel::None;
+        outcome.close_window = true;
     }
 }
 
 /// Le contenu défilant du volet — voir [`paint_about`]. Peint dans le `Ui` de la zone défilable,
 /// donc avec la mise en page d'egui et non les `y` absolus du reste de la Carte : c'est le seul
 /// écran dont la hauteur n'est pas connue d'avance.
-fn paint_about_content(
-    ui: &mut egui::Ui,
-    width: f32,
-    has_local_data: bool,
-    url: &mut Option<String>,
-    purge: &mut bool,
-) {
-    use super::a_propos_tab::{self, Link, Section};
+fn paint_about_content(ui: &mut egui::Ui, width: f32, url: &mut Option<String>) {
+    use super::a_propos_tab;
     use crate::design::InfoTone;
 
     let inner = width - ABOUT_PAD_SIDE - ABOUT_PAD_RIGHT;
     let ctx = ui.ctx().clone();
     let p_font = text::label_font(&ctx, P_SIZE);
-
-    // La table de liens de la CARTE, section par section — celle de la fenêtre Options reste la
-    // sienne (voir `paint_about`). « Vos données » n'en a plus : ses deux liens sont au pied.
-    let links_of = |section: &Section| -> &'static [Link] {
-        if section.title == a_propos_tab::WAKFU_COMPANION_TITLE {
-            &[Link::Site, Link::Source]
-        } else if section.title == a_propos_tab::VOS_DONNEES_TITLE {
-            // Ses deux liens — politique de confidentialité, conditions d'utilisation — sont au
-            // pied, visible en permanence sous le volet : les répéter ici ne dirait rien de plus.
-            &[]
-        } else {
-            &[Link::WakfuTerms]
-        }
-    };
 
     let mut y = ui.cursor().top();
     let left = ui.max_rect().left() + ABOUT_PAD_SIDE;
@@ -973,23 +802,33 @@ fn paint_about_content(
                 &p_font,
             ) + ABOUT_BLOCK_GAP;
         }
-        let section_links = links_of(section);
-        if !section_links.is_empty() {
+        // Les mêmes liens que l'onglet « À propos » de la fenêtre Options (`Section::links`) —
+        // jusqu'au 2026-11-29, la Carte avait sa propre table, et « Vos données » n'y montrait
+        // aucun lien. Une ligne qui déborde passe à la suivante.
+        if !section.links.is_empty() {
             y += ABOUT_LINKS_GAP;
+            let right = left + inner;
+            let separator = 2.0 * FOOT_SEPARATOR_PAD
+                + link_width(ui, FOOT_SEPARATOR, P_SIZE, LinkKind::Internal);
             let mut x = left;
-            for (i, link) in section_links.iter().enumerate() {
-                if i > 0 {
-                    ui.painter().text(
-                        Pos2::new(x + FOOT_SEPARATOR_PAD, y),
-                        Align2::LEFT_TOP,
-                        FOOT_SEPARATOR,
-                        text::label_font(&ctx, P_SIZE),
-                        FOOT_SEPARATOR_COLOR,
-                    );
-                    x += 2.0 * FOOT_SEPARATOR_PAD
-                        + link_width(ui, FOOT_SEPARATOR, P_SIZE, LinkKind::Internal);
-                }
+            for (i, link) in section.links.iter().enumerate() {
                 let link = *link;
+                let width = link_width(ui, link.label(), P_SIZE, LinkKind::External);
+                if i > 0 {
+                    if x + separator + width > right {
+                        x = left;
+                        y += P_LINE;
+                    } else {
+                        ui.painter().text(
+                            Pos2::new(x + FOOT_SEPARATOR_PAD, y),
+                            Align2::LEFT_TOP,
+                            FOOT_SEPARATOR,
+                            text::label_font(&ctx, P_SIZE),
+                            FOOT_SEPARATOR_COLOR,
+                        );
+                        x += separator;
+                    }
+                }
                 x += link_at(
                     ui,
                     Pos2::new(x, y),
@@ -1005,37 +844,6 @@ fn paint_about_content(
                 );
             }
             y += P_LINE;
-        }
-    }
-
-    // **Le droit à l'effacement** (RGPD art. 17), sous son avertissement — et seulement s'il y a
-    // quelque chose à effacer, comme sur l'écran « non connecté ».
-    if has_local_data {
-        y += ABOUT_SECTION_GAP;
-        y = paint_about_block(
-            ui,
-            left,
-            inner,
-            y,
-            a_propos_tab::PURGE_INFO,
-            InfoTone::Alert,
-            &p_font,
-        ) + ABOUT_LINKS_GAP;
-        let mut clicked = false;
-        y += link_at(
-            ui,
-            Pos2::new(left, y),
-            "Supprimer les données locales",
-            P_SIZE,
-            LinkKind::Danger,
-            true,
-            "carte-a-propos-effacer",
-            || clicked = true,
-        )
-        .min(0.0)
-            + P_LINE;
-        if clicked {
-            *purge = true;
         }
     }
 
@@ -1107,140 +915,6 @@ fn paint_about_block(
     block.bottom()
 }
 
-// ── La boîte de confirmation de la Carte ───────────────────────────────────────────────────────
-const CONFIRM_SCRIM: Color32 = Color32::from_rgba_premultiplied(3, 4, 7, 189); // #040609 à .74
-const CONFIRM_FILL: Color32 = Color32::from_rgb(0x0d, 0x11, 0x17);
-const CONFIRM_WIDTH: f32 = 300.0;
-const CONFIRM_RADIUS: f32 = 8.0;
-const CONFIRM_PAD_X: f32 = 20.0;
-const CONFIRM_PAD_TOP: f32 = 18.0;
-const CONFIRM_PAD_BOTTOM: f32 = 16.0;
-const CONFIRM_TITLE_SIZE: f32 = 14.0;
-const CONFIRM_TITLE_LINE: f32 = 20.0;
-const CONFIRM_BODY_SIZE: f32 = 12.0;
-const CONFIRM_BODY_LINE: f32 = 17.0;
-const CONFIRM_TITLE_GAP: f32 = 8.0;
-const CONFIRM_ACTIONS_GAP: f32 = 16.0;
-const CONFIRM_BUTTON_HEIGHT: f32 = 34.0;
-
-/// **La question, posée par-dessus la Carte** (2026-09-22) — voile sur toute la fenêtre, panneau
-/// de [`CONFIRM_WIDTH`] au centre, et le **liseré animé de la Carte** autour de lui : c'est ce qui
-/// le rattache à la Carte plutôt qu'au jeu, dont la boîte (`design::confirm_dialog`) parle un
-/// autre langage.
-///
-/// L'entrée « Déconnecter » de la zone de notification n'avait aucune garde jusqu'à ce jour : elle
-/// envoyait `AuthCommand::Disconnect` sans rien demander.
-fn paint_confirm(
-    ui: &mut egui::Ui,
-    card: Rect,
-    confirm: CardConfirm,
-    phases: Phases,
-    state: &mut LoginState,
-    outcome: &mut LoginOutcome,
-) {
-    let CardConfirm::Disconnect = confirm;
-    let question = "Déconnecter le compte de l'overlay ?";
-    // Ce qu'efface la déconnexion, historique non envoyé compris — texte partagé avec la fenêtre
-    // Options (`a_propos_tab::DISCONNECT_INFO`, 2026-09-25).
-    let body = format!(
-        "{} L'overlay revient à son écran de connexion, et il faudra réappairer l'application \
-         pour le réutiliser.",
-        crate::panels::a_propos_tab::DISCONNECT_INFO
-    );
-    let body = body.as_str();
-
-    // Le voile absorbe aussi les clics : rien de ce qu'il couvre ne doit répondre.
-    ui.interact(
-        card,
-        ui.id().with("carte-confirmation-voile"),
-        Sense::click(),
-    );
-    ui.painter().rect_filled(card, CARD_RADIUS, CONFIRM_SCRIM);
-
-    let ctx = ui.ctx().clone();
-    let title_font = text::label_strong_font(&ctx, CONFIRM_TITLE_SIZE);
-    let body_font = text::label_font(&ctx, CONFIRM_BODY_SIZE);
-    let inner_width = CONFIRM_WIDTH - 2.0 * CONFIRM_PAD_X;
-    let title_height = wrapped_height(ui, question, &title_font, inner_width, CONFIRM_TITLE_LINE);
-    let body_height = wrapped_height(ui, body, &body_font, inner_width, CONFIRM_BODY_LINE);
-    let height = CONFIRM_PAD_TOP
-        + title_height
-        + CONFIRM_TITLE_GAP
-        + body_height
-        + CONFIRM_ACTIONS_GAP
-        + CONFIRM_BUTTON_HEIGHT
-        + CONFIRM_PAD_BOTTOM;
-    let box_rect = Rect::from_center_size(card.center(), Vec2::new(CONFIRM_WIDTH, height));
-
-    ui.painter()
-        .rect_filled(box_rect, CONFIRM_RADIUS, CONFIRM_FILL);
-    paint_ring_with_radius(ui, box_rect, phases.ring, RingStyle::Blue, CONFIRM_RADIUS);
-
-    let left = box_rect.left() + CONFIRM_PAD_X;
-    let mut y = box_rect.top() + CONFIRM_PAD_TOP;
-    y = paint_paragraph(
-        ui,
-        Pos2::new(left, y),
-        inner_width,
-        question,
-        &title_font,
-        TEXT,
-        CONFIRM_TITLE_LINE,
-    ) + CONFIRM_TITLE_GAP;
-    y = paint_paragraph(
-        ui,
-        Pos2::new(left, y),
-        inner_width,
-        body,
-        &body_font,
-        TEXT_MUTED,
-        CONFIRM_BODY_LINE,
-    ) + CONFIRM_ACTIONS_GAP;
-
-    let half = (inner_width - ACTIONS_GAP) / 2.0;
-    let cancel_rect =
-        Rect::from_min_size(Pos2::new(left, y), Vec2::new(half, CONFIRM_BUTTON_HEIGHT));
-    let confirm_rect = Rect::from_min_size(
-        Pos2::new(left + half + ACTIONS_GAP, y),
-        Vec2::new(half, CONFIRM_BUTTON_HEIGHT),
-    );
-    if button(
-        ui,
-        cancel_rect,
-        "Annuler",
-        ButtonKind::Secondary,
-        "carte-confirmation-annuler",
-    ) || ui.input(|i| i.key_pressed(egui::Key::Escape))
-    {
-        tracing::info!("[connexion] déconnexion annulée.");
-        state.confirm = None;
-    }
-    if button(
-        ui,
-        confirm_rect,
-        "Déconnecter",
-        ButtonKind::Danger,
-        "carte-confirmation-deconnecter",
-    ) {
-        tracing::info!("[connexion] déconnexion confirmée depuis la Carte.");
-        state.confirm = None;
-        outcome.disconnect = true;
-    }
-}
-
-/// La hauteur qu'un texte occupera une fois replié sur `width`, sans le peindre — de quoi tailler
-/// la boîte avant d'y écrire.
-fn wrapped_height(ui: &egui::Ui, text: &str, font: &FontId, width: f32, line: f32) -> f32 {
-    let galley = ui.fonts_mut(|f| {
-        let mut job = LayoutJob::simple(text.to_owned(), font.clone(), TEXT, width);
-        for row in &mut job.sections {
-            row.format.line_height = Some(line);
-        }
-        f.layout_job(job)
-    });
-    galley.rect.height()
-}
-
 // ══ Volet « Paramètres » (2026-09-22, demande utilisateur) ════════════════════════════════════
 //
 // Les mêmes réglages que l'onglet « Paramètres » de la fenêtre Options, dans le langage de la
@@ -1252,12 +926,11 @@ fn wrapped_height(ui: &egui::Ui, text: &str, font: &FontId, width: f32, line: f3
 // 2. **Les libellés sont plus courts**, pour qu'un champ tienne sur la ligne de sa case dans
 //    400 px (« Fermeture automatique après » et non « … des notifications de décompte »). Rien
 //    de ceci ne remonte vers la fenêtre Options : elle ne change pas.
-// 3. **Les sections qui règlent des réglages de compte sont masquées hors connexion** — Suivi,
-//    Alertes, Chat, Compte. Cinq sections restent, et ce sont exactement celles qu'un overlay
-//    sans compte lié peut honorer.
+// 3. **Plus de section « Compte »** depuis le 2026-11-29 : l'overlay n'a plus de connexion, et les
+//    sections Suivi, Alertes et Chat, qu'on ne montrait qu'à un compte lié, sont toujours là.
 
 /// Ce que le volet des paramètres lit et écrit, à plat — l'hôte le construit à partir de
-/// `config::OverlayConfig` (et du profil d'alertes du compte) avant chaque frame, et le relit
+/// `config::OverlayConfig` (et du profil d'alertes) avant chaque frame, et le relit
 /// quand [`LoginOutcome::settings_changed`] le lui dit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardSettings {
@@ -1278,8 +951,9 @@ pub struct CardSettings {
     pub suivi_seconds: f32,
     pub suivi_remove_on_complete: bool,
     pub suivi_completion_animation: bool,
-    /// La fermeture automatique des alertes vit sur le COMPTE (`overlay_engine::AlertProfile`),
-    /// pas dans `config.toml` : tant qu'elle n'est pas descendue, la ligne est inerte.
+    /// La fermeture automatique des alertes vit dans le profil d'alertes
+    /// (`overlay_engine::AlertProfile`, réglages locaux), pas dans `config.toml` : tant que le
+    /// thread Engine ne l'a pas publié, la ligne est inerte.
     pub alerts_available: bool,
     pub alerts_auto_close: bool,
     pub alerts_seconds: f32,
@@ -1435,7 +1109,6 @@ fn paint_settings(
     body_rect: Rect,
     state: &mut LoginState,
     settings: &mut CardSettings,
-    connected: bool,
     outcome: &mut LoginOutcome,
 ) {
     let backbar_top = body_rect.bottom() - BACKBAR_HEIGHT;
@@ -1454,7 +1127,6 @@ fn paint_settings(
     let mut changed = false;
     let mut sound = None;
     let mut browse = false;
-    let mut disconnect = false;
     let output = egui::ScrollArea::vertical()
         .id_salt(SETTINGS_SCROLL_ID)
         .auto_shrink([false; 2])
@@ -1466,11 +1138,9 @@ fn paint_settings(
                 scroll_rect.width(),
                 settings,
                 inputs,
-                connected,
                 &mut changed,
                 &mut sound,
                 &mut browse,
-                &mut disconnect,
             );
             ui.add_space(SET_PAD_BOTTOM);
         });
@@ -1481,10 +1151,6 @@ fn paint_settings(
         outcome.test_sound = sound;
     }
     outcome.browse_log_path |= browse;
-    if disconnect {
-        tracing::info!("[connexion] « Se déconnecter » (paramètres) — confirmation demandée.");
-        state.confirm = Some(CardConfirm::Disconnect);
-    }
 
     let button_rect = Rect::from_min_max(
         Pos2::new(
@@ -1505,10 +1171,11 @@ fn paint_settings(
     ) {
         tracing::info!("[carte] « Retour » — volet Paramètres refermé.");
         state.panel = CardPanel::None;
+        outcome.close_window = true;
     }
 }
 
-/// Les neuf sections, dans l'ordre de la fenêtre Options. Peint en `y` absolus comme le reste de
+/// Les huit sections, dans l'ordre de la fenêtre Options. Peint en `y` absolus comme le reste de
 /// la Carte, puis alloue sa hauteur pour que la zone défilante la connaisse.
 #[allow(clippy::too_many_arguments)]
 fn paint_settings_content(
@@ -1516,11 +1183,9 @@ fn paint_settings_content(
     width: f32,
     settings: &mut CardSettings,
     inputs: &mut SettingsInputs,
-    connected: bool,
     changed: &mut bool,
     sound: &mut Option<CardSound>,
     browse: &mut bool,
-    disconnect: &mut bool,
 ) {
     let left = ui.max_rect().left() + ABOUT_PAD_SIDE;
     let inner = width - ABOUT_PAD_SIDE - ABOUT_PAD_RIGHT;
@@ -1677,156 +1342,154 @@ fn paint_settings_content(
         changed,
     );
 
-    if connected {
-        // ── Suivi ─────────────────────────────────────────────────────────────────────────
-        y += SET_SECTION_GAP;
-        y = set_heading(ui, left, inner, y, "Suivi");
-        y = set_mute_row(
-            ui,
-            left,
-            inner,
-            y,
-            &mut settings.suivi_muted,
-            true,
-            CardSound::Countdown,
-            "carte-suivi-sans-son",
-            changed,
-            sound,
-        );
-        let suivi_audible = !settings.suivi_muted;
-        y = set_volume_row(
-            ui,
-            left + SET_INDENT,
-            inner - SET_INDENT,
-            y,
-            &mut settings.volumes.suivi,
-            &mut inputs.volumes[1],
-            suivi_audible,
-            "carte-suivi-volume",
-            changed,
-        );
-        y = set_check_num(
-            ui,
-            left,
-            y,
-            "Fermeture automatique après",
-            &mut settings.suivi_auto_close,
-            &mut settings.suivi_seconds,
-            &mut inputs.suivi,
-            "sec.",
-            1.0,
-            (1.0, 60.0),
-            "carte-suivi-fermeture",
-            changed,
-        );
-        y = set_check(
-            ui,
-            left,
-            inner,
-            y,
-            "Supprimer les éléments suivis lorsqu'ils sont complétés",
-            &mut settings.suivi_remove_on_complete,
-            true,
-            "carte-suivi-retrait",
-            changed,
-        );
-        let remove_on = settings.suivi_remove_on_complete;
-        y = set_check(
-            ui,
-            left + SET_INDENT,
-            inner - SET_INDENT,
-            y,
-            "Activer l'animation de complétion",
-            &mut settings.suivi_completion_animation,
-            remove_on,
-            "carte-suivi-animation",
-            changed,
-        );
+    // ── Suivi ─────────────────────────────────────────────────────────────────────────
+    y += SET_SECTION_GAP;
+    y = set_heading(ui, left, inner, y, "Suivi");
+    y = set_mute_row(
+        ui,
+        left,
+        inner,
+        y,
+        &mut settings.suivi_muted,
+        true,
+        CardSound::Countdown,
+        "carte-suivi-sans-son",
+        changed,
+        sound,
+    );
+    let suivi_audible = !settings.suivi_muted;
+    y = set_volume_row(
+        ui,
+        left + SET_INDENT,
+        inner - SET_INDENT,
+        y,
+        &mut settings.volumes.suivi,
+        &mut inputs.volumes[1],
+        suivi_audible,
+        "carte-suivi-volume",
+        changed,
+    );
+    y = set_check_num(
+        ui,
+        left,
+        y,
+        "Fermeture automatique après",
+        &mut settings.suivi_auto_close,
+        &mut settings.suivi_seconds,
+        &mut inputs.suivi,
+        "sec.",
+        1.0,
+        (1.0, 60.0),
+        "carte-suivi-fermeture",
+        changed,
+    );
+    y = set_check(
+        ui,
+        left,
+        inner,
+        y,
+        "Supprimer les éléments suivis lorsqu'ils sont complétés",
+        &mut settings.suivi_remove_on_complete,
+        true,
+        "carte-suivi-retrait",
+        changed,
+    );
+    let remove_on = settings.suivi_remove_on_complete;
+    y = set_check(
+        ui,
+        left + SET_INDENT,
+        inner - SET_INDENT,
+        y,
+        "Activer l'animation de complétion",
+        &mut settings.suivi_completion_animation,
+        remove_on,
+        "carte-suivi-animation",
+        changed,
+    );
 
-        // ── Alertes ───────────────────────────────────────────────────────────────────────
-        y += SET_SECTION_GAP;
-        y = set_heading(ui, left, inner, y, "Alertes");
-        y = set_test_row(
-            ui,
-            left,
-            inner,
-            y,
-            "Tester le son des notifications",
-            true,
-            CardSound::Alert,
-            "carte-alertes-tester",
-            sound,
-        );
-        y = set_volume_row(
-            ui,
-            left,
-            inner,
-            y,
-            &mut settings.volumes.alertes,
-            &mut inputs.volumes[2],
-            true,
-            "carte-alertes-volume",
-            changed,
-        );
-        let alerts_ready = settings.alerts_available;
-        y = set_check_num_enabled(
-            ui,
-            left,
-            y,
-            "Fermeture automatique après",
-            &mut settings.alerts_auto_close,
-            &mut settings.alerts_seconds,
-            &mut inputs.alerts,
-            "sec.",
-            1.0,
-            (1.0, 60.0),
-            alerts_ready,
-            "carte-alertes-fermeture",
-            changed,
-        );
+    // ── Alertes ───────────────────────────────────────────────────────────────────────
+    y += SET_SECTION_GAP;
+    y = set_heading(ui, left, inner, y, "Alertes");
+    y = set_test_row(
+        ui,
+        left,
+        inner,
+        y,
+        "Tester le son des notifications",
+        true,
+        CardSound::Alert,
+        "carte-alertes-tester",
+        sound,
+    );
+    y = set_volume_row(
+        ui,
+        left,
+        inner,
+        y,
+        &mut settings.volumes.alertes,
+        &mut inputs.volumes[2],
+        true,
+        "carte-alertes-volume",
+        changed,
+    );
+    let alerts_ready = settings.alerts_available;
+    y = set_check_num_enabled(
+        ui,
+        left,
+        y,
+        "Fermeture automatique après",
+        &mut settings.alerts_auto_close,
+        &mut settings.alerts_seconds,
+        &mut inputs.alerts,
+        "sec.",
+        1.0,
+        (1.0, 60.0),
+        alerts_ready,
+        "carte-alertes-fermeture",
+        changed,
+    );
 
-        // ── Chat ──────────────────────────────────────────────────────────────────────────
-        y += SET_SECTION_GAP;
-        y = set_heading(ui, left, inner, y, "Chat");
-        y = set_mute_row(
-            ui,
-            left,
-            inner,
-            y,
-            &mut settings.chat_muted,
-            true,
-            CardSound::Chat,
-            "carte-chat-sans-son",
-            changed,
-            sound,
-        );
-        let chat_audible = !settings.chat_muted;
-        y = set_volume_row(
-            ui,
-            left + SET_INDENT,
-            inner - SET_INDENT,
-            y,
-            &mut settings.volumes.chat,
-            &mut inputs.volumes[3],
-            chat_audible,
-            "carte-chat-volume",
-            changed,
-        );
-        y = set_check_num(
-            ui,
-            left,
-            y,
-            "Fermeture automatique après",
-            &mut settings.chat_auto_close,
-            &mut settings.chat_seconds,
-            &mut inputs.chat,
-            "sec.",
-            1.0,
-            (1.0, 60.0),
-            "carte-chat-fermeture",
-            changed,
-        );
-    }
+    // ── Chat ──────────────────────────────────────────────────────────────────────────
+    y += SET_SECTION_GAP;
+    y = set_heading(ui, left, inner, y, "Chat");
+    y = set_mute_row(
+        ui,
+        left,
+        inner,
+        y,
+        &mut settings.chat_muted,
+        true,
+        CardSound::Chat,
+        "carte-chat-sans-son",
+        changed,
+        sound,
+    );
+    let chat_audible = !settings.chat_muted;
+    y = set_volume_row(
+        ui,
+        left + SET_INDENT,
+        inner - SET_INDENT,
+        y,
+        &mut settings.volumes.chat,
+        &mut inputs.volumes[3],
+        chat_audible,
+        "carte-chat-volume",
+        changed,
+    );
+    y = set_check_num(
+        ui,
+        left,
+        y,
+        "Fermeture automatique après",
+        &mut settings.chat_auto_close,
+        &mut settings.chat_seconds,
+        &mut inputs.chat,
+        "sec.",
+        1.0,
+        (1.0, 60.0),
+        "carte-chat-fermeture",
+        changed,
+    );
 
     // ── Démarrage ─────────────────────────────────────────────────────────────────────────
     y += SET_SECTION_GAP;
@@ -1908,39 +1571,6 @@ fn paint_settings_content(
         "carte-journal-detaille",
         changed,
     );
-
-    // ── Compte ────────────────────────────────────────────────────────────────────────────
-    if connected {
-        y += SET_SECTION_GAP;
-        y = set_heading(ui, left, inner, y, "Compte");
-        y = set_note(
-            ui,
-            left,
-            inner,
-            y,
-            "L'overlay ne fonctionne qu'avec un compte connecté : c'est lui qui porte la liste \
-             suivie, les alertes et l'historique synchronisé. Vous déconnecter ramène l'overlay \
-             à son écran de connexion, et il faudra réappairer l'application pour le réutiliser.",
-        );
-        y = set_note(
-            ui,
-            left,
-            inner,
-            y,
-            crate::panels::a_propos_tab::DISCONNECT_INFO,
-        );
-        let rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(inner, BUTTON_HEIGHT));
-        if button(
-            ui,
-            rect,
-            "Se déconnecter",
-            ButtonKind::Danger,
-            "carte-parametres-deconnecter",
-        ) {
-            *disconnect = true;
-        }
-        y += BUTTON_HEIGHT;
-    }
 
     // **Un rectangle absolu, pas `allocate_space`** : `allocate_space` part du curseur du `Ui`, et
     // toute avance de ce curseur s'ajoutait à la hauteur du contenu. La zone défilable descendait
@@ -2109,7 +1739,8 @@ fn set_check_num(
 }
 
 /// Comme [`set_check_num`], avec une disponibilité en plus : la fermeture automatique des alertes
-/// vit sur le compte, et la ligne entière est inerte tant qu'elle n'est pas descendue.
+/// vit dans le profil d'alertes, et la ligne entière est inerte tant que le thread Engine ne l'a
+/// pas publié (réglages locaux lus au démarrage).
 #[allow(clippy::too_many_arguments)]
 fn set_check_num_enabled(
     ui: &mut egui::Ui,
@@ -2836,29 +2467,20 @@ fn paint_rule(ui: &egui::Ui, card: Rect, y: f32) {
 /// Le corps de la Carte : l'écran que son état commande, peint à partir de `top`. Rend le `y` du
 /// bas de ce qu'il a peint — c'est cette hauteur que [`show`] mesure pour centrer le contenu dans
 /// la zone de corps.
-#[allow(clippy::too_many_arguments)]
 fn paint_body(
     ui: &mut egui::Ui,
     card: Rect,
     top: f32,
     state: &mut LoginState,
-    auth_status: &AuthStatus,
-    auth_command_tx: &dyn AuthCommandSink,
-    now: Instant,
-    elapsed: Duration,
     phases: Phases,
     outcome: &mut LoginOutcome,
 ) -> f32 {
     let ctx = ui.ctx().clone();
-    let center_x = card.center().x;
     let mut y = top;
     let body_left = card.left() + BODY_PAD_SIDE;
     let body_width = card.width() - 2.0 * BODY_PAD_SIDE;
     let h2_font = text::label_strong_font(&ctx, H2_SIZE);
     let p_font = text::label_font(&ctx, P_SIZE);
-    // Le compte en cours de vérification (`Connecting`) est un chargement comme les autres : la
-    // fenêtre ne dit « non connecté » qu'une fois la réponse connue.
-    let loading = state.loading || matches!(auth_status, AuthStatus::Connecting);
     // Une mise à jour OBLIGATOIRE qui a échoué prend toute la place de l'écran de chargement :
     // la version en cours ne peut pas continuer, et « Réessayer » est la seule issue (le
     // démarrage reste bloqué par `StartupProgress::set_update_blocking`, voir
@@ -2878,9 +2500,9 @@ fn paint_body(
         y = paint_manual_update(
             ui, &ctx, card, body_left, body_width, y, state, phases, &h2_font, &p_font, outcome,
         );
-    } else if loading {
-        // Le corps prend la place qu'il occuperait sur l'écran « non connecté » (même hauteur
-        // totale, voir `INITIAL_HEIGHT`), le rouage en son centre exact.
+    } else {
+        // **Le démarrage** : le rouage au centre exact du corps. C'est aussi ce que montre une
+        // Carte dont on vient de refermer le volet, le temps que l'hôte la retire.
         let body_height =
             (INITIAL_HEIGHT - (y - card.top()) - BODY_PAD_BOTTOM - FOOT_HEIGHT).max(LOADER_SIZE);
         let body_rect =
@@ -2905,488 +2527,6 @@ fn paint_body(
             sheen_for(&state.update, phases),
         );
         y += body_height;
-    } else {
-        match auth_status {
-            // **L'effacement des données locales, à confirmer** (2026-09-18, constat C5 de
-            // `docs/analyse-rgpd.md` §3.5) — un écran de la carte, pas une boîte du jeu : voir
-            // `LoginState::purge_confirm`. Il prend la place de l'écran « non connecté » tant que
-            // la question est posée, et n'existe que là : un appairage en cours ou une erreur de
-            // connexion ont leur propre geste à finir d'abord.
-            AuthStatus::Disconnected { failure: None }
-            | AuthStatus::Connecting
-            | AuthStatus::Connected
-                if state.purge_confirm =>
-            {
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Supprimer les données locales ?",
-                    &h2_font,
-                    TEXT,
-                    H2_LINE,
-                ) + H2_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "L'overlay va effacer de cet ordinateur ce qu'il y a écrit : votre \
-                 historique (combats, achats, échanges, pactes), réglages, combats en cours, \
-                 file d'envoi, gabarits de tour, journaux, caches, session \
-                 enregistrée, inscription au démarrage de l'ordinateur et entrées du registre \
-                 (Windows).",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                ) + P_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    // Même fin que `a_propos_tab::PURGE_INFO` (2026-11-28) : l'historique
-                    // local part avec le reste, et le site s'arrête après la période d'import.
-                    "Il se fermera ensuite. L'historique effacé ne se retrouve pas : seul celui \
-                 encore enregistré sur votre compte en ligne peut être récupéré, jusqu'en \
-                 janvier 2027.",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                );
-                y += ACTIONS_MARGIN_TOP;
-                // Deux boutons côte à côte, à la disposition de l'écran d'appairage : l'action
-                // qu'on est venu faire à DROITE en primaire (cyan du site), le retour en arrière
-                // à gauche en secondaire. C'est l'utilisateur qui a demandé l'effacement en
-                // arrivant ici — cet écran ne surgit jamais de lui-même —, et lui donner un
-                // « Supprimer » effacé pour l'en dissuader mentirait sur ce que le geste engage :
-                // ce qui protège du clic par inadvertance, c'est ce double écran, pas la
-                // couleur.
-                let half = (body_width - ACTIONS_GAP) / 2.0;
-                let cancel_rect =
-                    Rect::from_min_size(Pos2::new(body_left, y), Vec2::new(half, BUTTON_HEIGHT));
-                let confirm_rect = Rect::from_min_size(
-                    Pos2::new(body_left + half + ACTIONS_GAP, y),
-                    Vec2::new(half, BUTTON_HEIGHT),
-                );
-                if button(
-                    ui,
-                    cancel_rect,
-                    "Annuler",
-                    ButtonKind::Secondary,
-                    "login-effacement-annuler",
-                ) {
-                    tracing::info!("[données locales] effacement annulé.");
-                    state.purge_confirm = false;
-                }
-                if button(
-                    ui,
-                    confirm_rect,
-                    "Supprimer",
-                    ButtonKind::Primary,
-                    "login-effacement-confirmer",
-                ) {
-                    tracing::info!(
-                        "[données locales] effacement confirmé depuis la fenêtre de connexion."
-                    );
-                    state.purge_confirm = false;
-                    outcome.purge_local_data = true;
-                }
-                y += BUTTON_HEIGHT;
-            }
-            // **L'écran d'un compte lié** (2026-09-22) — il n'existait pas : `Connected` tombait
-            // dans la branche ci-dessous et affichait « vous n'êtes pas connecté », ce qui ne se
-            // voyait jamais, la fenêtre se refermant dès la validation du compte. Depuis le
-            // 2026-09-27, c'est aussi l'écran d'arrivée d'un appairage réussi : la Carte y reste
-            // jusqu'à « Fermer » (voir `App::pairing_seen`). L'entrée
-            // « Déconnecter » du menu de la zone de notification change cela : il faut un écran
-            // derrière la boîte de confirmation, et un endroit où revenir si elle est annulée.
-            //
-            // Il ne dit que ce que l'overlay SAIT : ni adresse électronique, ni nom de compte —
-            // rien qu'un jeton de session. Il fait face à l'écran de connexion, ligne pour ligne
-            // (pastille, titre, deux boutons).
-            AuthStatus::Connected => {
-                y = paint_status_row(
-                    ui,
-                    &ctx,
-                    body_left,
-                    y,
-                    "Connecté",
-                    StatusTone::ACCENT,
-                    state.animate.then_some(phases.pulse),
-                );
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Ce poste est appairé",
-                    &h2_font,
-                    TEXT,
-                    H2_LINE,
-                ) + H2_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Vos combats, vos achats et vos échanges partent vers wakfu-companion.com au \
-                     fil de la session. L'overlay ne détient qu'un jeton de session : ni votre \
-                     adresse électronique, ni votre mot de passe.",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                ) + P_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Les réglages sont dans « Paramètres », au pied de cette fenêtre.",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                );
-                y += ACTIONS_MARGIN_TOP;
-                let half = (body_width - ACTIONS_GAP) / 2.0;
-                let disconnect_rect =
-                    Rect::from_min_size(Pos2::new(body_left, y), Vec2::new(half, BUTTON_HEIGHT));
-                let close_rect = Rect::from_min_size(
-                    Pos2::new(body_left + half + ACTIONS_GAP, y),
-                    Vec2::new(half, BUTTON_HEIGHT),
-                );
-                if button(
-                    ui,
-                    disconnect_rect,
-                    "Se déconnecter",
-                    ButtonKind::Danger,
-                    "carte-se-deconnecter",
-                ) {
-                    tracing::info!("[connexion] « Se déconnecter » — confirmation demandée.");
-                    state.confirm = Some(CardConfirm::Disconnect);
-                }
-                if button(
-                    ui,
-                    close_rect,
-                    "Fermer",
-                    ButtonKind::Secondary,
-                    "carte-fermer",
-                ) {
-                    tracing::info!("[carte] « Fermer » depuis l'écran du compte.");
-                    outcome.close_window = true;
-                }
-                y += BUTTON_HEIGHT;
-            }
-            AuthStatus::Disconnected { failure: None } | AuthStatus::Connecting => {
-                // La pastille arc-en-ciel fait face à celle de l'écran connecté — voir
-                // [`StatusTone::rainbow`].
-                y = paint_status_row(
-                    ui,
-                    &ctx,
-                    body_left,
-                    y,
-                    "Non connecté",
-                    StatusTone::rainbow(phases.ring + RAINBOW_DOT_OFFSET),
-                    state.animate.then_some(phases.pulse),
-                );
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Ce poste n'est pas appairé",
-                    &h2_font,
-                    TEXT,
-                    H2_LINE,
-                ) + H2_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Associez-le à votre compte Wakfu Companion pour activer le suivi des \
-                 combats, du butin et de l'historique.",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                ) + P_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "La connexion se fait sur le site, dans votre navigateur.",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                );
-                y += ACTIONS_MARGIN_TOP;
-                // **« Fermer » à côté de « Se connecter »** (2026-09-22) — voir
-                // [`LoginOutcome::close_window`] : l'écran n'avait aucune sortie.
-                let half = (body_width - ACTIONS_GAP) / 2.0;
-                let connect_rect =
-                    Rect::from_min_size(Pos2::new(body_left, y), Vec2::new(half, BUTTON_HEIGHT));
-                let close_rect = Rect::from_min_size(
-                    Pos2::new(body_left + half + ACTIONS_GAP, y),
-                    Vec2::new(half, BUTTON_HEIGHT),
-                );
-                if button(
-                    ui,
-                    connect_rect,
-                    "Se connecter",
-                    ButtonKind::Primary,
-                    "login-se-connecter",
-                ) {
-                    tracing::info!("[connexion] « Se connecter » — appairage demandé.");
-                    auth_command_tx.send(AuthCommand::Retry);
-                }
-                if button(
-                    ui,
-                    close_rect,
-                    "Fermer",
-                    ButtonKind::Secondary,
-                    "login-fermer",
-                ) {
-                    tracing::info!("[carte] « Fermer » depuis l'écran de connexion.");
-                    outcome.close_window = true;
-                }
-                y += BUTTON_HEIGHT;
-                // Information des personnes (art. 12-13 du RGPD, `docs/analyse-rgpd.md` §3.4) :
-                // ce que la connexion engage est dit AVANT le geste. Les deux textes sont nommés,
-                // et le pied les ouvre — voir `paint_consent_notice`.
-                y += LINK_MARGIN_TOP;
-                y += paint_consent_notice(ui, center_x, body_width, y);
-                // **Le droit à l'effacement, exerçable ici** (RGPD art. 17,
-                // `docs/analyse-rgpd.md` §3.5, constat C5) : sans compte lié, cette fenêtre est la
-                // SEULE interface de l'overlay — la fenêtre Options, qui porte le même bouton sous
-                // « Vos données » de l'onglet « À propos », est alors inatteignable. Un lien discret et non un bouton :
-                // ce n'est pas ce qu'on vient faire sur cet écran, mais il faut pouvoir le faire
-                // après s'être déconnecté, c'est-à-dire exactement ici.
-                //
-                // **Seulement s'il y a quelque chose à effacer** (2026-09-22) : voir
-                // `LoginState::has_local_data` et `local_data::has_user_data`.
-                if has_local_data(state) {
-                    y += LINK_MARGIN_TOP;
-                    let mut confirm = false;
-                    y += link(
-                        ui,
-                        Pos2::new(center_x, y),
-                        "Supprimer les données locales",
-                        LinkKind::Danger,
-                        "login-effacer-donnees",
-                        || {
-                            tracing::info!("[données locales] effacement demandé — confirmation.");
-                            confirm = true;
-                        },
-                    );
-                    if confirm {
-                        state.purge_confirm = true;
-                    }
-                }
-            }
-            AuthStatus::PairingStarted {
-                pairing_code,
-                verification_url,
-                expires_at,
-            } => {
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "Confirmez ce code sur le site",
-                    &h2_font,
-                    TEXT,
-                    H2_LINE,
-                ) + H2_GAP;
-                y = paint_paragraph(
-                ui,
-                Pos2::new(body_left, y),
-                body_width,
-                "La page de connexion s'est ouverte dans votre navigateur. Connectez-vous avec \
-                 Discord ou Google si nécessaire, puis confirmez le code ci-dessous.",
-                &p_font,
-                TEXT_MUTED,
-                P_LINE,
-            );
-                // Encadré du code.
-                y += CODE_MARGIN_TOP;
-                let code_font = FontId::monospace(CODE_VALUE_SIZE);
-                let label_font = text::label_font(&ctx, CODE_LABEL_SIZE);
-                let label_galley = ui.fonts_mut(|f| {
-                    f.layout_no_wrap("CODE D'APPAIRAGE".to_owned(), label_font.clone(), ACCENT)
-                });
-                let code_height = CODE_PAD_TOP
-                    + CODE_VALUE_SIZE
-                    + CODE_LABEL_GAP
-                    + label_galley.rect.height()
-                    + CODE_PAD_BOTTOM;
-                let code_rect = Rect::from_min_size(
-                    Pos2::new(body_left, y),
-                    Vec2::new(body_width, code_height),
-                );
-                ui.painter()
-                    .rect_filled(code_rect, BUTTON_RADIUS, CODE_FILL);
-                ui.painter().rect_stroke(
-                    code_rect.shrink(0.5),
-                    BUTTON_RADIUS,
-                    Stroke::new(1.0, CODE_BORDER),
-                    egui::StrokeKind::Inside,
-                );
-                let code_width = spaced_width(ui, pairing_code, &code_font, CODE_VALUE_SPACING);
-                paint_spaced(
-                    ui,
-                    Pos2::new(
-                        center_x - code_width / 2.0,
-                        y + CODE_PAD_TOP + CODE_VALUE_SIZE / 2.0,
-                    ),
-                    pairing_code,
-                    &code_font,
-                    TEXT,
-                    CODE_VALUE_SPACING,
-                );
-                let label_width = spaced_width(ui, "CODE D'APPAIRAGE", &label_font, 0.4);
-                paint_spaced(
-                    ui,
-                    Pos2::new(
-                        center_x - label_width / 2.0,
-                        y + CODE_PAD_TOP
-                            + CODE_VALUE_SIZE
-                            + CODE_LABEL_GAP
-                            + label_galley.rect.height() / 2.0,
-                    ),
-                    "CODE D'APPAIRAGE",
-                    &label_font,
-                    ACCENT,
-                    0.4,
-                );
-                y += code_height;
-                // Ligne d'attente : points, libellé, compte à rebours.
-                y += WAIT_MARGIN_TOP;
-                let remaining = expires_at.saturating_duration_since(now);
-                let timer = format!(
-                    "expire dans {:02}:{:02}",
-                    remaining.as_secs() / 60,
-                    remaining.as_secs() % 60
-                );
-                let row_height = paint_wait_row(
-                    ui,
-                    Pos2::new(body_left, y),
-                    "En attente de confirmation",
-                    Some((&timer, body_left + body_width)),
-                    elapsed,
-                    state.animate,
-                );
-                y += row_height;
-                // Deux boutons côte à côte.
-                y += ACTIONS_MARGIN_TOP;
-                let half = (body_width - ACTIONS_GAP) / 2.0;
-                let copy_rect =
-                    Rect::from_min_size(Pos2::new(body_left, y), Vec2::new(half, BUTTON_HEIGHT));
-                let reopen_rect = Rect::from_min_size(
-                    Pos2::new(body_left + half + ACTIONS_GAP, y),
-                    Vec2::new(half, BUTTON_HEIGHT),
-                );
-                if button(
-                    ui,
-                    copy_rect,
-                    "Copier le code",
-                    ButtonKind::Primary,
-                    "login-copier",
-                ) {
-                    tracing::info!("[connexion] code d'appairage copié.");
-                    ctx.copy_text(pairing_code.clone());
-                }
-                if button(
-                    ui,
-                    reopen_rect,
-                    "Rouvrir la page",
-                    ButtonKind::Secondary,
-                    "login-rouvrir",
-                ) {
-                    tracing::info!(
-                        "[connexion] « Rouvrir la page » — page de vérification redemandée."
-                    );
-                    outcome.open_url = Some(verification_url.clone());
-                }
-                y += BUTTON_HEIGHT;
-                // Lien centré.
-                y += LINK_MARGIN_TOP;
-                let link_height = link(
-                    ui,
-                    Pos2::new(center_x, y),
-                    "Annuler l'appairage",
-                    LinkKind::Internal,
-                    "login-annuler",
-                    || {
-                        tracing::info!("[connexion] appairage annulé par l'utilisateur.");
-                        auth_command_tx.send(AuthCommand::CancelPairing);
-                    },
-                );
-                y += link_height;
-            }
-            AuthStatus::Disconnected {
-                failure: Some(failure),
-            } => {
-                // Statut : point rouge auréolé + libellé en capitales.
-                y = paint_status_row(
-                    ui,
-                    &ctx,
-                    body_left,
-                    y,
-                    "CONNEXION IMPOSSIBLE",
-                    StatusTone::ERROR,
-                    Some(phases.pulse),
-                );
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    &failure.headline,
-                    &h2_font,
-                    TEXT,
-                    H2_LINE,
-                ) + H2_GAP;
-                y = paint_paragraph(
-                    ui,
-                    Pos2::new(body_left, y),
-                    body_width,
-                    "L'overlay n'a pas pu se connecter au compte : le serveur Wakfu Companion n'a \
-                 pas répondu comme attendu. Vérifiez votre connexion internet, puis réessayez.",
-                    &p_font,
-                    TEXT_MUTED,
-                    P_LINE,
-                );
-                // Détail technique, sur une ligne, tronqué au besoin.
-                y += DETAIL_MARGIN_TOP;
-                y = paint_detail(ui, body_left, body_width, y, &failure.detail);
-                // Deux boutons côte à côte, comme sur la carte d'appairage : « Réessayer », et
-                // « Copier le détail » pour le support (constat C17 de `docs/analyse-rgpd.md`,
-                // décision du 2026-09-19 : un bouton de copie, pas de bloc repliable) — le détail
-                // tronqué à l'écran part entier dans le presse-papiers, titre compris, sans
-                // recopie à la main ni capture d'écran.
-                y += ACTIONS_MARGIN_TOP;
-                let half = (body_width - ACTIONS_GAP) / 2.0;
-                let retry_rect =
-                    Rect::from_min_size(Pos2::new(body_left, y), Vec2::new(half, BUTTON_HEIGHT));
-                let copy_rect = Rect::from_min_size(
-                    Pos2::new(body_left + half + ACTIONS_GAP, y),
-                    Vec2::new(half, BUTTON_HEIGHT),
-                );
-                if button(
-                    ui,
-                    retry_rect,
-                    "Réessayer",
-                    ButtonKind::Primary,
-                    "login-reessayer",
-                ) {
-                    tracing::info!("[connexion] « Réessayer » — nouvelle tentative demandée.");
-                    auth_command_tx.send(AuthCommand::Retry);
-                }
-                if button(
-                    ui,
-                    copy_rect,
-                    "Copier le détail",
-                    ButtonKind::Secondary,
-                    "login-copier-detail",
-                ) {
-                    tracing::info!("[connexion] détail de l'échec copié.");
-                    ctx.copy_text(failure_clipboard_text(&failure.headline, &failure.detail));
-                }
-                y += BUTTON_HEIGHT;
-            }
-        }
     }
 
     y
@@ -3976,19 +3116,6 @@ impl StatusTone {
         dot: ACCENT,
         halo: ACCENT_HALO,
     };
-
-    /// **Ce qui attend l'utilisateur** : « NON CONNECTÉ ». La pastille prend les couleurs du
-    /// liseré arc-en-ciel, et sa teinte tourne au même rythme (2026-09-22, demande utilisateur) —
-    /// elle fait face à la pastille accent de « CONNECTÉ ». Le libellé, lui, reste gris : la
-    /// couleur vit dans la pastille, pas dans le mot.
-    fn rainbow(phase: f32) -> Self {
-        let dot = RingStyle::Rainbow.color_at(phase);
-        Self {
-            text: BETA,
-            dot,
-            halo: dot.gamma_multiply(0.18),
-        }
-    }
 }
 
 /// L'encadré du détail technique (police à chasse fixe, une ligne, tronquée au besoin) — le même
@@ -4100,9 +3227,6 @@ fn paint_update_required(
 enum ButtonKind {
     Primary,
     Secondary,
-    /// Ce qui efface quelque chose — « Se déconnecter ». La forme du bouton bordé, le rouge des
-    /// liens destructifs (2026-09-22).
-    Danger,
 }
 
 /// Bouton du site (`.btn-primary` / `.v-btn-secondary`) : plein cyan ou bordé, texte centré.
@@ -4137,23 +3261,6 @@ fn button(ui: &mut egui::Ui, rect: Rect, label: &str, kind: ButtonKind, log_name
             TEXT,
             text::label_strong_font(ui.ctx(), BUTTON_FONT),
         ),
-        ButtonKind::Danger => (
-            if hovered {
-                DANGER_FILL_HOVER
-            } else {
-                Color32::TRANSPARENT
-            },
-            Stroke::new(
-                1.0,
-                if hovered {
-                    DANGER_BORDER_HOVER
-                } else {
-                    DANGER_BORDER
-                },
-            ),
-            ERROR_TEXT,
-            text::label_strong_font(ui.ctx(), BUTTON_FONT),
-        ),
     };
     ui.painter().rect_filled(rect, BUTTON_RADIUS, fill);
     if stroke != Stroke::NONE {
@@ -4181,15 +3288,13 @@ fn button(ui: &mut egui::Ui, rect: Rect, label: &str, kind: ButtonKind, log_name
 /// | --- | --- | --- |
 /// | [`LinkKind::External`] | accent `#00d2ff`, **flèche sortante** | ouvre le navigateur |
 /// | [`LinkKind::Internal`] | gris `#b4bcc5` | change d'écran sans quitter la Carte |
-/// | [`LinkKind::Danger`] | rouge `#ff8a83` | efface quelque chose |
 ///
-/// La flèche est réservée à l'externe : rien ne s'ouvre ailleurs pour les deux autres. Elle est
+/// La flèche est réservée à l'externe : rien ne s'ouvre ailleurs pour l'interne. Elle est
 /// **tracée à la main** ([`paint_external_arrow`]) parce qu'aucune fonte embarquée n'a « ↗ ».
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LinkKind {
     External,
     Internal,
-    Danger,
 }
 
 impl LinkKind {
@@ -4198,7 +3303,6 @@ impl LinkKind {
         match self {
             LinkKind::External => (ACCENT, Color32::from_rgb(0x7c, 0xe6, 0xff)),
             LinkKind::Internal => (TEXT_DIM, TEXT),
-            LinkKind::Danger => (ERROR_TEXT, Color32::from_rgb(0xff, 0xb0, 0xab)),
         }
     }
 }
@@ -4487,80 +3591,6 @@ fn foot_row(
     if let Some(index) = clicked {
         on_click(index);
     }
-}
-
-/// **La ligne d'acceptation sous « Se connecter »** — l'information due avant le geste (RGPD
-/// art. 12-13, `docs/analyse-rgpd.md` §3.4, constat C4).
-///
-/// Une phrase, et plus deux liens (2026-09-22, demande utilisateur). Elle en portait jusque-là,
-/// juste au-dessus des deux mêmes liens que le pied venait d'acquérir : « ça ne répète pas la même
-/// chose, parce que là en plus c'est relativement court, on l'a l'un au-dessus de l'autre, c'est
-/// vraiment perturbant ». Les deux textes sont donc **nommés en toutes lettres**, et c'est le pied
-/// qui les ouvre — quelques dizaines de pixels plus bas, sur tous les écrans.
-///
-/// Onze points, en italique et plus gris que le corps : l'information reste donnée avant le geste,
-/// sans prendre la place d'une action — elle occupe deux lignes au lieu des cinq de l'ancienne
-/// composition. Rend la hauteur occupée.
-fn paint_consent_notice(ui: &mut egui::Ui, center_x: f32, width: f32, top: f32) -> f32 {
-    let font = text::label_font(ui.ctx(), CONSENT_SIZE);
-    let galley = ui.fonts_mut(|f| {
-        let mut job = LayoutJob::simple(CONSENT_NOTICE.to_owned(), font, CONSENT_TEXT, width);
-        job.sections[0].format.line_height = Some(CONSENT_LINE);
-        job.halign = egui::Align::Center;
-        f.layout_job(job)
-    });
-    let height = galley.rect.height();
-    // Italique simulé : `paint_italic` cisaille les sommets proportionnellement à leur hauteur
-    // au-dessus de la ligne de base, ce qui vaut ligne par ligne dans un galley qui en a deux.
-    paint_italic(ui, Pos2::new(center_x, top), galley, CONSENT_TEXT);
-    height
-}
-
-/// Trois points cyan qui pulsent, un libellé, et à droite un compte à rebours facultatif — rend
-/// la hauteur de la ligne.
-fn paint_wait_row(
-    ui: &mut egui::Ui,
-    top_left: Pos2,
-    label: &str,
-    timer: Option<(&str, f32)>,
-    elapsed: Duration,
-    animate: bool,
-) -> f32 {
-    let font = text::label_font(ui.ctx(), WAIT_SIZE);
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, TEXT_DIM));
-    let row_height = galley.rect.height();
-    let center_y = top_left.y + row_height / 2.0;
-    let t = elapsed.as_secs_f32() / DOTS_PERIOD.as_secs_f32();
-    for i in 0..3 {
-        // `v-web-pulse` : 0,30 → 1 → 0,30 sur la période, chaque point décalé de 0,2 s.
-        let local = if animate {
-            (t - i as f32 * 0.2 / DOTS_PERIOD.as_secs_f32()).fract()
-        } else {
-            0.0
-        };
-        let local = if local < 0.0 { local + 1.0 } else { local };
-        let opacity = 0.30 + 0.70 * (0.5 - 0.5 * (local * std::f32::consts::TAU).cos());
-        let lift = -(0.5 - 0.5 * (local * std::f32::consts::TAU).cos());
-        let x = top_left.x + WAIT_DOT / 2.0 + i as f32 * (WAIT_DOT + WAIT_DOT_GAP);
-        ui.painter().circle_filled(
-            Pos2::new(x, center_y + lift),
-            WAIT_DOT / 2.0,
-            ACCENT.gamma_multiply(opacity),
-        );
-    }
-    let text_left = top_left.x + 3.0 * WAIT_DOT + 2.0 * WAIT_DOT_GAP + WAIT_TEXT_GAP;
-    ui.painter()
-        .galley(Pos2::new(text_left, top_left.y), galley, TEXT_DIM);
-    if let Some((timer, right)) = timer {
-        ui.painter().text(
-            Pos2::new(right, center_y),
-            Align2::RIGHT_CENTER,
-            timer,
-            FontId::monospace(DETAIL_SIZE),
-            TEXT_DIM,
-        );
-    }
-    row_height
 }
 
 /// Paragraphe à interligne fixé, replié sur `width` — rend le `y` du bas.

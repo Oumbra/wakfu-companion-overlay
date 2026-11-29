@@ -40,8 +40,8 @@ quitter, Options, sélection multiple.
 Prépare `vendor/wgpu-hal-30.0.1` (patch DirectComposition, à la racine du dépôt — voir
 `patches/setup-vendor.sh`) s'il est absent, puis `cargo run -p overlay-ui`. `Ctrl+Shift+W` bascule
 interactif / clic-traversant (hotkey global, fonctionne sans focus). `Ctrl+Shift+R` force un
-rafraîchissement de tous les overlays (redessin + réaffirmation topmost immédiate + nouvelle
-demande des réglages de compte — voir `App::force_refresh`, `main.rs`) : demande utilisateur
+rafraîchissement de tous les overlays (redessin + réaffirmation topmost immédiate — voir
+`App::force_refresh`, `main.rs`) : demande utilisateur
 explicite 2026-09-02 pour récupérer un overlay bloqué (mauvaise taille, plus au premier plan, Suivi
 resté vide) sans relancer tout le processus.
 
@@ -55,8 +55,8 @@ focus au jeu) donc ne reçoivent JAMAIS `WindowEvent::KeyboardInput`. Un hotkey 
 (à l'origine en Ctrl+Alt, harmonisé sur Ctrl+Shift le 2026-09-06 comme `Ctrl+Shift+W`/
 `Ctrl+Shift+R`) a réglé ça jusqu'au 2026-09-17, puis a été retiré à la demande de l'utilisateur :
 une combinaison qui tue l'overlay d'un geste, sans confirmation, n'a pas sa place derrière un
-raccourci global. `Ctrl+Alt+D` (déconnexion) a existé de même jusqu'au 2026-09-13 : c'est désormais
-un bouton de l'onglet « Paramètres », section « Compte ».
+raccourci global. `Ctrl+Alt+D` (déconnexion) a existé de même jusqu'au 2026-09-13 ; la
+déconnexion elle-même a disparu le 2026-11-29 avec la connexion persistante.
 
 ## Raccourcis personnalisables (onglet « Raccourcis » de la fenêtre Options)
 
@@ -152,23 +152,27 @@ du mainteneur, voir §9 du plan) — pas de repositionnement manuel des panneaux
 §9 du plan) — pas de thème ni de mode daltonien, un overlay colle au design du jeu plutôt que
 d'offrir un réglage ; palette fixe assumée.
 
-## Compte lié (roster + suivi) — lot L4
+## Sans compte — récupération de l'historique (jusqu'en janvier 2027)
 
-Au démarrage, un thread `overlay-auth` dédié (`spawn_auth_thread`, `main.rs`) tente de récupérer
-les réglages du compte web (`overlay_sync::client::fetch_settings`, un seul `GET /api/v1/settings`
-— roster de personnages ET liste des entrées suivies, deux clés du même objet `data`), **jamais
-bloquant** pour le reste de l'overlay :
+Depuis le 2026-11-29, l'overlay démarre sans compte et ne garde aucune session : la Carte
+(`panels/login.rs`) ne couvre que le démarrage et la mise à jour, puis les fenêtres de l'overlay
+s'ouvrent. Deux chemins seulement parlent encore au compte web, le temps de la période d'import :
 
-1. Jeton natif déjà stocké (trousseau OS, repli fichier — voir `overlay-sync::token_store`) →
-   `GET /api/v1/settings` directement.
-2. Sinon (ou jeton devenu invalide) → appairage par code (`overlay_sync::pair_and_wait`) : le code
-   et l'URL de confirmation (`<domaine>/pair?code=...`) sont affichés en **console**, le navigateur
-   par défaut est ouvert en best-effort. Sans confirmation (ou sans réseau), l'overlay continue
-   simplement sans roster ni suivi — repli entier sur `breed` (voir `overlay_engine::class_breed`),
-   comme le mode invité du web.
+1. **« Récupérer mon historique en ligne »** (Options › À propos › Vos données,
+   `history_recovery.rs`) : appairage par code (`overlay_sync::pair_and_wait`, la page
+   `<domaine>/pair?code=...` s'ouvre dans le navigateur), `GET /api/v1/auth/me`, recopie unique des
+   réglages si `local-settings.json` manque (`GET /api/v1/settings`), import des quatre historiques
+   dans `history.sqlite3`, `POST /api/v1/history/imported`, puis `DELETE /api/v1/auth/native/session`.
+   Le jeton n'est jamais enregistré.
+2. **Une session laissée par une version antérieure** (jeton dans le trousseau,
+   `background::spawn_legacy_session_thread`) : au démarrage, en arrière-plan, la même suite
+   (sans appairage), puis la session est effacée côté serveur et le jeton quitte le trousseau. Un
+   échec garde le jeton et réessaie au lancement suivant ; rien ne bloque l'affichage. Seul
+   l'ingestion de `wakfu.log` attend la recopie des réglages, au plus 20 s, et seulement si
+   `local-settings.json` manque (`engine_thread::ACCOUNT_SETTINGS_WAIT`).
 
-Les réglages récupérés sont poussés à l'`Engine` (thread dédié) via un canal, appliqués de façon
-non bloquante entre deux lots de lignes — jamais en attendant dessus. Domaine de l'API configurable
+Le roster, le profil d'alertes et les recherches de chat vivent dans `local-settings.json`
+(`overlay_engine::local_settings`). Plus rien n'est écrit au compte. Domaine de l'API configurable
 via `WAKFU_COMPANION_API_URL` (utile contre un `wrangler pages dev` local du dépôt
 `wakfu-companion`) ; repli par défaut sur `claude-dev.wakfu-companion.com`, **pas** la prod — voir
 `overlay-sync/README.md`.

@@ -14,6 +14,19 @@ du dépôt `wakfu-companion` (section 8 pour le reliquat issu de l'overlay).
 | --- | --- | --- | --- |
 | — | Optionnel, écarté le 2026-09-18 : `--purge-local-data` en ligne de commande ; à rouvrir seulement si un désinstalleur arrive | C5 | — |
 
+## Mis à jour le 2026-11-29 (plus de connexion persistante)
+
+L'overlay démarre sans compte et ne garde aucune session (`docs/plan-historique-local.md` §9.2).
+Conséquences sur les constats clos :
+
+| Constat | Ce qui change |
+| --- | --- |
+| C4 | La ligne d'acceptation sous « Se connecter » a disparu avec l'écran ; « Vos données » dit que l'overlay fonctionne sans compte et ce que fait le bouton « Récupérer mon historique en ligne » |
+| C5 | Plus de portée « déconnexion » ni de rotation du jeton : chaque connexion (bouton de récupération, session d'une version antérieure retrouvée au démarrage) se termine par `DELETE /api/v1/auth/native/session` et l'effacement du jeton. « Supprimer les données locales » reste, et révoque côté serveur un jeton qui subsisterait |
+| C6, C8 | Plus de vidage des journaux ni de `turn-templates/` « à la déconnexion » : il n'y a plus de déconnexion ; « Supprimer les données locales » les efface toujours |
+| C7 | Plus d'avis « session conservée en clair » dans les Options : aucune session n'est conservée. Le fichier de repli en `0600` reste le temps d'une fin de session antérieure |
+| C22 | Caduc : `DISCONNECT_INFO` est retiré avec la déconnexion |
+
 ## Fait le 2026-09-25 (audit des textes contre le code)
 
 Relecture de chaque phrase de « À propos », des écrans de connexion et de déconnexion, du README
@@ -23,7 +36,7 @@ et des analyses face au code (`45e0828`, version 0.82.10). Constats numérotés 
 | --- | --- | --- |
 | C20 | Titre de la fenêtre au premier plan (n'importe quelle application) écrit toutes les 3 s au niveau `info` tant qu'un overlay est rétrogradé ; nom du partenaire d'Inviter/Suivre en `info`/`warn`. Passés en `debug` (« Journal détaillé »), dont l'infobulle le dit | `main.rs::sync_topmost`, `main.rs`/`bin/…-x11.rs` (raccourcis multicompte), `chat_command.rs::send`, `panels/options_modal.rs` |
 | C21 | « Avant l'appairage, rien ne part » était faux : `GET /api/v1/game-servers` part sans authentification à chaque lancement, et l'historique relu dans `wakfu.log` est envoyé au moment de l'appairage. La liste de ce qui part omettait le Suivi, les ventes récupérées à l'HDV et le détail des combats (soins, armure, sorts, butin, XP, kamas, serveur). Texte réécrit, test étendu | `panels/a_propos_tab.rs::SECTIONS`, README « Vos données » |
-| C22 | La déconnexion vide la file d'envoi (`SyncCommand::Deactivate`) : l'historique pas encore envoyé est perdu, et aucun texte ne le disait. Constante partagée `DISCONNECT_INFO`, affichée dans la section « Compte » (Options et Carte) et dans la confirmation de la Carte | `a_propos_tab::DISCONNECT_INFO`, `options_modal.rs`, `login.rs` |
+| C22 | *(Caduc depuis le 2026-11-29 : plus de file d'envoi, la déconnexion garde historique et réglages ; `DISCONNECT_INFO` le dit.)* La déconnexion vide la file d'envoi (`SyncCommand::Deactivate`) : l'historique pas encore envoyé est perdu, et aucun texte ne le disait. Constante partagée `DISCONNECT_INFO`, affichée dans la section « Compte » (Options et Carte) et dans la confirmation de la Carte | `a_propos_tab::DISCONNECT_INFO`, `options_modal.rs`, `login.rs` |
 | C23 | « Journal de 14 jours » : ce sont 14 fichiers quotidiens (« vos 14 derniers jours d'utilisation »). Le plafond de 16 Mio repartait de zéro à chaque lancement : il part désormais de la taille du fichier du jour | `a_propos_tab.rs`, `logging.rs::todays_log_size` |
 | C24 | « Supprimer les données locales » : la liste omettait l'inscription au démarrage et les clés de registre ; le dossier `%APPDATA%\wakfu-companion-overlay` restait vide derrière la purge. Surtout, l'ancienne racine (C13) était visée par `ProjectDirs::project_path()`, un fragment RELATIF : ni la migration ni la purge ne la trouvaient. Chemins absolus (`app_dirs::own_root`), dossier parent purgé | `overlay-engine/src/app_dirs.rs`, `config.rs::{legacy_root, own_root, migrate_legacy_root}`, `local_data.rs` |
 | C25 | « Deux fonctions optionnelles » pour trois fonctions, dont F1/F2 non désactivables. Case « Activer les raccourcis multicompte » (onglet « Raccourcis »), **décochée par défaut** même pour une configuration existante (décision du mainteneur) ; « Trois fonctions » dans « À propos » et le README | `shortcuts.rs`, `config.rs::multiaccount_shortcuts`, `panels/raccourcis_tab.rs` |
@@ -52,7 +65,7 @@ déploiement » ci-dessous sont retirées et le lien de l'en-tête vise `main`.
 | C17 | Bouton « Copier le détail » à côté de « Réessayer » sur l'écran d'erreur de connexion (titre + détail complet dans le presse-papiers) — décision : pas de bloc repliable | `panels/login.rs::failure_clipboard_text` |
 | C11 | Rien à changer : la case ne coupe que l'installation, la vérification est annoncée « à chaque lancement » dans « À propos » et la politique | — |
 | C5 | **Rotation du jeton natif appelée** : au démarrage, jeton accepté et file d'envoi pas encore activée, `POST /api/v1/auth/native/session` s'il a plus de 7 jours ou si sa date d'émission est inconnue ; nouveau jeton écrit au trousseau avant d'être utilisé, échec = ancien jeton conservé, jamais une déconnexion. Date d'émission dans `native-session.issued-at` (posée par `save_token`, effacée par `clear_token`). Actif en production depuis le déploiement du site (confirmé le 2026-09-25) | `overlay-ui/src/background.rs::rotate_token_if_due`, `overlay-sync/src/client.rs::rotate_native_session`, `token_store.rs::token_age` |
-| C9 | **Écriture partielle** de `PATCH /api/v1/settings` : `profile` ne part plus qu'avec ses trois champs d'alerte (`patch`, fusion côté serveur), `roster` avec les seuls comptes modifiés ou créés et les `removedIds` (écart avec le roster connu, `Roster::patch_against`) ; `profile_raw` et `RosterAccount::extra` retirés, le pseudo et l'avatar ne transitent plus par l'overlay ; un refus (`rejected`) est journalisé, la version du compte l'emporte. Actif en production depuis le déploiement du site (confirmé le 2026-09-25) | `overlay-engine/src/profile.rs::patch_fields`, `roster.rs::patch_against`, `overlay-sync/src/client.rs::patch_settings` |
+| C9 | *(Caduc depuis le 2026-11-29 : l'overlay n'écrit plus rien au compte.)* **Écriture partielle** de `PATCH /api/v1/settings` : `profile` ne part plus qu'avec ses trois champs d'alerte (`patch`, fusion côté serveur), `roster` avec les seuls comptes modifiés ou créés et les `removedIds` (écart avec le roster connu, `Roster::patch_against`) ; `profile_raw` et `RosterAccount::extra` retirés, le pseudo et l'avatar ne transitent plus par l'overlay ; un refus (`rejected`) est journalisé, la version du compte l'emporte. Actif en production depuis le déploiement du site (confirmé le 2026-09-25) | `overlay-engine/src/profile.rs::patch_fields`, `roster.rs::patch_against`, `overlay-sync/src/client.rs::patch_settings` |
 | C12 | Démarrage automatique **décoché par défaut** : `autostart::enable_by_default_once` et le jalon `config.toml::autostart_initialized` retirés, seule la case de la fenêtre Options inscrit l'overlay. Une inscription posée d'office par les versions du 16 au 19 reste en place (la retirer d'office serait le même geste à l'envers), la case la montre et la retire | `overlay-ui/src/autostart.rs`, `overlay-ui/src/config.rs`, §9.1 novodecies du plan |
 
 ## Ce qui est clos côté overlay (pour mémoire)
@@ -63,10 +76,10 @@ déploiement » ci-dessous sont retirées et le lien de l'en-tête vise `main`.
 - C2 : §10 du plan d'architecture réécrit.
 - C3 : autocomplétion retirée, `fight-*.json` purgés à la fermeture du jeu, file de synchro vidée à
   la déconnexion et sans écriture hors compte.
-- C4 : section « Vos données » dans « À propos », ligne d'acceptation sous « Se connecter »,
-  licence MIT.
-- C5 : purge à la déconnexion, bouton « Supprimer les données locales », appel de
-  `DELETE /api/v1/auth/native/session` et rotation du jeton au démarrage passé 7 jours.
+- C4 : section « Vos données » dans « À propos », licence MIT (la ligne d'acceptation sous
+  « Se connecter » a disparu avec l'écran le 2026-11-29).
+- C5 : bouton « Supprimer les données locales », appel de `DELETE /api/v1/auth/native/session` à
+  la fin de chaque connexion ; plus de session persistante depuis le 2026-11-29.
 - C6 : plus rien de personnel au niveau `info`, plafond de 16 Mio/jour, « Journal détaillé »
   décoché par défaut, journaux vidés à la déconnexion.
 - C8 : `turn-templates/` effacé à la déconnexion et par le bouton.

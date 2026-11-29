@@ -1,43 +1,34 @@
 //! **Effacement des données locales** — le droit à l'effacement (RGPD art. 17) rendu exerçable
-//! depuis l'overlay, constat **C5** de [`docs/analyse-rgpd.md`](../../../docs/analyse-rgpd.md)
-//! : la déconnexion n'effaçait que le jeton, et rien dans l'interface ne purgeait les
-//! combats en cours, la file d'envoi, les gabarits de tour, les journaux ni la configuration.
+//! depuis l'overlay, constat **C5** de [`docs/analyse-rgpd.md`](../../../docs/analyse-rgpd.md).
 //!
-//! ## Deux portées, jamais une seule
+//! Un seul geste depuis le 2026-11-29 : le bouton « Supprimer les données locales » (fenêtre
+//! Options › À propos › Vos données). Il emporte la racine de dossiers en entier (et l'ancienne, si
+//! elle subsiste), les jetons du trousseau système (tous les déploiements,
+//! `token_store::clear_all_tokens`), l'inscription au démarrage de l'ordinateur et les clés de
+//! registre de l'overlay (Windows) — l'état d'une installation neuve. La portée « déconnexion »
+//! a disparu avec la connexion persistante (`docs/plan-historique-local.md` §9).
 //!
-//! | Portée | Déclencheur | Ce qui part |
-//! | --- | --- | --- |
-//! | [`Scope::OnDisconnect`] | toute déconnexion volontaire (fenêtre Options, Carte, zone de notification) — `background::spawn_auth_thread`. Un jeton refusé (401) n'efface que le jeton | les fichiers qui portent des **tiers** ou une **capture d'écran** : `data/` (combats en cours et récap de session), `watchlist-counts.json`, `turn-templates/`, plus le contenu des journaux (`logs/*` vidés, `focus.log` supprimé) |
-//! | [`Scope::Everything`] | bouton « Supprimer les données locales » (fenêtre Options › À propos › Vos données, écran de connexion) | la racine de dossiers en entier (et l'ancienne, si elle subsiste), les jetons du trousseau système (tous les déploiements, `token_store::clear_all_tokens`), l'inscription au démarrage de l'ordinateur et les clés de registre de l'overlay (Windows) — l'état d'une installation neuve |
+//! Le geste commence par **effacer la session côté serveur** ([`revoke_server_session`]), s'il en
+//! reste une dans le trousseau (une version antérieure qui gardait la connexion) : un jeton effacé
+//! du disque restait valide en base. C'est la seule partie de l'effacement qui ne dépend pas de
+//! cette machine, et la seule qui puisse échouer sans conséquence : hors ligne, la purge locale se
+//! fait quand même et la session expire d'elle-même côté serveur.
 //!
-//! Les deux gestes commencent par **effacer la session côté serveur**
-//! ([`revoke_server_session`]) : un jeton effacé du disque restait valide en base, donc utilisable
-//! par qui en aurait pris copie (2026-09-18, route `DELETE /api/v1/auth/native/session` ajoutée
-//! côté `wakfu-companion` pour ce constat). C'est la seule partie de l'effacement qui ne dépend pas
-//! de cette machine, et la seule qui puisse échouer sans conséquence : hors ligne, la purge locale
-//! se fait quand même et la session expire d'elle-même côté serveur.
+//! L'historique local (`history.sqlite3`, 2026-11-27) part avec le reste. Le thread qui l'écrit ne
+//! garde la base ouverte que le temps d'un lot (`background::spawn_history_thread`), pour que cet
+//! effacement puisse la supprimer sous Windows.
 //!
-//! L'historique local (`history.sqlite3`, 2026-11-27) suit la même règle : c'est l'historique du
-//! joueur, sur son poste, pas une donnée du compte — il ne part qu'avec « Supprimer les données
-//! locales ». Le thread qui l'écrit ne garde la base ouverte que le temps d'un lot
-//! (`background::spawn_history_thread`), pour que cet effacement puisse la supprimer sous Windows.
-//!
-//! La portée de déconnexion ne touche ni la configuration ni les caches : se déconnecter n'est pas
-//! désinstaller, et reperdre son chemin de `wakfu.log` ou son catalogue à chaque déconnexion serait
-//! une punition, pas une protection. C'est le bouton qui va jusque-là, et il le dit avant.
-//!
-//! La file de synchro (`sync-queue.sqlite3`) n'est pas dans la liste de [`Scope::OnDisconnect`] :
-//! elle est déjà vidée par le thread de synchro lui-même (`SyncCommand::Deactivate`, constat C3,
-//! 2026-09-18) — la purger ici en doublon fermerait la base sous les pieds de ce thread.
+//! L'ancienne file d'envoi (`sync-queue.sqlite3`, retirée le 2026-11-29) est supprimée au
+//! démarrage avec les autres fichiers devenus inutiles ([`remove_obsolete_caches`]).
 //!
 //! ## Une racine, plus l'ancienne tant qu'elle existe
 //!
 //! Depuis le 2026-09-19 tout le dépôt construit ses dossiers par `overlay_engine::app_dirs`
 //! (constat C13) : une seule racine, `wakfu-companion-overlay`. L'ancienne racine de `config.toml`
 //! et des gabarits (`%APPDATA%\Oumbra\wakfu-companion-overlay\` sous Windows) est migrée puis
-//! supprimée au démarrage (`config::migrate_legacy_root`) ; [`Scope::Everything`] la liste quand
-//! même, au cas où elle aurait survécu à une migration en échec — un effacement complet ne doit
-//! rien laisser derrière lui. Sous Linux les deux se confondent : les chemins sont **dédupliqués**
+//! supprimée au démarrage (`config::migrate_legacy_root`) ; l'effacement la liste quand même, au
+//! cas où elle aurait survécu à une migration en échec — un effacement complet ne doit rien
+//! laisser derrière lui. Sous Linux les deux se confondent : les chemins sont **dédupliqués**
 //! ([`targets`]).
 //!
 //! ## Ce que « best-effort » veut dire ici
@@ -45,57 +36,23 @@
 //! Aucune suppression n'est vitale et aucune n'interrompt quoi que ce soit : un fichier absent est
 //! le résultat attendu, un fichier verrouillé (antivirus, journal du jour ouvert par un autre
 //! process) est journalisé dans le [`PurgeReport`] et la purge continue. Le rapport est rendu à
-//! l'appelant, qui le journalise — ce que l'interface en montre, elle, est un compte de fichiers,
-//! jamais une bannière d'erreur par chemin.
-//!
-//! ## Les journaux du jour sont VIDÉS, pas supprimés
-//!
-//! Une déconnexion ne ferme pas l'overlay : il revient à son écran de connexion et continue de
-//! journaliser. Or `tracing_appender` tient le fichier du jour **ouvert** et ne rouvre qu'à la
-//! rotation (minuit) — supprimer ce fichier laisse le programme écrire dans un inode sans nom, et
-//! le journal serait muet jusqu'au lendemain, précisément quand on cherche pourquoi la
-//! reconnexion échoue. [`Scope::OnDisconnect`] **tronque** donc chaque fichier de `logs/`
-//! ([`truncate_logs`]) : le contenu — noms de personnages, chemin du log, auteur de message
-//! (constat C6) — part pour de bon, le fichier reste et l'appender continue d'écrire dedans.
-//!
-//! [`Scope::Everything`] n'a pas ce souci : l'overlay se ferme juste après, le dossier part en
-//! entier.
+//! l'appelant, qui le journalise.
 //!
 //! **L'appelant doit garantir que rien ne réécrit derrière.** Les threads qui écrivent ces
 //! fichiers tiennent leur contenu en mémoire : une purge seule serait défaite par la prochaine
-//! sauvegarde périodique. C'est pourquoi la déconnexion fait d'abord oublier sa session au moteur
-//! (`Engine::forget_session`, appelé sur `EngineCommand::Disconnect`) et au récap de l'hôte
+//! sauvegarde périodique. C'est pourquoi le récap de l'hôte est purgé d'abord
 //! (`recap_session::RecapSession::purge`), et pourquoi le bouton **ferme l'overlay** juste après.
 
 use std::path::{Path, PathBuf};
 
 /// Nom de projet de la racine « sans qualifieur » — celle de `logging::log_dir`,
-/// `overlay_engine::fight_store`/`watchlist` et de tout `overlay_sync` (jeton, file de synchro,
-/// caches, mises à jour). Les crates concernés ont chacun la même constante, avec la même variante
+/// `overlay_engine::fight_store`/`watchlist`/`local_settings` et de tout `overlay_sync` (jeton,
+/// icônes, mises à jour). Les crates concernés ont chacun la même constante, avec la même variante
 /// de test : un test qui purge ne doit jamais viser le vrai dossier de l'utilisateur.
 #[cfg(not(test))]
 const SHARED_APP_NAME: &str = "wakfu-companion-overlay";
 #[cfg(test)]
 const SHARED_APP_NAME: &str = "wakfu-companion-overlay-test";
-
-/// Ce que la purge emporte — voir le tableau de la doc de module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    /// Les fichiers à tiers et à captures, plus les journaux. Configuration et caches conservés.
-    OnDisconnect,
-    /// Tout : la racine de dossiers (et l'ancienne), le jeton du trousseau, l'inscription au démarrage.
-    Everything,
-}
-
-impl Scope {
-    /// Comment la portée se nomme au journal — l'interface, elle, a ses propres libellés.
-    fn log_name(self) -> &'static str {
-        match self {
-            Scope::OnDisconnect => "déconnexion",
-            Scope::Everything => "effacement complet",
-        }
-    }
-}
 
 /// Ce qu'une purge a fait — rendu à l'appelant plutôt que journalisé ici : c'est lui qui sait
 /// depuis quel geste elle part, et le journal fait partie de ce qui est effacé.
@@ -133,93 +90,11 @@ fn shared_dirs() -> Option<directories::ProjectDirs> {
     overlay_engine::app_dirs::project_dirs(SHARED_APP_NAME)
 }
 
-/// **L'overlay a-t-il déjà écrit quelque chose sur cette machine ?** — ce qui décide d'offrir ou
-/// non « Supprimer les données locales » (2026-09-22, demande utilisateur : « ce lien devrait être
-/// proposé uniquement s'il y a des données locales ; à la première connexion, l'utilisateur ne
-/// comprendra pas qu'il s'affiche alors qu'il n'a rien, ça va peut-être l'inquiéter »).
-///
-/// **Ce n'est pas `targets(Everything).iter().any(exists)`**, et c'est tout le piège : le dossier
-/// de configuration et le journal du jour sont créés par le lancement EN COURS, avant même que la
-/// carte s'affiche. Ce test-là répondrait toujours « oui », y compris au tout premier démarrage —
-/// exactement le cas qu'on veut écarter.
-///
-/// Sont donc sondés les seuls dépôts qu'un usage réel laisse derrière lui :
-///
-/// - un jeton de session dans le trousseau — il n'y en a qu'après un appairage ;
-/// - un combat en cours ou un récap de session (`fight_store`) ;
-/// - l'historique local (`overlay_history`, `history.sqlite3`) ;
-/// - les compteurs de Suivi (`watchlist`) ;
-/// - un gabarit de tour (`turn_watch::templates`) ;
-/// - l'ancienne racine de configuration, si une migration l'a laissée ;
-/// - un `config.toml` **antérieur au démarrage du processus** — le seul test qui distingue
-///   « déjà utilisé » de « première ouverture », puisque le fichier existe dans les deux cas.
-///
-/// Sondé une fois, au premier affichage de l'écran, et retenu par l'appelant : pas d'accès disque
-/// à chaque frame.
-pub fn has_user_data(process_start: std::time::SystemTime) -> bool {
-    if overlay_sync::token_store::load_token().is_some() {
-        return true;
-    }
-    let mut paths = vec![
-        overlay_engine::fight_store::default_store_dir(),
-        overlay_engine::watchlist::default_store_path(),
-    ];
-    paths.extend(crate::turn_watch::templates::dir());
-    paths.extend(crate::config::legacy_root());
-    paths.extend(overlay_history::HistoryStore::default_path().ok());
-    if paths.iter().any(|path| not_empty(path)) {
-        return true;
-    }
-    crate::config::config_path().is_some_and(|path| older_than(&path, process_start))
-}
-
-/// Le chemin existe **et porte quelque chose** : un dossier créé mais vide — `data/` posé au
-/// démarrage sans qu'aucun combat n'ait eu lieu — ne compte pas comme une donnée de l'utilisateur.
-fn not_empty(path: &Path) -> bool {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
-            .map(|mut entries| entries.next().is_some())
-            .unwrap_or(false),
-        Ok(meta) => meta.len() > 0,
-        Err(_) => false,
-    }
-}
-
-/// Le fichier existe et sa dernière écriture précède `instant` — voir [`has_user_data`]. Une
-/// horloge illisible (système de fichiers exotique, date dans le futur après un changement d'heure)
-/// rend `false` : dans le doute, la Carte n'annonce pas des données qu'elle n'a pas vues.
-fn older_than(path: &Path, instant: std::time::SystemTime) -> bool {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|modified| modified < instant)
-}
-
-/// **Les chemins que `scope` emporte**, dans l'ordre de suppression et sans doublon.
-///
-/// Les journaux viennent **en dernier** : le rapport de purge y est écrit par l'appelant, autant
-/// qu'il ait une chance d'y rester jusqu'au bout.
-pub fn targets(scope: Scope) -> Vec<PathBuf> {
+/// **Les chemins que l'effacement emporte**, dans l'ordre de suppression et sans doublon.
+pub fn targets() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    match scope {
-        Scope::OnDisconnect => {
-            // `data/` : un fichier par combat en cours (`fight-*.json`, ses combattants nommés) et
-            // le récap de session (`recap-session.json`), qui vit dans le même dossier.
-            paths.push(overlay_engine::fight_store::default_store_dir());
-            // Compteurs de Suivi : répliqués au compte (`client::patch_watchlist_counts`), donc
-            // retrouvés à la reconnexion — le fichier local n'est qu'un cache de secours.
-            paths.push(overlay_engine::watchlist::default_store_path());
-            // Gabarits de tour : un PNG du nom du personnage RENDU À L'ÉCRAN et le nom en clair
-            // à côté (constat C8).
-            paths.extend(crate::turn_watch::templates::dir());
-            // `focus.log`, lui, est écrit par un process éphémère qui n'existe plus quand on
-            // arrive ici (`turn_watch::notify::focus_window`) : rien ne le tient ouvert, il part
-            // franchement. Le dossier `logs/` est traité à part, voir [`truncate_logs`].
-            paths.extend(
-                crate::turn_watch::templates::data_dir()
-                    .map(|dir| dir.join(crate::turn_watch::FOCUS_LOG)),
-            );
-        }
-        Scope::Everything => {
+    {
+        {
             // La racine en entier — voir « Une racine, plus l'ancienne » dans la doc de module.
             // Rien n'est énuméré fichier par fichier ici : un cache ajouté demain dans cette
             // racine doit partir avec le reste sans que ce module l'apprenne.
@@ -242,7 +117,7 @@ pub fn targets(scope: Scope) -> Vec<PathBuf> {
 }
 
 /// Retire les doublons **et les chemins contenus dans un autre** de la liste : sous Linux les deux
-/// racines se confondent, et `logs/` est sous la racine que [`Scope::Everything`] efface déjà.
+/// racines se confondent, et `logs/` est sous la racine que l'effacement emporte déjà.
 /// Supprimer un dossier deux fois n'est pas faux (le second passage compte un absent), mais le
 /// rapport serait trompeur.
 fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -257,32 +132,25 @@ fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     kept
 }
 
-/// **Efface ce que `scope` emporte** et rend le rapport. Pour [`Scope::Everything`], efface aussi
-/// ce qui ne vit pas dans ces dossiers : les jetons du trousseau système, un par déploiement
+/// **Efface les données locales** et rend le rapport. Efface aussi ce qui ne vit pas dans ces
+/// dossiers : les jetons du trousseau système, un par déploiement
 /// (`overlay_sync::token_store::clear_all_tokens`), l'inscription au démarrage de l'ordinateur (`crate::autostart` —
 /// `HKCU\…\Run` ou un `.desktop`) et, sous Windows, les deux clés de registre de l'identité de
 /// notification et du protocole d'activation (`turn_watch::notify::unregister_identity`).
 ///
-/// **Ne ferme pas l'overlay et ne déconnecte pas** : c'est à l'appelant, et c'est indispensable
-/// pour [`Scope::Everything`] (voir la doc de module).
-pub fn purge(scope: Scope) -> PurgeReport {
-    if scope == Scope::Everything {
-        // Le jeton d'abord : il est le seul élément effacé dont la perte est irréversible côté
-        // utilisateur (il faudra réappairer), et le seul qui ne soit pas un fichier à nous. TOUS
-        // les déploiements (2026-09-21) : le trousseau garde un jeton par déploiement depuis
-        // `token_store::slot`, et « installation neuve » veut dire aucun d'eux.
-        overlay_sync::token_store::clear_all_tokens();
-        crate::autostart::apply(false);
-        #[cfg(windows)]
-        crate::turn_watch::notify::unregister_identity();
-    }
-    let mut report = purge_paths(&targets(scope));
-    if scope == Scope::OnDisconnect {
-        truncate_logs(&mut report);
-    }
+/// **Ne ferme pas l'overlay** : c'est à l'appelant, et c'est indispensable (voir la doc de
+/// module).
+pub fn purge() -> PurgeReport {
+    // Le jeton d'abord : le seul élément effacé qui ne soit pas un fichier à nous. TOUS les
+    // déploiements (2026-09-21) : le trousseau garde un jeton par déploiement depuis
+    // `token_store::slot`, et « installation neuve » veut dire aucun d'eux.
+    overlay_sync::token_store::clear_all_tokens();
+    crate::autostart::apply(false);
+    #[cfg(windows)]
+    crate::turn_watch::notify::unregister_identity();
+    let report = purge_paths(&targets());
     tracing::info!(
-        "[données locales] {} : {}.",
-        scope.log_name(),
+        "[données locales] effacement complet : {}.",
         report.summary()
     );
     for (path, err) in &report.failed {
@@ -309,7 +177,7 @@ pub fn purge_everything_before_shutdown(
 ) -> PurgeReport {
     revoke_server_session_within(SHUTDOWN_REVOKE_BUDGET);
     recap.purge(engine_totals, std::time::SystemTime::now());
-    purge(Scope::Everything)
+    purge()
 }
 
 /// Ce qu'on accorde à la révocation serveur quand l'overlay est en train de se fermer — voir
@@ -323,14 +191,14 @@ const SHUTDOWN_REVOKE_BUDGET: std::time::Duration = std::time::Duration::from_se
 /// (constat C5 de `docs/analyse-rgpd.md` §3.5, route ajoutée côté `wakfu-companion` le
 /// 2026-09-18).
 ///
-/// **Bloquante, et c'est voulu** : appelée par le thread d'authentification à la déconnexion
-/// (`background::spawn_auth_thread`), juste avant `token_store::clear_token` — sans le jeton, plus
-/// rien ne désigne la session à effacer. Aucune fenêtre n'attend ce thread.
+/// **Bloquante** : appelée sur un thread à part par [`purge_everything_before_shutdown`], avant
+/// `token_store::clear_all_tokens` — sans le jeton, plus rien ne désigne la session à effacer.
 ///
-/// Best-effort de bout en bout : sans jeton (déjà effacé) il n'y a rien à révoquer,
+/// Best-effort de bout en bout : sans jeton (cas normal depuis le 2026-11-29, où aucune session
+/// ne persiste) il n'y a rien à révoquer,
 /// et un échec réseau est journalisé sans rien interrompre. Un effacement local doit aboutir hors
 /// ligne ; la session, elle, finira par expirer côté serveur.
-pub fn revoke_server_session() {
+fn revoke_server_session() {
     let Some(token) = overlay_sync::token_store::load_token() else {
         return;
     };
@@ -376,19 +244,28 @@ fn revoke_server_session_within(budget: std::time::Duration) {
     }
 }
 
-/// Les caches du référentiel que l'overlay téléchargeait de l'API du site jusqu'au 2026-11-27
-/// (catalogue, donjons, familles de monstres, serveurs de jeu) : le référentiel est désormais
-/// embarqué (`overlay_engine::referentiel`), ces fichiers ne sont plus jamais lus ni réécrits.
-const OBSOLETE_CACHES: [&str; 4] = [
+/// Les fichiers devenus inutiles :
+///
+/// - les caches du référentiel que l'overlay téléchargeait de l'API du site jusqu'au 2026-11-27
+///   (catalogue, donjons, familles de monstres, serveurs de jeu) : le référentiel est désormais
+///   embarqué (`overlay_engine::referentiel`) ;
+/// - la file d'envoi de l'historique vers le site (`sync-queue.sqlite3` et ses fichiers de
+///   journalisation SQLite), retirée le 2026-11-29 : l'historique est local (`history.sqlite3`).
+///   Ce qu'elle retenait encore (événements pas encore envoyés) est déjà dans l'historique local,
+///   écrit par le thread Historique depuis le 2026-11-27.
+const OBSOLETE_CACHES: [&str; 7] = [
     "catalog-cache.json",
     "dungeons-cache.json",
     "monster-families-cache.json",
     "game-servers-cache.json",
+    "sync-queue.sqlite3",
+    "sync-queue.sqlite3-wal",
+    "sync-queue.sqlite3-shm",
 ];
 
-/// **Supprime les caches devenus inutiles** ([`OBSOLETE_CACHES`], ~2 Mo) d'une installation
-/// antérieure au référentiel embarqué. Appelé à chaque démarrage par le thread Référentiel : sur
-/// une installation déjà nettoyée, ce ne sont que quatre fichiers absents. Best-effort, comme le
+/// **Supprime les fichiers devenus inutiles** ([`OBSOLETE_CACHES`]) d'une installation antérieure.
+/// Appelé à chaque démarrage par le thread Référentiel : sur une installation déjà nettoyée, ce
+/// ne sont que quelques fichiers absents. Best-effort, comme le
 /// reste de ce module : un échec est journalisé, rien d'autre.
 pub fn remove_obsolete_caches() {
     let Some(dirs) = shared_dirs() else {
@@ -400,7 +277,7 @@ pub fn remove_obsolete_caches() {
         .collect();
     let report = purge_paths(&paths);
     if !report.removed.is_empty() || !report.failed.is_empty() {
-        tracing::info!(rapport = %report.summary(), "anciens caches du référentiel supprimés");
+        tracing::info!(rapport = %report.summary(), "anciens fichiers inutiles supprimés");
     }
 }
 
@@ -417,40 +294,6 @@ fn purge_paths(paths: &[PathBuf]) -> PurgeReport {
         }
     }
     report
-}
-
-/// **Vide chaque fichier de `logs/` sur place** — voir « Les journaux du jour sont VIDÉS » dans la
-/// doc de module. Un dossier absent (aucune écriture encore, ou `ProjectDirs` muet) n'est pas une
-/// erreur : il n'y a alors rien à vider.
-fn truncate_logs(report: &mut PurgeReport) {
-    let Some(dir) = crate::logging::log_dir() else {
-        return;
-    };
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            report.absent += 1;
-            return;
-        }
-        Err(err) => {
-            report.failed.push((dir, err.to_string()));
-            return;
-        }
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&path)
-        {
-            Ok(_) => report.truncated.push(path),
-            Err(err) => report.failed.push((path, err.to_string())),
-        }
-    }
 }
 
 /// `Ok(true)` supprimé, `Ok(false)` déjà absent, `Err` refusé par le système.
@@ -522,51 +365,25 @@ mod tests {
         );
     }
 
-    /// Les deux portées ne visent pas les mêmes chemins, et aucune ne doit rendre une liste vide
-    /// sur une machine où `ProjectDirs` répond (sinon le bouton ne ferait rien du tout).
+    /// L'effacement ne rend jamais une liste vide sur une machine où `ProjectDirs` répond (sinon
+    /// le bouton ne ferait rien du tout), et il emporte `config.toml`.
     ///
     /// **Ce test LIT des chemins, il n'efface rien** — et aucun test de ce module n'appelle
-    /// [`purge`] ni [`truncate_logs`] : ils viseraient les données réelles de la machine qui lance
-    /// la suite. Les variantes `#[cfg(test)]` des noms de projet ne protègent que le crate en
-    /// cours de test (`crate::config` ici), pas celles d'`overlay-engine` ni d'`overlay-sync`, qui
-    /// sont alors compilés en mode normal. Seul [`purge_paths`], qui prend ses chemins en
-    /// argument, se teste sur un dossier temporaire.
+    /// [`purge`] : il viserait les données réelles de la machine qui lance la suite. Les variantes
+    /// `#[cfg(test)]` des noms de projet ne protègent que le crate en cours de test
+    /// (`crate::config` ici), pas celles d'`overlay-engine` ni d'`overlay-sync`, qui sont alors
+    /// compilés en mode normal. Seul [`purge_paths`], qui prend ses chemins en argument, se teste
+    /// sur un dossier temporaire.
     #[test]
-    fn les_deux_portees_visent_ce_qu_elles_doivent() {
-        let deconnexion = targets(Scope::OnDisconnect);
-        let tout = targets(Scope::Everything);
-        assert!(!deconnexion.is_empty(), "portée de déconnexion vide");
-        assert!(!tout.is_empty(), "portée d'effacement complet vide");
-
+    fn l_effacement_vise_la_configuration() {
+        let tout = targets();
+        assert!(!tout.is_empty(), "effacement vide");
         let config = crate::config::project_dirs()
             .map(|dirs| dirs.config_dir().join("config.toml"))
             .expect("racine de configuration");
         assert!(
-            !deconnexion.iter().any(|p| config.starts_with(p)),
-            "la déconnexion ne doit pas emporter config.toml : se déconnecter n'est pas désinstaller"
-        );
-        assert!(
             tout.iter().any(|p| config.starts_with(p)),
             "l'effacement complet doit emporter config.toml"
-        );
-
-        // Les combats en cours et les gabarits partent à la déconnexion (tiers, captures)...
-        for attendu in [
-            overlay_engine::fight_store::default_store_dir(),
-            crate::turn_watch::templates::dir().expect("dossier des gabarits"),
-        ] {
-            assert!(
-                deconnexion.iter().any(|p| attendu.starts_with(p)),
-                "{} devait être visé par la déconnexion",
-                attendu.display()
-            );
-        }
-        // ...mais le dossier des journaux n'est PAS dans la liste : il est vidé sur place, jamais
-        // supprimé, tant que l'overlay tourne (voir la doc de module).
-        let logs = crate::logging::log_dir().expect("dossier des journaux");
-        assert!(
-            !deconnexion.iter().any(|p| logs.starts_with(p)),
-            "le dossier des journaux ne doit pas être supprimé à la déconnexion"
         );
     }
 

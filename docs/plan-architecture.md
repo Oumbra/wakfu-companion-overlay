@@ -12,7 +12,9 @@
 > référence de ce virage est [`plan-historique-local.md`](plan-historique-local.md). Les sections
 > qu'il remplace (§7, §7.5, §8 pour la purge, §9.1 undecies, §10 pour les hôtes, les données
 > locales et le jeton, §12 lots L4/L5, §14 points 2, 3 et 5) portent un renvoi et restent ici comme
-> journal des décisions passées.
+> journal des décisions passées. **Le 2026-11-29**, la file d'envoi (§7.3), le thread Sync, la
+> synchro des compteurs de Suivi (§7.4) et celle des réglages sont retirés du code ; l'appairage et
+> l'import restent jusqu'en janvier 2027 (§9 de `plan-historique-local.md`).
 
 ---
 
@@ -172,6 +174,7 @@ ne voit jamais de doublon.
   `Arc<UiSnapshot>` immuable publié par `ArcSwap` — zéro verrou sur le chemin de rendu.
 - Le thread IO ne parse rien : il découpe des lignes complètes et les envoie par lots.
 - Le thread Sync ne connaît que des payloads déjà sérialisés — il ne rappelle jamais l'Engine.
+  (Thread retiré le 2026-11-29 : l'historique est écrit en local par le thread Historique.)
 - Le main thread ne fait **aucun IO bloquant**. Point final.
 - Pas de thread dédié au sondage de la souris : c'est un `ControlFlow::WaitUntil` de 16 ms sur le
   main thread quand l'overlay est visible (voir §6.3).
@@ -191,7 +194,7 @@ wakfu-companion-overlay/
 │   ├── overlay-engine/            # frontière métier
 │   │   └── src/{lib.rs,backend.rs,quickjs.rs,model.rs,snapshot.rs}
 │   ├── overlay-sync/              # API + file persistante + auth
-│   │   └── src/{client.rs,pairing.rs,token_store.rs,queue.rs}  # auth native (L4) fait ; catalogue (L3) fait ; file d'envoi (L5) fait — voir son statut au §12
+│   │   └── src/{client.rs,pairing.rs,token_store.rs,queue.rs}  # auth native (L4) fait ; catalogue (L3) fait, embarqué depuis le 2026-11-27 ; file d'envoi (L5) faite, retirée le 2026-11-29
 │   ├── overlay-ui/                # egui : design system, panneaux, i18n
 │   │   ├── src/design/            # composants réutilisables (§9.2) : assets.rs, nine_slice.rs, text.rs,
 │   │   │                          #   tokens.rs, components/{button.rs,…}
@@ -712,7 +715,11 @@ a écrit. Un emplacement **par déploiement** depuis le 2026-09-21 (`token_store
 `wrangler pages dev` local — un exe de preview et un exe de release sur le même poste ne
 s'écrasent plus leur session. Ce que ce jeton ouvre et comment il se révoque : §10.
 
-### 7.3 File d'envoi (miroir Rust de `SyncQueueService`) — ✅ fait (lot L5, 2026-09-02)
+### 7.3 File d'envoi (miroir Rust de `SyncQueueService`) — ✅ fait (lot L5, 2026-09-02), retiré le 2026-11-29
+
+> ⚠️ **Retiré le 2026-11-29** (`queue.rs`, `rusqlite`, thread Sync). L'historique est écrit dans
+> `history.sqlite3` ; l'ancien fichier `sync-queue.sqlite3` est supprimé au démarrage. Ce qui suit
+> est le journal de la file telle qu'elle a existé.
 
 Table SQLite `sync_queue(id TEXT PRIMARY KEY, kind, payload_json, signature, queued_at, attempts)`
 — `id = "{kind}:{signature}"`, donc dédoublonnage naturel, comme en IndexedDB.
@@ -866,7 +873,11 @@ d'envoi RÉUSSI (`SyncQueue::flush_once`), seule façon de vérifier après coup
 la file SQLite étant vidée dès la réponse. Les entrées déjà envoyées sans roster restent telles
 quelles côté serveur (à nettoyer à la main si besoin).
 
-### 7.4 Synchro des compteurs de Suivi (watchlist) — ✅ fait (2026-09-07)
+### 7.4 Synchro des compteurs de Suivi (watchlist) — ✅ fait (2026-09-07), retiré le 2026-11-29
+
+> ⚠️ **Retiré le 2026-11-29**, comme toute écriture dans `PATCH /api/v1/settings` : la liste suivie
+> vit dans `config.toml`, ses compteurs dans `watchlist-counts.json`, le roster, le profil d'alertes
+> et les recherches de chat dans `local-settings.json` (copiés une fois du compte).
 
 Mécanisme **VOLONTAIREMENT distinct** de la file d'envoi du §7.3 (`SyncQueue`) — voir §14 point 3
 pour la décision d'origine (compteurs locaux à l'overlay en v1) et son retour utilisateur de
