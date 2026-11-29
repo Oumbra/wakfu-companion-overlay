@@ -769,26 +769,12 @@ fn paint_about(
 /// donc avec la mise en page d'egui et non les `y` absolus du reste de la Carte : c'est le seul
 /// écran dont la hauteur n'est pas connue d'avance.
 fn paint_about_content(ui: &mut egui::Ui, width: f32, url: &mut Option<String>) {
-    use super::a_propos_tab::{self, Link, Section};
+    use super::a_propos_tab;
     use crate::design::InfoTone;
 
     let inner = width - ABOUT_PAD_SIDE - ABOUT_PAD_RIGHT;
     let ctx = ui.ctx().clone();
     let p_font = text::label_font(&ctx, P_SIZE);
-
-    // La table de liens de la CARTE, section par section — celle de la fenêtre Options reste la
-    // sienne (voir `paint_about`). « Vos données » n'en a plus : ses deux liens sont au pied.
-    let links_of = |section: &Section| -> &'static [Link] {
-        if section.title == a_propos_tab::WAKFU_COMPANION_TITLE {
-            &[Link::Site, Link::Source]
-        } else if section.title == a_propos_tab::VOS_DONNEES_TITLE {
-            // Ses deux liens — politique de confidentialité, conditions d'utilisation — sont au
-            // pied, visible en permanence sous le volet : les répéter ici ne dirait rien de plus.
-            &[]
-        } else {
-            &[Link::WakfuTerms]
-        }
-    };
 
     let mut y = ui.cursor().top();
     let left = ui.max_rect().left() + ABOUT_PAD_SIDE;
@@ -816,23 +802,33 @@ fn paint_about_content(ui: &mut egui::Ui, width: f32, url: &mut Option<String>) 
                 &p_font,
             ) + ABOUT_BLOCK_GAP;
         }
-        let section_links = links_of(section);
-        if !section_links.is_empty() {
+        // Les mêmes liens que l'onglet « À propos » de la fenêtre Options (`Section::links`) —
+        // jusqu'au 2026-11-29, la Carte avait sa propre table, et « Vos données » n'y montrait
+        // aucun lien. Une ligne qui déborde passe à la suivante.
+        if !section.links.is_empty() {
             y += ABOUT_LINKS_GAP;
+            let right = left + inner;
+            let separator = 2.0 * FOOT_SEPARATOR_PAD
+                + link_width(ui, FOOT_SEPARATOR, P_SIZE, LinkKind::Internal);
             let mut x = left;
-            for (i, link) in section_links.iter().enumerate() {
-                if i > 0 {
-                    ui.painter().text(
-                        Pos2::new(x + FOOT_SEPARATOR_PAD, y),
-                        Align2::LEFT_TOP,
-                        FOOT_SEPARATOR,
-                        text::label_font(&ctx, P_SIZE),
-                        FOOT_SEPARATOR_COLOR,
-                    );
-                    x += 2.0 * FOOT_SEPARATOR_PAD
-                        + link_width(ui, FOOT_SEPARATOR, P_SIZE, LinkKind::Internal);
-                }
+            for (i, link) in section.links.iter().enumerate() {
                 let link = *link;
+                let width = link_width(ui, link.label(), P_SIZE, LinkKind::External);
+                if i > 0 {
+                    if x + separator + width > right {
+                        x = left;
+                        y += P_LINE;
+                    } else {
+                        ui.painter().text(
+                            Pos2::new(x + FOOT_SEPARATOR_PAD, y),
+                            Align2::LEFT_TOP,
+                            FOOT_SEPARATOR,
+                            text::label_font(&ctx, P_SIZE),
+                            FOOT_SEPARATOR_COLOR,
+                        );
+                        x += separator;
+                    }
+                }
                 x += link_at(
                     ui,
                     Pos2::new(x, y),

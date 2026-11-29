@@ -80,27 +80,33 @@ pub const WAKFU_TERMS_URL: &str = "https://www.wakfu.com/fr/cgu";
 /// Adresse de contact du service — celle des mentions légales du site.
 pub const CONTACT_EMAIL: &str = "contact@wakfu-companion.com";
 
-/// Le site — la même origine que l'API (`overlay_sync::client::base_url`), donc prod pour un
-/// binaire de Release et le déploiement dev pour tout autre profil : un lien de l'overlay ouvre
-/// le site auquel il parle, jamais un autre.
+/// Le site public — toujours la production, quel que soit le profil de compilation.
+///
+/// Jusqu'au 2026-11-29, c'était l'origine de l'API (`overlay_sync::client::base_url`), pour qu'un
+/// exe de preview ouvre le site de preview. Ce déploiement a été retiré ce jour-là (le site n'a
+/// plus qu'une branche, `main`, servie en production) : un exe hors Release ouvrait une adresse
+/// morte. Les pages légales n'existent qu'ici.
+pub const SITE_URL: &str = "https://wakfu-companion.com";
+
 pub fn site_url() -> String {
-    overlay_sync::client::base_url()
-        .trim_end_matches('/')
-        .to_string()
+    SITE_URL.to_string()
 }
 
-/// La politique de confidentialité du service. Le chemin sans préfixe de langue
-/// (`/privacy-policy`) est celui que le site redirige vers la langue du visiteur
-/// (`app.routes.ts`, dépôt `wakfu-companion`) ; il est servi en lien direct par le `_redirects`
-/// de Cloudflare Pages.
+/// Les mentions légales du service (éditeur, hébergeur, propriété intellectuelle) — page
+/// `/legal-notice` du site (dépôt `wakfu-companion`, `features/legal`). Le site est en français
+/// seulement depuis le 2026-11-29 : plus de préfixe de langue.
+pub fn legal_notice_url() -> String {
+    format!("{SITE_URL}/legal-notice")
+}
+
+/// La politique de confidentialité du service — page `/privacy-policy` du site.
 pub fn privacy_policy_url() -> String {
-    format!("{}/privacy-policy", site_url())
+    format!("{SITE_URL}/privacy-policy")
 }
 
-/// Les conditions générales d'utilisation du service — même mécanique que
-/// [`privacy_policy_url`].
+/// Les conditions d'utilisation du service — page `/terms-of-service` du site.
 pub fn terms_of_service_url() -> String {
-    format!("{}/terms-of-service", site_url())
+    format!("{SITE_URL}/terms-of-service")
 }
 
 /// Un bloc d'information d'une section : son texte et son ton.
@@ -128,6 +134,7 @@ const fn alert(text: &'static str) -> InfoBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
     Site,
+    LegalNotice,
     Source,
     WakfuTerms,
     PrivacyPolicy,
@@ -138,6 +145,7 @@ impl Link {
     pub fn label(self) -> &'static str {
         match self {
             Link::Site => "Site web",
+            Link::LegalNotice => "Mentions légales",
             Link::Source => "Code source",
             Link::WakfuTerms => "CGU de Wakfu",
             Link::PrivacyPolicy => "Politique de confidentialité",
@@ -148,6 +156,7 @@ impl Link {
     pub fn tooltip(self) -> &'static str {
         match self {
             Link::Site => "Ouvrir wakfu-companion.com dans le navigateur",
+            Link::LegalNotice => "Ouvrir les mentions légales du service dans le navigateur",
             Link::Source => "Ouvrir le dépôt GitHub de l'overlay dans le navigateur",
             Link::WakfuTerms => {
                 "Ouvrir les Conditions Générales d'Utilisation d'Ankama sur wakfu.com"
@@ -164,6 +173,7 @@ impl Link {
     pub fn url(self) -> String {
         match self {
             Link::Site => site_url(),
+            Link::LegalNotice => legal_notice_url(),
             Link::Source => SOURCE_URL.to_string(),
             Link::WakfuTerms => WAKFU_TERMS_URL.to_string(),
             Link::PrivacyPolicy => privacy_policy_url(),
@@ -174,6 +184,7 @@ impl Link {
     fn log_name(self) -> &'static str {
         match self {
             Link::Site => "a-propos-lien-site",
+            Link::LegalNotice => "a-propos-lien-mentions",
             Link::Source => "a-propos-lien-source",
             Link::WakfuTerms => "a-propos-lien-cgu-wakfu",
             Link::PrivacyPolicy => "a-propos-lien-confidentialite",
@@ -211,7 +222,7 @@ pub const SECTIONS: &[Section] = &[
                  illustrer ; tout contenu lui appartenant est retiré sur simple demande de sa part.",
             ),
         ],
-        links: &[Link::Site, Link::Source],
+        links: &[Link::Site, Link::LegalNotice, Link::Source],
     },
     Section {
         title: "Conditions d'utilisation de Wakfu",
@@ -265,10 +276,12 @@ pub const SECTIONS: &[Section] = &[
                  n'est envoyé.",
             ),
             info(
-                "Un seul service tiers est contacté : GitHub, à chaque lancement pour vérifier \
-                 s'il existe une nouvelle version, et pour télécharger les icônes d'objets, de \
-                 monstres et de sorts que l'overlay n'a pas encore — il voit votre adresse IP, \
-                 comme tout site consulté, sans identifiant ni numéro de version.",
+                "Un seul service tiers est contacté : GitHub. À chaque lancement, github.com, \
+                 pour vérifier s'il existe une nouvelle version et la télécharger ; pour une \
+                 image du jeu pas encore en cache, le projet communautaire wakassets puis, à \
+                 défaut, le CDN de l'overlay, tous deux hébergés par GitHub Pages. GitHub voit \
+                 votre adresse IP et les images demandées, comme tout site consulté, sans \
+                 identifiant ni numéro de version.",
             ),
             info(
                 "Sur cet ordinateur, l'overlay conserve votre historique, sa configuration et vos \
@@ -933,26 +946,29 @@ mod tests {
         assert_eq!(tone, design::InfoTone::Alert);
     }
 
-    /// Les liens du service partent de la même origine que l'API — un binaire de Release ouvre la
-    /// prod, un binaire de dev le déploiement dev, jamais l'inverse — et visent les chemins sans
-    /// préfixe de langue que le site redirige (voir `privacy_policy_url`).
+    /// Les liens du service visent toujours le site de production, quel que soit le profil (le
+    /// déploiement de preview n'existe plus depuis le 2026-11-29), sur les trois pages légales
+    /// que le pied du site liste aussi.
     #[test]
-    fn les_liens_du_service_suivent_l_origine_de_l_api() {
-        let origine = overlay_sync::client::base_url();
-        let origine = origine.trim_end_matches('/');
-        assert_eq!(Link::Site.url(), origine);
+    fn les_liens_du_service_visent_le_site_de_production() {
+        assert_eq!(Link::Site.url(), "https://wakfu-companion.com");
+        assert_eq!(
+            Link::LegalNotice.url(),
+            "https://wakfu-companion.com/legal-notice"
+        );
         assert_eq!(
             Link::PrivacyPolicy.url(),
-            format!("{origine}/privacy-policy")
+            "https://wakfu-companion.com/privacy-policy"
         );
         assert_eq!(
             Link::TermsOfService.url(),
-            format!("{origine}/terms-of-service")
+            "https://wakfu-companion.com/terms-of-service"
         );
         assert_eq!(Link::Source.url(), SOURCE_URL);
         assert_eq!(Link::WakfuTerms.url(), WAKFU_TERMS_URL);
         for link in [
             Link::Site,
+            Link::LegalNotice,
             Link::Source,
             Link::WakfuTerms,
             Link::PrivacyPolicy,
