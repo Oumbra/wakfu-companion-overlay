@@ -16,23 +16,21 @@ use serde_json::Value;
 
 use crate::SyncError;
 
-// **Origine de l'API figée à la compilation, d'après le profil** (voir `build.rs` du crate) :
-// `release` → prod (`https://wakfu-companion.com`), tout autre profil (`preview`, `debug`, tests)
-// → déploiement dev (`https://claude-dev.wakfu-companion.com`). Un binaire de Release vise donc
-// TOUJOURS la prod (décision du mainteneur, 2026-09-15, docs/plan-mise-a-jour.md §10 point 6), et
-// un exe de preview TOUJOURS dev, quelle que soit la façon dont il est lancé.
+// **Origine de l'API : la prod, quel que soit le profil de compilation** (2026-11-29).
 //
-// Historique : jusqu'au 2026-09-15 la constante pointait sur le domaine dev, parce que les routes
-// d'appairage natif (`/api/v1/auth/native/*`) n'y étaient déployées qu'en preview ; jusqu'au
-// 2026-09-17 elle valait la prod en dur, et seuls les scripts `preview.{ps1,sh}` posaient
-// `WAKFU_COMPANION_API_URL` — un `target/preview/overlay-ui.exe` lancé hors script visait la prod.
-// Tant que l'appairage natif n'est pas déployé en prod, un binaire `release` ne peut pas se
-// connecter — c'est une condition de sortie de la première Release, pas une raison de repointer.
-const DEFAULT_BASE_URL: &str = env!("WAKFU_COMPANION_API_DEFAULT_URL");
+// Du 2026-09-17 au 2026-11-29, un `build.rs` la figeait d'après le profil : `release` → prod, tout
+// autre profil (`preview`, `debug`, tests) → déploiement dev (`claude-dev.wakfu-companion.com`).
+// Le site n'a plus qu'une branche, `main`, servie en production : le déploiement dev a été retiré
+// et un exe hors Release visait une adresse morte. Décision du mainteneur : tous les profils
+// visent la prod. Un essai contre une base locale passe par `WAKFU_COMPANION_API_URL`
+// (`wrangler pages dev` du dépôt `wakfu-companion`, `http://localhost:8788`). Attention : la
+// récupération d'historique faite depuis un exe de debug, sans surcharge, marque le vrai compte
+// comme récupéré (`POST /api/v1/history/imported`).
+const DEFAULT_BASE_URL: &str = "https://wakfu-companion.com";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Origine de l'API — `WAKFU_COMPANION_API_URL` en priorité (utile contre un `wrangler pages dev`
-/// local), repli sur `DEFAULT_BASE_URL` ci-dessus (choisie par le profil de compilation). Jamais
+/// local), repli sur `DEFAULT_BASE_URL` ci-dessus (la prod). Jamais
 /// codée en dur sans repli overridable. Tracée une fois au démarrage par `overlay-ui` (`main.rs`),
 /// pour que le journal dise à quel déploiement une session a parlé.
 pub fn base_url() -> String {
@@ -430,19 +428,9 @@ mod tests {
         }
     }
 
-    /// Le défaut compilé est l'une des deux origines connues, jamais une valeur vide ni un
-    /// `http://` ; en profil de développement (`cargo test` nu, comme `ci.yml`), c'est le
-    /// déploiement dev. Un profil optimisé n'est pas tranché ici : `preview` hérite de `release`
-    /// (donc sans `debug_assertions`) mais vise dev, seul `build.rs` connaît le nom du profil.
+    /// Le défaut est la prod pour tous les profils : le déploiement dev n'existe plus.
     #[test]
-    fn default_base_url_follows_build_profile() {
-        assert!(
-            DEFAULT_BASE_URL == "https://claude-dev.wakfu-companion.com"
-                || DEFAULT_BASE_URL == "https://wakfu-companion.com",
-            "{DEFAULT_BASE_URL}"
-        );
-        if cfg!(debug_assertions) {
-            assert_eq!(DEFAULT_BASE_URL, "https://claude-dev.wakfu-companion.com");
-        }
+    fn default_base_url_is_prod() {
+        assert_eq!(DEFAULT_BASE_URL, "https://wakfu-companion.com");
     }
 }
