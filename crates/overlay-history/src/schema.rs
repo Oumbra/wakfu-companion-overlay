@@ -130,7 +130,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     );
     ",
     // Version 2 (2026-11-27, plan §8) — import de l'historique en ligne. `client_key` est la clé
-    // du site (`sha256(uid|type|signature)`, `overlay_sync::client_key`) : une ligne importée la
+    // du site (`sha256(uid|type|signature)`, `account::client_key`) : une ligne importée la
     // porte, une ligne écrite depuis le log la reçoit dès que le compte est connu (`account`).
     // C'est elle qui fait se reconnaître un combat importé et le même combat relu dans le log.
     // Plusieurs `NULL` restent permis par l'index unique (SQLite).

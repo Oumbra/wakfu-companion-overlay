@@ -1,5 +1,5 @@
-//! **Avancement du démarrage** (2026-09-14, §9.1 undecies du plan) — ce que la fenêtre de
-//! connexion attend derrière son écran de chargement avant de montrer quoi que ce soit d'autre.
+//! **Avancement du démarrage** (2026-09-14, §9.1 undecies du plan) — ce que la Carte attend
+//! derrière son écran de chargement avant d'ouvrir les fenêtres de l'overlay.
 //!
 //! Demande utilisateur : « cette fenêtre est là pour temporiser l'utilisateur lors du démarrage
 //! de l'overlay, mais aussi pour la vérification du jeton et la récupération des informations si
@@ -15,10 +15,10 @@
 //!   `docs/plan-mise-a-jour.md` §8.1) — le manifeste de la dernière Release lu, ou déclaré
 //!   injoignable (cinq secondes au plus) : dans les deux cas l'étape est *résolue*.
 //!
-//! Le compte, lui, n'a pas de drapeau ici : c'est `AuthStatus::Connecting` qui dit qu'il est en
-//! cours (validation du jeton stocké, puis `GET /api/v1/settings`), et l'hôte le combine à
-//! [`StartupProgress::is_complete`] pour décider de l'écran (voir `sync_session_windows` dans
-//! chaque binaire).
+//! Le compte n'a plus de place ici depuis le 2026-11-29 : l'overlay démarre sans compte, et la
+//! fin de session d'une version antérieure (`background::spawn_legacy_session_thread`) tourne en
+//! arrière-plan sans rien retenir. L'hôte ne regarde que [`StartupProgress::is_complete`] (voir
+//! `sync_session_windows` dans chaque binaire).
 //!
 //! **Garde-fou** : au-delà de [`STARTUP_TIMEOUT`], l'écran de chargement tombe quoi qu'il en soit
 //! — un réseau qui ne répond pas fait déjà attendre les délais d'`ureq`, mais un thread qui ne

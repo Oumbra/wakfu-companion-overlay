@@ -67,7 +67,7 @@
 //!
 //! Rien n'est écrit tant que « Valider » n'a pas été cliqué (§5.1 du plan) : cet onglet travaille
 //! sur un **brouillon** d'[`AlertProfile`] que l'appelant lui prête, et c'est l'appelant qui
-//! l'envoie au compte. Un onglet qui appliquerait ses changements immédiatement à côté d'un onglet
+//! le remet au thread Engine (réglages locaux). Un onglet qui appliquerait ses changements immédiatement à côté d'un onglet
 //! qui commit donnerait le pire cas — un pied de page dont l'effet dépend de l'onglet affiché.
 
 use egui::{Color32, Rect, RichText, Vec2};
@@ -230,7 +230,7 @@ pub(crate) fn entry_key(name: &str, catalog_id: Option<i64>) -> String {
 /// Ce que l'onglet a besoin de recevoir pour peindre de vraies données.
 pub struct AlertsTabContext<'a> {
     /// **Le brouillon**, modifié en place par les gestes de l'utilisateur (bascule, ajout,
-    /// retrait, réglages). Rien n'est envoyé au compte ici — voir la doc de module.
+    /// retrait, réglages). Rien n'est appliqué ici — voir la doc de module.
     pub profile: &'a mut AlertProfile,
     /// Pour chercher un objet à ajouter, et pour résoudre rareté et icône des objets listés.
     pub catalog: &'a CatalogIndex,
@@ -251,22 +251,17 @@ pub struct AlertsTabContext<'a> {
     pub window: Rect,
 }
 
-/// Dans quel état l'écran se trouve vis-à-vis du compte.
-///
-/// **Trois cas, et le troisième n'était pas dans la maquette** : elle ne couvrait que le compte
-/// lié. Sans compte, la liste d'alertes n'a ni source ni destination — la montrer éditable
-/// laisserait croire à un réglage qui ne serait écrit nulle part, et montrer un rouage annoncerait
-/// un chargement qui n'a jamais commencé.
+/// Le profil d'alertes est-il là ? Il est publié par le thread Engine, qui le lit dans les
+/// réglages locaux au démarrage. Le cas « aucun compte lié » a disparu le 2026-11-29 avec la
+/// connexion persistante : les réglages sont locaux.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AlertsAvailability {
-    /// La liste vient du compte et s'édite.
+    /// La liste est publiée et s'édite.
     #[default]
     Ready,
-    /// `GET /api/v1/settings` en vol : rien à afficher tant que la réponse n'est pas là, et ce
-    /// qu'on ajouterait serait écrasé par la liste qui arrive.
+    /// Profil pas encore publié par le thread Engine : rien à afficher tant qu'il n'est pas là,
+    /// et ce qu'on ajouterait serait écrasé par la liste qui arrive.
     Loading,
-    /// Aucun compte lié — l'overlay n'a rien à lire ni où écrire.
-    NoAccount,
 }
 
 /// Peint l'onglet dans le panneau de section de la fenêtre Options.
@@ -351,18 +346,6 @@ pub fn show(
     match ctx.availability {
         AlertsAvailability::Loading => {
             loading_row(ui, panel.inner);
-            return;
-        }
-        AlertsAvailability::NoAccount => {
-            ui.add(
-                design::info_text(
-                    "Aucun compte lié : les alertes se règlent sur votre compte Wakfu Companion. \
-                     Connectez-vous depuis le bandeau de suivi pour les retrouver ici.",
-                )
-                .tone(design::InfoTone::Info)
-                .width(width)
-                .log_name("alertes.sans-compte"),
-            );
             return;
         }
         AlertsAvailability::Ready => {}
@@ -605,8 +588,8 @@ fn tile_grid(
     if let Some((name, catalog_id)) = toggled {
         ctx.profile.toggle(&name, catalog_id);
     }
-    // **Le retrait est immédiat — sur le BROUILLON, pas sur le compte.** Rien ne part au réseau
-    // avant « Valider », et « Annuler » rend la liste telle qu'elle était : le geste est déjà
+    // **Le retrait est immédiat — sur le BROUILLON, pas sur le profil en vigueur.** Rien n'est
+    // appliqué avant « Valider », et « Annuler » rend la liste telle qu'elle était : le geste est déjà
     // réversible deux fois, une boîte de confirmation par-dessus n'ajoutait qu'un clic.
     if let Some((name, catalog_id)) = removal {
         ctx.profile.remove(&name, catalog_id);
@@ -854,7 +837,7 @@ fn hover_scrim_rect(tile: Rect) -> Rect {
 
 /// Le rouage de chargement, centré dans les DEUX axes de la zone que la grille occuperait.
 ///
-/// Une synchronisation en vol se signale par un loader, pas par un bloc d'information : c'est un
+/// Un chargement en cours se signale par un loader, pas par un bloc d'information : c'est un
 /// état transitoire, pas une remarque à lire.
 fn loading_row(ui: &mut egui::Ui, inner: Rect) {
     let reste = Rect::from_min_max(

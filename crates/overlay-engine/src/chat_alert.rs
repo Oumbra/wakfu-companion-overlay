@@ -162,23 +162,12 @@ pub fn chat_filters_to_settings_json(filters: &[ChatFilter]) -> serde_json::Valu
     .unwrap_or(serde_json::Value::Array(Vec::new()))
 }
 
-/// Lit la clé `chatFilters` de l'objet `data` de `GET /api/v1/settings` — même contrat que
-/// `watchlist_from_settings_json` : l'objet `data`, pas la réponse entière.
+/// Lit la clé `chatFilters` d'un objet de réglages (réglages locaux, ou `data` du compte web
+/// recopié une fois) — même contrat que `watchlist_from_settings_json`.
 pub fn chat_filters_from_account_data(data: &serde_json::Value) -> Vec<ChatFilter> {
     data.get("chatFilters")
         .map(chat_filters_from_settings_json)
         .unwrap_or_default()
-}
-
-/// L'entrée `{ key, value, updatedAt }` d'un `PATCH /api/v1/settings` pour la clé `chatFilters` —
-/// jumeau de `watchlist_patch_entry`. La clé n'appartient qu'aux recherches : la valeur est
-/// remplacée en entier, sans rien à préserver.
-pub fn chat_filters_patch_entry(filters: &[ChatFilter]) -> serde_json::Value {
-    serde_json::json!({
-        "key": "chatFilters",
-        "value": chat_filters_to_settings_json(filters),
-        "updatedAt": chrono::Utc::now().to_rfc3339(),
-    })
 }
 
 /// Deux recherches sont-elles la même ? Même mot ET même portée — `addFilter` refuse ce doublon.
@@ -253,14 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn l_entree_de_patch_porte_la_cle_et_le_format_du_web() {
-        let entry = chat_filters_patch_entry(&[commerce("gelano")]);
-        assert_eq!(entry["key"], "chatFilters");
-        assert_eq!(
-            entry["value"],
-            json!([{ "text": "gelano", "channel": "commerce" }])
-        );
-        assert!(entry["updatedAt"].as_str().is_some_and(|s| s.contains('T')));
+    fn la_cle_chat_filters_se_lit_dans_l_objet_data() {
         let data = json!({ "chatFilters": [{ "text": "x", "channel": "guilde" }] });
         assert_eq!(chat_filters_from_account_data(&data).len(), 1);
         assert!(chat_filters_from_account_data(&json!({})).is_empty());

@@ -42,9 +42,7 @@ use overlay_ui::panels::combat::{CombatMetric, CombatSide};
 use overlay_ui::panels::combat_frame::CombatFrame;
 use overlay_ui::portraits::PortraitAtlas;
 use overlay_ui::remote_icons::{RemoteIconStore, RemoteIconTextures};
-use overlay_ui::render_content::{
-    paint_content, AuthStatus, NoopAuthSink, OverlayKind, RenderContent,
-};
+use overlay_ui::render_content::{paint_content, OverlayKind, RenderContent};
 use overlay_ui::shortcuts::ShortcutBindings;
 use overlay_ui::ui_icons::UiIcons;
 
@@ -298,8 +296,6 @@ fn bloc_de_sorts_selection_par_le_cadre() {
     let mut combat_side = CombatSide::default();
     let mut combat_metric = CombatMetric::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT — voir `overlay_ui::shortcuts` : les infobulles affichent les mêmes
     // combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -335,8 +331,6 @@ fn bloc_de_sorts_selection_par_le_cadre() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -490,8 +484,6 @@ fn bloc_de_sorts_coupe_par_les_options() {
     let mut combat_side = CombatSide::default();
     let mut combat_metric = CombatMetric::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
 
@@ -524,8 +516,6 @@ fn bloc_de_sorts_coupe_par_les_options() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,

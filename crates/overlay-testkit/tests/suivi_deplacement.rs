@@ -25,9 +25,7 @@ use overlay_ui::panels::drag::PanelDrag;
 use overlay_ui::panels::watchlist::WatchlistChrome;
 use overlay_ui::portraits::PortraitAtlas;
 use overlay_ui::remote_icons::{RemoteIconStore, RemoteIconTextures};
-use overlay_ui::render_content::{
-    paint_content, AuthStatus, NoopAuthSink, OverlayKind, RenderContent,
-};
+use overlay_ui::render_content::{paint_content, OverlayKind, RenderContent};
 use overlay_ui::shortcuts::ShortcutBindings;
 use overlay_ui::ui_icons::UiIcons;
 use overlay_ui::watchlist_placement::{self, ClientArea, Side, StripState};
@@ -131,8 +129,6 @@ fn harnais(
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let mut selection = Default::default();
@@ -168,8 +164,6 @@ fn harnais(
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,

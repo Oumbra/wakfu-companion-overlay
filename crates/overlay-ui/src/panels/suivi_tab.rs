@@ -368,16 +368,15 @@ impl RecipeDialogState {
 /// D'où vient la liste affichée, et si elle est modifiable.
 ///
 /// **Deux cas seulement.** La maquette en portait un troisième, « aucun compte lié » ; il a été
-/// retiré le 2026-09-13 sur décision de l'utilisateur : « l'overlay n'est utilisable qu'en mode
-/// connecté ». Peindre un écran pour un état que le produit n'a pas, c'est entretenir un doute sur
-/// ce qu'il est.
+/// retiré le 2026-09-13. Depuis le 2026-11-29 la liste est locale (`config.toml`) et les hôtes
+/// passent toujours `Ready` ; `Loading` ne sert plus qu'aux planches de maquette.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SuiviAvailability {
-    /// La liste vient du compte et s'édite.
+    /// La liste est là et s'édite.
     #[default]
     Ready,
-    /// `GET /api/v1/settings` en vol : rien à afficher tant que la réponse n'est pas là, et ce
-    /// qu'on ajouterait serait écrasé par la liste qui arrive.
+    /// Liste pas encore publiée : rien à afficher tant qu'elle n'est pas là, et ce qu'on
+    /// ajouterait serait écrasé par la liste qui arrive.
     Loading,
 }
 

@@ -338,7 +338,6 @@ fn harnais(p: Planche) -> Harness<'static> {
     let remote_icons = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = overlay_ui::render_content::AuthStatus::Connected;
     let now = std::time::Instant::now();
 
     // **À la largeur EXACTE de la vraie fenêtre** (`content_width`, plus les deux marges) : la
@@ -390,8 +389,6 @@ fn harnais(p: Planche) -> Harness<'static> {
                     catalog: &catalog,
                     remote_icons: &remote_icons,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &overlay_ui::render_content::NoopAuthSink,
                     interactive: true,
                     // Raccourcis PAR DÉFAUT — voir `overlay_ui::shortcuts` : ces planches
                     // montrent les infobulles telles qu'elles sont sans personnalisation.

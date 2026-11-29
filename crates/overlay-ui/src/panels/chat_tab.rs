@@ -15,15 +15,13 @@
 //! « Paramètres », avec celles du Suivi et des Alertes — voir [`crate::panels::notifications`].
 //! Cet onglet ne garde que ce qu'il liste : les recherches.
 //!
-//! ## Ce qui vient du compte, et ce qui reste local
+//! ## Où vivent les recherches
 //!
-//! Les **recherches** sont la clé `chatFilters` du compte (`/api/v1/settings`), au format du web
-//! (voir `overlay_engine::chat_alert`) : un compte utilisé depuis le site et depuis l'overlay voit la
-//! même liste des deux côtés. La **durée de la carte**, elle, n'a pas d'équivalent web (le panneau
-//! web n'affiche pas de carte) et le serveur n'accepte que des clés connues : elle vit dans la config
-//! locale (`config::OverlayConfig`), comme l'encombrement du panneau Combat. C'est une exception
-//! assumée au principe « ce qui appartient au joueur passe par le compte » — le jour où le serveur
-//! porte une clé pour ce réglage, elle y migre.
+//! Les **recherches** sont la clé `chatFilters` des réglages locaux
+//! (`overlay_engine::local_settings`, au format du web — voir `overlay_engine::chat_alert`). Elles
+//! vivaient sur le compte jusqu'au 2026-11-29 ; elles en ont été recopiées une fois, à la première
+//! connexion de cette version. La **durée de la carte**, elle, vit dans la config locale
+//! (`config::OverlayConfig`), comme l'encombrement du panneau Combat.
 //!
 //! ## La maquette validée
 //!
@@ -227,14 +225,13 @@ pub struct ChatTabContext<'a> {
     pub availability: ChatAvailability,
 }
 
-/// Le brouillon est-il là ? Mêmes trois cas que `AlertsAvailability`, pour les mêmes raisons :
-/// les recherches descendent du compte.
+/// Le brouillon est-il là ? Mêmes cas que `AlertsAvailability`, pour les mêmes raisons : les
+/// recherches sont publiées par le thread Engine.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ChatAvailability {
     #[default]
     Ready,
     Loading,
-    NoAccount,
 }
 
 /// **Cet onglet ne demande plus rien à l'hôte** : « Tester le son » est parti dans l'onglet
@@ -265,17 +262,6 @@ pub fn show(
     match ctx.availability {
         ChatAvailability::Loading => {
             loading_row(ui, panel.inner);
-            return;
-        }
-        ChatAvailability::NoAccount => {
-            ui.add(
-                design::info_text(
-                    "Aucun compte lié : les recherches sont enregistrées sur votre compte, \
-                     liez-le depuis l'onglet « Paramètres ».",
-                )
-                .width(width)
-                .log_name("chat.sans-compte"),
-            );
             return;
         }
         ChatAvailability::Ready => {}

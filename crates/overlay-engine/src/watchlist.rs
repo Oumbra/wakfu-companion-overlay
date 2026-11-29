@@ -8,19 +8,15 @@
 //! attendre l'extraction complète du moteur headless (toujours nécessaire pour le récap de
 //! session complet, toujours une décision ouverte pour cette partie-là).
 //!
-//! **Deux sources bien distinctes, décision utilisateur 2026-09-01** :
-//! - La LISTE des entrées suivies (nom/genre/mode/cible) reste éditée sur le web et lue en
-//!   lecture seule ici, comme le roster (`WatchlistEntry::from_settings_json`, même source
-//!   `GET /api/v1/settings`, clé `"watchlist"`).
-//! - Les COMPTEURS (`count`), eux, sont incrémentés et persistés **localement** par l'overlay en
-//!   premier lieu (`store_path`, jamais perdu même hors ligne), PUIS répliqués vers le compte via
-//!   `PATCH /api/v1/settings` — voir `drain_pending_sync`/`watchlist_patch_entry` ci-dessous et
-//!   `overlay_sync::client::patch_watchlist` côté transport. **Fermé le 2026-09-07** (retour
-//!   utilisateur : un Suivi jamais visible sur le site) : cette réplication manquait entièrement
-//!   jusqu'ici (voir `docs/plan-architecture.md` §14 point 3) — un overlay et le web utilisés en
-//!   parallèle sur le même personnage restent malgré tout `count`-divergents PENDANT la fenêtre
-//!   de debounce/backoff (miroir exact de `RemoteUserDataRepository` côté web, jamais
-//!   instantané non plus là-bas).
+//! **Tout est local depuis le 2026-11-29** (`docs/plan-historique-local.md` §9) :
+//! - La LISTE des entrées suivies (nom/genre/mode/cible) est éditée dans l'onglet « Suivi » de la
+//!   fenêtre Options et gardée par l'hôte dans les groupes de sa configuration
+//!   (`config::WatchlistGroupsConfig`, `overlay-ui`). Jusque-là, elle descendait du compte web à
+//!   chaque connexion (`GET /api/v1/settings`, clé `"watchlist"` — [`watchlist_from_settings_json`]
+//!   ne sert plus qu'à la recopier une dernière fois).
+//! - Les COMPTEURS (`count`) sont incrémentés et persistés **localement** (`store_path`, jamais
+//!   perdus même hors ligne). Ils ne sont plus répliqués vers le compte : le `PATCH
+//!   /api/v1/settings` qui le faisait a été retiré avec la synchronisation des réglages.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -232,13 +228,6 @@ fn save_to(path: &Path, counts: &PersistedCounts) {
 pub struct WatchlistState {
     entries: Vec<WatchlistEntry>,
     store_path: PathBuf,
-    /// `true` dès qu'un `count` a changé (`apply`) ou qu'un rattrapage est nécessaire
-    /// (`merge_config`, voir sa doc) depuis le dernier `drain_pending_sync` — voir cette dernière
-    /// pour l'usage. Jamais réinitialisé par `persist()` (fichier LOCAL, indépendant de la
-    /// réplication réseau) : seul `drain_pending_sync` l'efface, PAS un envoi réseau réussi — cette
-    /// distinction ne vit pas ici (voir sa doc pour pourquoi un échec réseau n'a pas besoin de
-    /// remarquer `dirty`).
-    dirty: bool,
     /// Le groupe dont `entries` est la liste — celui dont les compteurs sont vivants. Les autres
     /// groupes n'existent ici que par leurs compteurs gelés, dans le fichier (`PersistedCounts`).
     group: String,
@@ -257,7 +246,6 @@ impl WatchlistState {
         Self {
             entries: Vec::new(),
             store_path,
-            dirty: false,
             group: DEFAULT_GROUP_ID.to_string(),
             definitions_changed: false,
         }
@@ -283,7 +271,6 @@ impl WatchlistState {
     /// est périmé (même règle que `merge_config`).
     ///
     /// Aucune alerte, aucune entrée « retirée » : changer de groupe n'est pas une suppression.
-    /// Marque l'état `dirty` : le compte reçoit la liste du nouveau groupe, compteurs compris.
     pub fn switch_group(&mut self, group: String, definitions: Vec<WatchlistEntry>) {
         // Une liste vide n'a rien à geler — et l'écrire effacerait les compteurs du groupe quitté
         // si la liste n'était simplement pas encore descendue du compte.
@@ -305,7 +292,6 @@ impl WatchlistState {
             })
             .collect();
         self.persist();
-        self.dirty = true;
         self.definitions_changed = true;
     }
 
@@ -375,23 +361,16 @@ impl WatchlistState {
         Some((self.group.clone(), self.entries.clone()))
     }
 
-    /// Remplace la liste des entrées suivies par celle du compte (`from_settings_json`), en
-    /// conservant le `count` local déjà en cours pour toute entrée déjà connue (clé
-    /// `name`+`kind`) — c'est ce qui rend le comptage local persistant d'un redémarrage à l'autre
-    /// malgré un re-fetch du compte à chaque connexion. Une entrée disparue du compte (supprimée
-    /// sur le web) disparaît aussi d'ici ; une entrée nouvelle démarre avec le `count`/
-    /// `countdown_target` que le compte lui donne.
-    ///
-    /// Marque l'état `dirty` (voir `take_pending_sync`) dès qu'au moins un `count` local diffère
-    /// de celui reçu ici : un compte qui répond avec une valeur en retard (compteur incrémenté
-    /// hors ligne, ou dernier envoi resté en échec avant une déconnexion/fermeture) doit être
-    /// rattrapé, exactement comme `RemoteUserDataRepository.pull()` pousse tout champ « jamais
-    /// envoyé » ou localement plus récent côté web.
+    /// Remplace la liste des entrées suivies par `incoming` — les définitions du groupe actif de la
+    /// configuration locale au démarrage, ou la liste du compte web recopiée une dernière fois —,
+    /// en conservant le `count` local déjà en cours pour toute entrée déjà connue (clé
+    /// `name`+`kind`) : c'est ce qui rend le comptage local persistant d'un redémarrage à l'autre.
+    /// Une entrée absente d'`incoming` disparaît d'ici ; une entrée nouvelle démarre avec le
+    /// `count`/`countdown_target` qu'elle porte.
     pub fn merge_config(&mut self, incoming: Vec<WatchlistEntry>) {
         let persisted = load_from(&self.store_path);
         let empty = HashMap::new();
         let counts = persisted.group(&self.group).unwrap_or(&empty);
-        let mut needs_catchup = false;
         // Voir plus bas : au moins un compteur local périmé, fichier à réécrire.
         let mut stale = false;
         self.entries = incoming
@@ -411,9 +390,6 @@ impl WatchlistState {
                     if perime {
                         stale = true;
                     } else {
-                        if count != entry.count {
-                            needs_catchup = true;
-                        }
                         entry.count = count;
                     }
                 }
@@ -423,29 +399,11 @@ impl WatchlistState {
         if stale {
             self.persist();
         }
-        if needs_catchup {
-            self.dirty = true;
-        }
         self.definitions_changed = true;
     }
 
     pub fn entries(&self) -> &[WatchlistEntry] {
         &self.entries
-    }
-
-    /// Vide et renvoie un instantané des entrées suivies à répliquer vers le compte si `dirty`
-    /// (`None` dans l'immense majorité des appels) — à appeler par l'hôte (`overlay-ui`) après
-    /// chaque `apply`/`merge_config`, même motif « drain » qu'`Engine::drain_sync_events`/
-    /// `drain_watchlist_alerts`. Comme pour `drain_sync_events`, l'hôte relaie l'instantané tel
-    /// quel au thread Sync sans jamais rappeler l'`Engine` (§3 du plan) : un échec réseau ne doit
-    /// donc PAS reposer sur un nouveau drain pour être réessayé — c'est au thread Sync de garder
-    /// le dernier envoi en attente et de le retenter (backoff), pas à ce module.
-    pub fn drain_pending_sync(&mut self) -> Option<Vec<WatchlistEntry>> {
-        if !self.dirty {
-            return None;
-        }
-        self.dirty = false;
-        Some(self.entries.clone())
     }
 
     /// **Remplace les DÉFINITIONS suivies par celles d'un brouillon, en gardant les compteurs
@@ -480,8 +438,6 @@ impl WatchlistState {
     ///    l'utilisateur, lui, a bien supprimé la précédente : son compteur est parti avec elle, et
     ///    celle qui revient est neuve, même à cible identique. Une suppression que « Annuler »
     ///    rattrape n'arrive jamais jusqu'ici, la fenêtre étant transactionnelle.
-    ///
-    /// Marque l'état `dirty` : le prochain `drain_pending_sync` enverra la liste au compte.
     pub fn apply_definitions(
         &mut self,
         definitions: Vec<WatchlistEntry>,
@@ -504,7 +460,6 @@ impl WatchlistState {
             })
             .collect();
         self.persist();
-        self.dirty = true;
         self.definitions_changed = true;
     }
 
@@ -523,7 +478,6 @@ impl WatchlistState {
         };
         if changed {
             self.persist();
-            self.dirty = true;
         }
         alerts
     }
@@ -591,10 +545,9 @@ impl WatchlistState {
     /// L'entrée est désignée par ce qui fait son identité ([`meme_entree`] : nom insensible à la
     /// casse et genre), pas par un rang — entre l'ouverture de la modale et sa validation, la liste a
     /// pu bouger (retrait depuis le site, réordonnancement). Renvoie `true` si une entrée correspond ;
-    /// `false` sinon, auquel cas rien n'est écrit ni répliqué.
+    /// `false` sinon, auquel cas rien n'est écrit.
     ///
-    /// Persiste et marque `dirty` comme un ramassage : le compte doit voir la nouvelle valeur, sans
-    /// quoi le prochain `merge_config` le rattraperait à l'ancienne.
+    /// Persiste comme un ramassage.
     pub fn set_counter(&mut self, name: &str, kind: WatchlistKind, count: i64) -> bool {
         let cible = WatchlistEntry {
             name: name.to_string(),
@@ -613,7 +566,6 @@ impl WatchlistState {
         }
         if changed {
             self.persist();
-            self.dirty = true;
         }
         changed
     }
@@ -690,26 +642,13 @@ fn compteur_de_depart(entry: &WatchlistEntry) -> i64 {
 }
 
 /// Construit la liste des entrées suivies depuis `data["watchlist"]` de la réponse
-/// `GET /api/v1/settings` — vide (pas une erreur) si la clé est absente, comme
+/// l'ancien compte web (`GET /api/v1/settings`, recopié une dernière fois en local, 2026-11-29) —
+/// vide (pas une erreur) si la clé est absente, comme
 /// `RosterIndex::from_settings_json` (mode invité, ou compte sans watchlist déclarée).
 pub fn watchlist_from_settings_json(data: &serde_json::Value) -> Vec<WatchlistEntry> {
     data.get("watchlist")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default()
-}
-
-/// Construit l'entrée `PATCH /api/v1/settings` (`{ key, value, updatedAt }`, voir
-/// `functions/api/v1/settings.ts::onRequestPatch` côté dépôt web) pour la clé `"watchlist"` —
-/// symétrique de `watchlist_from_settings_json`. `value` est la liste COMPLÈTE des entrées suivies
-/// (le serveur remplace la clé entière, pas un merge, voir sa doc) ; `updatedAt` arbitre le
-/// « dernier écrivain gagne » — horodaté à l'instant de l'appel, miroir de
-/// `RemoteUserDataRepository.sendPending()` (`this.local.updatedAt(key) ?? new Date()`) côté web.
-pub fn watchlist_patch_entry(entries: &[WatchlistEntry]) -> serde_json::Value {
-    serde_json::json!({
-        "key": "watchlist",
-        "value": entries,
-        "updatedAt": chrono::Utc::now().to_rfc3339(),
-    })
 }
 
 #[cfg(test)]
@@ -962,26 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_marque_dirty_et_drain_pending_sync_le_vide() {
-        let mut state = state_with(vec![enemy("Bwork Sram")]);
-        assert_eq!(state.drain_pending_sync(), None); // rien à synchroniser au départ
-        state.apply(&defeated("Bwork Sram"));
-        let pending = state.drain_pending_sync();
-        assert!(pending.is_some());
-        assert_eq!(pending.unwrap()[0].count, 1);
-        // Un deuxième drain sans nouveau changement entre-temps ne renvoie plus rien.
-        assert_eq!(state.drain_pending_sync(), None);
-    }
-
-    #[test]
-    fn apply_sans_entree_correspondante_ne_marque_pas_dirty() {
-        let mut state = state_with(vec![item("Larve Bleue", WatchlistMode::Up, 0)]);
-        state.apply(&loot("Autre Objet", 1));
-        assert_eq!(state.drain_pending_sync(), None);
-    }
-
-    #[test]
-    fn merge_config_marque_dirty_si_le_compte_est_en_retard_sur_le_local() {
+    fn merge_config_garde_le_compteur_local_persiste() {
         let dir = std::env::temp_dir().join(format!(
             "wakfu-overlay-watchlist-test-rattrapage-{}",
             std::process::id()
@@ -990,52 +910,15 @@ mod tests {
         let mut state = WatchlistState::new(path.clone());
 
         state.merge_config(vec![item("Larve Bleue", WatchlistMode::Up, 0)]);
-        assert_eq!(state.drain_pending_sync(), None); // premier fetch, rien à rattraper
         state.apply(&loot("Larve Bleue", 4));
-        assert!(state.drain_pending_sync().is_some()); // drainé par l'appel ci-dessus
 
-        // Redémarrage : le compte répond toujours avec un `count` à 0 (l'envoi précédent n'a
-        // jamais atteint le compte, ex. overlay fermé avant la synchro) — le compte local
-        // persisté (4) doit à la fois gagner ET redéclencher un rattrapage.
+        // Redémarrage : les définitions arrivent avec un `count` à 0 — le compteur local
+        // persisté (4) gagne.
         let mut restarted = WatchlistState::new(path);
         restarted.merge_config(vec![item("Larve Bleue", WatchlistMode::Up, 0)]);
-        let pending = restarted.drain_pending_sync();
-        assert_eq!(pending.map(|p| p[0].count), Some(4));
+        assert_eq!(restarted.entries()[0].count, 4);
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn merge_config_ne_marque_pas_dirty_si_deja_a_jour() {
-        let dir = std::env::temp_dir().join(format!(
-            "wakfu-overlay-watchlist-test-deja-a-jour-{}",
-            std::process::id()
-        ));
-        let path = dir.join("counts.json");
-        let mut state = WatchlistState::new(path.clone());
-
-        state.merge_config(vec![item("Larve Bleue", WatchlistMode::Up, 0)]);
-        state.apply(&loot("Larve Bleue", 4));
-        state.drain_pending_sync(); // synchro "réussie" simulée
-
-        // Le compte répond maintenant avec le count déjà à jour (4) : rien à rattraper. (`item()`
-        // n'affecte `count` qu'en mode `Down`, voir sa doc — construit donc directement ici.)
-        let mut up_to_date = item("Larve Bleue", WatchlistMode::Up, 0);
-        up_to_date.count = 4;
-        let mut restarted = WatchlistState::new(path);
-        restarted.merge_config(vec![up_to_date]);
-        assert_eq!(restarted.drain_pending_sync(), None);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn watchlist_patch_entry_porte_la_cle_watchlist_et_les_entrees() {
-        let entries = vec![item("Larve Bleue", WatchlistMode::Up, 0)];
-        let patch = watchlist_patch_entry(&entries);
-        assert_eq!(patch["key"], "watchlist");
-        assert_eq!(patch["value"][0]["name"], "Larve Bleue");
-        assert!(patch["updatedAt"].is_string());
     }
 
     #[test]
@@ -1061,8 +944,6 @@ mod tests {
         };
         restarted.merge_config(vec![redefini]);
         assert_eq!(restarted.entries()[0].count, 4);
-        // Rien à rattraper : c'est le compte qui fait foi ici, il a déjà cette valeur.
-        assert!(restarted.drain_pending_sync().is_none());
         // Et le fichier ne porte plus la valeur périmée.
         let mut encore = WatchlistState::new(path.clone());
         encore.merge_config(vec![item("Amulette du Bouftou", WatchlistMode::Down, 10)]);
@@ -1195,7 +1076,6 @@ mod definitions_tests {
             ],
             &[],
         );
-        let _ = state.drain_pending_sync();
 
         // Une valeur dans l'échelle passe telle quelle — l'identité ignore la casse.
         assert!(state.set_counter("plume", WatchlistKind::Item, 1234));
@@ -1204,8 +1084,6 @@ mod definitions_tests {
         assert_eq!(state.entries()[0].count, 1234);
         assert_eq!(state.entries()[1].count, 12);
         assert_eq!(state.entries()[2].count, 15);
-        // Le compte doit voir la nouvelle valeur.
-        assert!(state.drain_pending_sync().is_some());
 
         // Hors échelle : jamais négatif, jamais au-delà de la cible.
         assert!(state.set_counter("Plume", WatchlistKind::Item, -3));
@@ -1219,12 +1097,10 @@ mod definitions_tests {
         assert_eq!(state.entries()[0].starting_count(), 0);
         assert_eq!(state.entries()[1].starting_count(), 50);
         assert_eq!(state.entries()[2].starting_count(), 0);
-        let _ = state.drain_pending_sync();
 
-        // Une entrée qui n'existe plus (ou pas sous ce genre) : rien, et rien à répliquer.
+        // Une entrée qui n'existe plus (ou pas sous ce genre) : rien.
         assert!(!state.set_counter("Plume", WatchlistKind::Enemy, 3));
         assert!(!state.set_counter("Inconnu", WatchlistKind::Item, 3));
-        assert!(state.drain_pending_sync().is_none());
     }
 
     #[test]
@@ -1337,16 +1213,6 @@ mod definitions_tests {
         );
         assert_eq!(state.entries().len(), 1);
         assert_eq!(state.entries()[0].count, 9);
-    }
-
-    #[test]
-    fn valider_marque_la_liste_a_repliquer() {
-        let dir = std::env::temp_dir().join("wco-defs-4.json");
-        let mut state = WatchlistState::new(dir);
-        state.apply_definitions(vec![entry("Plume", WatchlistMode::Up, 0, 0)], &[]);
-        assert!(state.drain_pending_sync().is_some());
-        // Et une seule fois : le drain vide le drapeau.
-        assert!(state.drain_pending_sync().is_none());
     }
 }
 

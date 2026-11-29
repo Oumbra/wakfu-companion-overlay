@@ -13,7 +13,7 @@
 //! qui permet à `gen-catalog-fallback` de retrouver le jeton du déploiement qu'il vise.
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::SyncError;
 
@@ -72,7 +72,9 @@ fn token_file_path() -> Option<PathBuf> {
 
 /// **Quand le jeton courant a été émis** — secondes Unix, à côté du fichier de repli. Ce n'est pas
 /// un secret (une date), et le trousseau n'a pas de place pour une seconde valeur : un fichier
-/// suffit. Écrit par [`save_token`], lu par [`token_age`], retiré par [`clear_token`].
+/// suffit. Écrit par [`save_token`], retiré par [`clear_token`] ; sa présence désigne aussi un
+/// emplacement à vider pour [`clear_all_tokens`]. Il servait à la rotation du jeton au démarrage,
+/// retirée le 2026-11-29 avec la connexion persistante.
 fn issued_at_file_path() -> Option<PathBuf> {
     data_file(&format!("{}.issued-at", slot()))
 }
@@ -86,21 +88,6 @@ fn data_dir() -> Option<PathBuf> {
 /// O6) : le jeton en clair aurait atterri dans le répertoire courant du processus, n'importe où.
 fn data_file(name: &str) -> Option<PathBuf> {
     data_dir().map(|dir| dir.join(name))
-}
-
-/// Depuis combien de temps le jeton courant a été émis — `None` si la date n'a jamais été
-/// enregistrée (jeton sauvegardé par une version antérieure au 2026-09-19) ou n'est plus lisible.
-/// C'est ce que `background::attempt_connect` compare au seuil de rotation ; un âge inconnu vaut
-/// « à renouveler », ce qui pose la date au passage.
-pub fn token_age() -> Option<Duration> {
-    let secs: u64 = std::fs::read_to_string(issued_at_file_path()?)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH + Duration::from_secs(secs))
-        .ok()
 }
 
 fn record_issued_now() {
@@ -118,23 +105,8 @@ fn record_issued_now() {
         .unwrap_or(Ok(()))
         .and_then(|_| std::fs::write(&path, secs.to_string()));
     if let Err(err) = written {
-        // Pas bloquant : sans date, le prochain lancement renouvellera le jeton une fois de plus.
         tracing::warn!(path = %path.display(), %err, "date d'émission du jeton non enregistrée");
     }
-}
-
-/// Le fichier de repli **existe** : le trousseau a manqué au moins une fois et le jeton est sur
-/// disque en clair. C'est ce que la fenêtre Options (section « Compte ») dit à l'utilisateur
-/// (constat C7 de `docs/analyse-rgpd.md`, 2026-09-19) — le `warn!` du journal ne suffit pas, il ne
-/// le lit pas. `clear_token` (déconnexion, effacement) retire le fichier, et l'avis avec lui.
-pub fn token_file_in_use() -> bool {
-    token_file_path().is_some_and(|path| path.is_file())
-}
-
-/// Où vit le fichier de repli — pour le dire à l'utilisateur à côté de [`token_file_in_use`].
-/// Sans dossier de données, le seul nom du fichier (affichage uniquement : rien n'y est écrit).
-pub fn token_file_location() -> PathBuf {
-    token_file_path().unwrap_or_else(|| PathBuf::from(format!("{}.token", slot())))
 }
 
 fn save_token_file(token: &str) -> Result<(), SyncError> {
@@ -217,8 +189,7 @@ fn load_token_file() -> Option<String> {
 }
 
 /// Sauvegarde le jeton natif — trousseau OS, repli fichier si indisponible — et **date son
-/// émission** ([`token_age`]) : un jeton sauvegardé est un jeton que le serveur vient d'émettre,
-/// à l'appairage comme à la rotation (`client::rotate_native_session`).
+/// émission** (voir `issued_at_file_path`).
 ///
 /// ⚠️ Écrit PUIS relit immédiatement avant de faire confiance au trousseau (`verify_keyring_write`)
 /// — un `keyring::Entry::set_password` peut renvoyer `Ok` sans que l'écriture soit réellement
@@ -230,11 +201,10 @@ fn load_token_file() -> Option<String> {
 /// "jamais silencieux").
 ///
 /// Une fois le jeton dans le trousseau, un fichier de repli laissé par une sauvegarde antérieure
-/// est supprimé : il contiendrait un jeton en clair, périmé, et l'avis des Options resterait
-/// affiché à tort.
+/// est supprimé : il contiendrait un jeton en clair, périmé.
 ///
-/// **Réciproquement** (audit de sécurité du 2026-09-23, O6) : quand une sauvegarde — une rotation
-/// typiquement — retombe sur le fichier, l'entrée du trousseau est effacée (best-effort). Elle
+/// **Réciproquement** (audit de sécurité du 2026-09-23, O6) : quand une sauvegarde retombe sur le
+/// fichier, l'entrée du trousseau est effacée (best-effort). Elle
 /// porterait l'ANCIEN jeton, et [`load_token`] la préférait : l'overlay repartait au lancement
 /// suivant avec un jeton révoqué par la rotation.
 pub fn save_token(token: &str) -> Result<(), SyncError> {
@@ -401,8 +371,8 @@ mod tests {
     /// relisible par une `Entry` FRAÎCHE (cause trouvée le 2026-09-23 : aucun backend compilé,
     /// magasin `mock` ; reste possible avec un Secret Service absent ou verrouillé). `save_token`/`load_token`
     /// doivent rester cohérents entre eux quel que soit le backend réellement utilisé derrière —
-    /// exécuté depuis un thread dédié (comme le vrai `spawn_auth_thread` d'`overlay-ui`, jamais le
-    /// thread de test lui-même) pour rester fidèle au contexte réel.
+    /// exécuté depuis un thread dédié (comme les vrais appelants d'`overlay-ui`, jamais le thread
+    /// de test lui-même) pour rester fidèle au contexte réel.
     #[test]
     fn sauvegarde_puis_lecture_du_jeton_coherentes_meme_si_le_trousseau_ment() {
         let handle = std::thread::Builder::new()
@@ -414,11 +384,10 @@ mod tests {
                 save_token("jeton-de-test-123")
                     .expect("save_token ne doit jamais échouer totalement (repli fichier)");
                 assert_eq!(load_token().as_deref(), Some("jeton-de-test-123"));
-                // Daté à la sauvegarde : c'est ce que la rotation au démarrage consulte.
-                let age = token_age().expect("date d'émission enregistrée avec le jeton");
-                assert!(age < Duration::from_secs(60), "{age:?}");
+                // Daté à la sauvegarde (voir `issued_at_file_path`).
+                assert!(issued_at_file_path().is_some_and(|p| p.exists()));
 
-                // O6 : un fichier de repli présent porte le jeton le plus récent (une rotation
+                // O6 : un fichier de repli présent porte le jeton le plus récent (une sauvegarde
                 // retombée sur le fichier) — il prime sur une entrée du trousseau restée derrière.
                 save_token_file("jeton-de-test-plus-recent").unwrap();
                 assert_eq!(load_token().as_deref(), Some("jeton-de-test-plus-recent"));
@@ -429,7 +398,10 @@ mod tests {
                     load_token().is_none(),
                     "clear_token doit effacer les deux emplacements"
                 );
-                assert!(token_age().is_none(), "la date part avec le jeton");
+                assert!(
+                    !issued_at_file_path().is_some_and(|p| p.exists()),
+                    "la date part avec le jeton"
+                );
             })
             .unwrap();
         handle.join().unwrap();

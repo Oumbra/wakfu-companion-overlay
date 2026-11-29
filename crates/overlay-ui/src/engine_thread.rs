@@ -1,8 +1,12 @@
 //! Thread Engine (§3 du plan) — voir la doc de `lib.rs` pour pourquoi ce module est partagé entre
 //! les deux binaires (`main.rs` Windows, `bin/wakfu-companion-overlay-x11.rs` Linux) : rien ici ne
-//! dépend de l'OS, seuls les threads compte lié (Auth/Sync/Catalogue, lot L4-L5) restent
-//! Windows-only pour l'instant — le binaire Linux tourne pour l'instant uniquement en mode invité
-//! (`catalog`/ `dungeons` vides, `sync_tx` vers un canal dont rien ne lit jamais le receveur).
+//! dépend de l'OS.
+//!
+//! **Réglages locaux** (2026-11-29) : roster, profil d'alertes et recherches de chat sont lus au
+//! démarrage dans `local-settings.json` (`overlay_engine::local_settings`) et réécrits à chaque
+//! validation des Options ; la liste suivie part du groupe actif de `config.toml`
+//! (`EngineHandles::watchlist_initial`). Plus rien ne descend du compte web, sauf une recopie
+//! unique de ses réglages tant que `local-settings.json` n'existe pas ([`AccountSettingsImport`]).
 //!
 //! Lit `wakfu.log` en continu, alimente `overlay-engine`, publie chaque nouveau `SessionSnapshot`
 //! par `ArcSwap` et réveille le thread principal. Ne rappelle jamais l'UI directement — l'UI ne
@@ -17,11 +21,11 @@ use std::thread;
 
 use arc_swap::ArcSwap;
 use crossbeam_channel::RecvTimeoutError;
+use overlay_engine::local_settings::{self, LocalSettings};
 use overlay_engine::{
     CatalogIndex, DungeonIndex, Engine, SessionSnapshot, WatchlistAlertReason, WatchlistEntry,
     WatchlistKind,
 };
-use overlay_sync::AccountSettings;
 use winit::event_loop::EventLoopProxy;
 
 use crate::alert_sound;
@@ -33,19 +37,48 @@ use crate::panels::suivi_tab::CountdownToastSettings;
 use crate::panels::watchlist::{WatchlistToast, WatchlistToastReason};
 use crate::render_content::UserEvent;
 
-/// Message transmis au thread Engine sur le même canal que les réglages de compte récupérés
-/// (`AccountSettings`) — `Disconnect` (déconnexion volontaire) n'est PAS juste une absence de
-/// réglages : il doit activement effacer le roster/suivi déjà appliqués (repli `breed`, Suivi
-/// vidé), ce qu'un simple silence sur le canal ne ferait jamais.
-// `AccountSettings` pèse ~280 octets là où la deuxième variante en fait 32 : clippy propose de le
-// boxer. Ce canal porte des GESTES D'UTILISATEUR — une connexion, un réglage changé dans la modale
-// — quelques messages par session, jamais une boucle chaude. Un `Box` y échangerait 250 octets sur
-// une poignée d'envois contre une allocation et une indirection à chaque lecture, et surtout contre
-// la lisibilité de l'appelant. L'écart est assumé, pas ignoré.
+/// **Ce que la recopie des réglages du compte web a donné** — porté par
+/// [`EngineCommand::AccountSettings`] (2026-11-29, `docs/plan-historique-local.md` §9).
+///
+/// Roster, profil d'alertes et recherches de chat ne vivaient que sur le compte. Ils sont recopiés
+/// une fois en local (`background::import_account_settings`), tant que `local-settings.json`
+/// n'existe pas, par l'une des deux seules connexions qui restent : la session d'une version
+/// antérieure retrouvée au démarrage (`background::spawn_legacy_session_thread`), ou le bouton
+/// « Récupérer mon historique en ligne » (`history_recovery`). Ensuite, plus rien n'est lu au
+/// compte.
+// `Imported` pèse quelques centaines d'octets là où les autres variantes n'en font aucun : clippy
+// propose de le boxer. Ce message part au plus une fois par lancement : l'écart est assumé.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountSettingsImport {
+    /// Les réglages sont déjà locaux : rien à recopier.
+    AlreadyLocal,
+    /// Recopiés du compte : le moteur les applique et les enregistre. `watchlist` est la liste
+    /// suivie du compte — déjà recopiée dans `config.toml` par les versions précédentes, elle ne
+    /// remplace la liste locale que si elle n'est pas vide.
+    Imported {
+        settings: LocalSettings,
+        watchlist: Vec<WatchlistEntry>,
+    },
+    /// Le site ne sert plus la route : les réglages en vigueur (défauts) sont enregistrés, pour
+    /// ne plus jamais redemander.
+    Unavailable,
+    /// Échec passager (réseau, serveur) ou session refusée : rien n'est enregistré, la prochaine
+    /// connexion réessaiera.
+    Failed,
+}
+
+/// Message transmis au thread Engine.
+// `AccountSettingsImport` pèse quelques centaines d'octets là où la plupart des variantes en font
+// 32 : clippy propose de le boxer. Ce canal porte des GESTES D'UTILISATEUR — un réglage changé
+// dans la modale, une recopie unique — quelques messages par session, jamais une boucle chaude.
+// L'écart est assumé, pas ignoré.
 #[allow(clippy::large_enum_variant)]
 pub enum EngineCommand {
-    ApplySettings(AccountSettings),
-    Disconnect,
+    /// **Résultat de la recopie des réglages du compte** ([`AccountSettingsImport`]). Le premier
+    /// libère l'ingestion de `wakfu.log` si elle attendait cette recopie (voir
+    /// `EngineHandles::await_account_settings`).
+    AccountSettings(AccountSettingsImport),
     /// Nouveau chemin de `wakfu.log` à suivre, choisi par l'utilisateur via la modale Options
     /// (2026-09-08, §5.1/§9 du plan) — voir `panels::options_modal`. Traité en respawnant SEULEMENT
     /// le watcher (`overlay_ingest::watcher::spawn`) sur le nouveau chemin, jamais en recréant
@@ -90,19 +123,16 @@ pub enum EngineCommand {
     /// Profil d'alerte validé depuis l'onglet « Alertes » de la fenêtre Options (2026-09-12) —
     /// liste d'objets à son activé ET réglages du toast.
     ///
-    /// **Distinct d'`ApplySettings`**, qui porte tout ce qui descend du compte : celui-ci est ce
-    /// que l'utilisateur vient de régler LUI-MÊME, appliqué tout de suite pour que la prochaine
-    /// alerte obéisse sans attendre un aller-retour réseau. L'écriture au compte, elle, part en
-    /// parallèle côté hôte.
+    /// Appliqué tout de suite, pour que la prochaine alerte obéisse, et enregistré dans les
+    /// réglages locaux (`local-settings.json`).
     SetAlertProfile(overlay_engine::AlertProfile),
     /// Définitions suivies validées depuis l'onglet « Suivi » de la fenêtre Options (2026-09-13) —
     /// nom, genre, mode et cible de chaque entrée.
     ///
     /// **Les compteurs n'y sont pas**, et c'est délibéré : le brouillon a été pris à l'ouverture de
     /// la fenêtre, un objet ramassé depuis y serait resté à sa valeur d'alors. Le moteur garde donc
-    /// les siens — voir `WatchlistState::apply_definitions`. Comme pour `SetAlertProfile`, la
-    /// réplication au compte part en parallèle côté hôte, par le même chemin que les compteurs
-    /// (`SyncCommand::SyncWatchlist`).
+    /// les siens — voir `WatchlistState::apply_definitions`. La liste est gardée par l'hôte, dans
+    /// le groupe actif de `config.toml` (voir `WatchlistDefinitions`).
     SetWatchlistDefinitions {
         definitions: Vec<WatchlistEntry>,
         /// Les entrées que l'édition a RETIRÉES — vide pour un geste qui ne peut rien recréer
@@ -121,7 +151,7 @@ pub enum EngineCommand {
     ///
     /// L'entrée est désignée par son identité (nom et genre), jamais par son rang : entre
     /// l'ouverture et la validation, la liste a pu changer. Une entrée qui n'existe plus ne fait
-    /// rien. Comme un ramassage, la nouvelle valeur part au compte par `SyncCommand::SyncWatchlist`.
+    /// rien. Comme un ramassage, la nouvelle valeur est persistée localement.
     SetWatchlistCounter {
         name: String,
         kind: WatchlistKind,
@@ -130,7 +160,7 @@ pub enum EngineCommand {
     /// **Bascule sur un autre groupe d'éléments suivis** (2026-09-30) — la validation de l'onglet
     /// Suivi quand le groupe affiché change, ou la case « Activer les groupes » décochée (retour au
     /// groupe par défaut). Les compteurs du groupe quitté sont gelés, ceux du groupe rejoint
-    /// reprennent où ils en étaient ; le compte reçoit la nouvelle liste. Voir
+    /// reprennent où ils en étaient. Voir
     /// `WatchlistState::switch_group`.
     SwitchWatchlistGroup {
         group: String,
@@ -147,26 +177,21 @@ pub enum EngineCommand {
     /// **Un groupe supprimé** (2026-09-30) — ses compteurs gelés sont effacés du disque.
     ForgetWatchlistGroup(String),
     /// Recherches de chat validées depuis l'onglet « Chat » (2026-09-13) — même principe que
-    /// `SetAlertProfile` : appliquées tout de suite, l'écriture au compte (`chatFilters`) part en
-    /// parallèle côté hôte.
+    /// `SetAlertProfile` : appliquées tout de suite et enregistrées dans les réglages locaux.
     SetChatFilters(Vec<overlay_engine::ChatFilter>),
     /// Réglages de la carte d'alerte de chat (durée, fermeture manuelle) — locaux à la machine
     /// (voir `config::OverlayConfig`), envoyés au démarrage puis à chaque validation de l'onglet.
     SetChatToast(ChatToastSettings),
     /// **Le roster validé depuis l'onglet « Personnages »** (2026-09-16) — même principe que
-    /// `SetChatFilters` : appliqué tout de suite, l'écriture au compte (clé `roster`) part en
-    /// parallèle côté hôte.
-    ///
-    /// Sans cette commande, un personnage déclaré ne serait reconnu qu'au prochain `ApplySettings`
-    /// — c'est-à-dire, en pratique, à la prochaine ouverture de la fenêtre Options : le combat en
-    /// cours continuerait de le classer sur son seul `breed`.
+    /// `SetChatFilters` : appliqué tout de suite (le combat en cours reconnaît aussitôt un
+    /// personnage déclaré) et enregistré dans les réglages locaux.
     SetRoster(overlay_engine::Roster),
     /// Réglages de la carte de **décompte arrivé à zéro** (durée, fermeture manuelle) — locaux à
     /// la machine comme [`Self::SetChatToast`], envoyés au démarrage puis à chaque validation de
     /// la fenêtre Options (section « Suivi » de l'onglet « Paramètres », 2026-09-16).
     ///
     /// Avant cette commande, la carte du décompte prenait la durée du **profil d'alertes de
-    /// ramassage** descendu du compte : les deux alertes partageaient un seul réglage.
+    /// ramassage** : les deux alertes partageaient un seul réglage.
     SetCountdownToast(CountdownToastSettings),
     /// **Les trois interrupteurs de fonctionnalité** — cases « Activer le suivi » / « Activer les
     /// alertes » / « Activer la recherche » (`panels::feature_switch`, 2026-09-15). Locaux à la
@@ -175,7 +200,7 @@ pub enum EngineCommand {
     ///
     /// **Ce qu'ils coupent ici, et ce qu'ils ne coupent pas** : ce thread cesse de jouer le son et
     /// d'afficher la carte des alertes concernées. Il continue en revanche à les DRAINER du moteur
-    /// (voir la boucle d'ingestion) et le moteur continue à compter, à suivre et à synchroniser —
+    /// (voir la boucle d'ingestion) et le moteur continue à compter et à suivre —
     /// une fonctionnalité coupée met son bruit en sourdine, elle ne fait perdre ni un ramassage ni
     /// un compteur. Recocher la case retrouve donc tout en l'état, sans rattrapage ni relecture du
     /// log ; en échange, les alertes survenues pendant la coupure sont perdues, ce qui est
@@ -354,45 +379,26 @@ fn toast_deadline(
     Some(created_at + std::time::Duration::from_secs_f32(profile.duration_seconds))
 }
 
-/// Message transmis au thread Sync (lot L5, §7.3 du plan) — `Activate`/`Deactivate` suivent
-/// exactement `AuthCommand::Retry`/`Disconnect` (compte lié ⇒ file active, mode invité ⇒ rien ne
-/// quitte la machine) ; `Enqueue` relaie les événements produits par `Engine::drain_sync_events`
-/// après chaque lot ingéré — jamais bloquant pour ce dernier, l'écriture SQLite et l'envoi réseau
-/// se font entièrement sur le thread Sync. `SyncWatchlist` relaie de même
-/// `Engine::drain_watchlist_sync` (compteurs de Suivi, §14 point 3 du plan, chantier fermé le
-/// 2026-09-07) — MÊME thread, mais mécanisme distinct de `Enqueue`/`SyncQueue` : pas de file
-/// SQLite ni de `client_key` idempotent, un simple `PATCH /api/v1/settings` « dernier écrivain
-/// gagne », débounce et backoff gérés côté thread Sync (voir `spawn_sync_thread`).
-pub enum SyncCommand {
-    Activate { uid: String, token: String },
-    Deactivate,
-    Enqueue(Vec<overlay_engine::SyncEvent>),
-    SyncWatchlist(Vec<WatchlistEntry>),
-}
-
 /// Regroupe les `Arc<ArcSwap<_>>` partagés avec le reste de l'app que le thread Engine consomme —
 /// factorisé pour que `spawn_engine_thread` reste sous la limite `clippy::too_many_arguments`.
-/// Le profil d'alerte du compte, partagé entre le thread Engine (qui le publie) et l'hôte (qui
-/// ouvre la fenêtre Options).
+/// Le profil d'alerte, partagé entre le thread Engine (qui le publie) et l'hôte (qui ouvre la
+/// fenêtre Options).
 ///
-/// `None` tant qu'aucun compte n'a répondu, et de nouveau `None` après une déconnexion. Jusqu'au
-/// 2026-09-19 l'objet `profile` brut du compte voyageait avec lui, parce qu'il fallait repartir de
-/// LUI pour réécrire la clé sans effacer le pseudo et l'avatar ; l'écriture est partielle depuis
-/// (`AlertProfile::patch_fields`, constat C9), et ces champs n'ont plus à être retenus.
+/// `None` tant que le thread Engine n'a pas lu les réglages locaux — en pratique, quelques
+/// millisecondes après le démarrage.
 pub type SharedAlertProfile = Arc<ArcSwap<Option<overlay_engine::AlertProfile>>>;
 
-/// Les recherches de chat du compte, partagées de la même façon que [`SharedAlertProfile`] :
-/// `None` tant qu'aucun compte n'a répondu (et après une déconnexion), `Some` sinon — même vide.
+/// Les recherches de chat, partagées de la même façon que [`SharedAlertProfile`] : `None` tant
+/// que les réglages locaux ne sont pas lus, `Some` ensuite — même vide.
 /// L'hôte les lit à l'ouverture de la fenêtre Options, pour en faire le brouillon de l'onglet
 /// « Chat ».
 pub type SharedChatFilters = Arc<ArcSwap<Option<Vec<overlay_engine::ChatFilter>>>>;
-/// Le roster du compte, publié par le thread Engine comme les filtres de chat — la surveillance
-/// de tour (`turn_watch`) y lit les personnages du compte de chaque fenêtre (titulaire + héros).
-/// `None` sans compte lié.
+/// Le roster, publié par le thread Engine comme les filtres de chat — la surveillance de tour
+/// (`turn_watch`) y lit les personnages du compte de jeu de chaque fenêtre (titulaire + héros).
 pub type SharedRoster = Arc<ArcSwap<Option<overlay_engine::RosterIndex>>>;
 /// **Le même roster, sous sa forme éditable** — ce que l'onglet « Personnages » prend en brouillon
-/// à l'ouverture de la fenêtre Options (2026-09-16). Publié par le même `ApplySettings` que
-/// [`SharedRoster`], donc jamais désynchronisé de lui ; distinct parce que l'index de lecture jette
+/// à l'ouverture de la fenêtre Options (2026-09-16). Publié en même temps que [`SharedRoster`],
+/// donc jamais désynchronisé de lui ; distinct parce que l'index de lecture jette
 /// l'identité des comptes, que l'écriture ne peut pas se permettre de perdre (voir
 /// `overlay_engine::roster`, doc de module).
 pub type SharedRosterDraft = Arc<ArcSwap<Option<overlay_engine::Roster>>>;
@@ -402,7 +408,7 @@ pub type SharedRosterDraft = Arc<ArcSwap<Option<overlay_engine::Roster>>>;
 ///
 /// Un canal plutôt qu'un `ArcSwap` comme le toast, et la différence est essentielle : un toast
 /// peut être écrasé par le suivant sans dommage — on n'en montre qu'un à la fois — là où une
-/// complétion **perdue serait une entrée jamais retirée**, donc une liste qui diverge du compte.
+/// complétion **perdue serait une entrée jamais retirée**.
 ///
 /// **Envoyé même Suivi coupé**, contrairement au toast et au son : décision utilisateur du
 /// 2026-09-17, « le retrait est une conséquence du seuil, pas de l'animation ». Le moteur compte
@@ -417,8 +423,8 @@ pub struct WatchlistCompleted {
     pub name: String,
 }
 
-/// **Les définitions vivantes du Suivi viennent de changer** (2026-09-30) — liste du compte reçue,
-/// validation de l'onglet Suivi, geste du bandeau, retrait d'un élément complété, changement de
+/// **Les définitions vivantes du Suivi viennent de changer** (2026-09-30) — liste recopiée du
+/// compte, validation de l'onglet Suivi, geste du bandeau, retrait d'un élément complété, changement de
 /// groupe. L'hôte recopie `entries` dans le groupe `group` de sa configuration locale : c'est ce
 /// qui garde les groupes d'éléments suivis (`config::WatchlistGroupsConfig`) d'accord avec ce qui
 /// est affiché, quel que soit le chemin par lequel la liste a bougé.
@@ -440,17 +446,18 @@ pub struct EngineHandles {
     /// [`WatchlistDefinitions`].
     pub watchlist_definitions: mpsc::Sender<WatchlistDefinitions>,
     /// Le groupe d'éléments suivis actif au démarrage (`config::OverlayConfig::active_watchlist_group`)
-    /// — posé sur le moteur avant que la liste du compte ne descende, pour qu'elle retrouve les
-    /// compteurs de CE groupe.
+    /// — posé sur le moteur avant sa liste, pour qu'elle retrouve les compteurs de CE groupe.
     pub watchlist_group: String,
+    /// Les définitions de ce groupe, lues dans `config.toml` — la liste suivie au démarrage.
+    /// `None` si le groupe n'y est pas encore (installation neuve).
+    pub watchlist_initial: Option<Vec<WatchlistEntry>>,
     pub catalog: Arc<ArcSwap<CatalogIndex>>,
-    /// Référentiel des donjons (L5, §7.1 du plan) — voir le thread Catalogue. Contrairement au
-    /// catalogue, aucun panneau ne le consomme directement : seul l'Engine s'en sert, pour la
-    /// synchro serveur.
+    /// Référentiel des donjons (L5, §7.1 du plan) — voir le thread Référentiel. Contrairement au
+    /// catalogue, aucun panneau ne le consomme directement : seul l'Engine s'en sert, pour
+    /// rattacher les combats de donjon.
     pub dungeons: Arc<ArcSwap<DungeonIndex>>,
-    /// Publié par ce thread, qui est celui qui reçoit `ApplySettings` — et republié à chaque
-    /// `Disconnect`. L'hôte le lit à l'ouverture de la fenêtre Options, pour en faire le brouillon
-    /// de l'onglet « Alertes ».
+    /// Publié par ce thread, qui tient les réglages locaux. L'hôte le lit à l'ouverture de la
+    /// fenêtre Options, pour en faire le brouillon de l'onglet « Alertes ».
     pub alert_profile: SharedAlertProfile,
     /// Publié par ce thread comme `alert_profile`, pour l'onglet « Chat ».
     pub chat_filters: SharedChatFilters,
@@ -465,9 +472,50 @@ pub struct EngineHandles {
     /// fichier vide ou absent ne bloque rien.
     pub startup: Arc<crate::startup::StartupProgress>,
     /// Vers le thread Historique (`background::spawn_history_thread`) : chaque lot d'événements
-    /// d'historique y part, en plus du thread Sync — sans condition de compte, l'historique local
-    /// est celui du poste.
+    /// d'historique y part — sans condition de compte, l'historique local est celui du poste.
     pub history: mpsc::Sender<Vec<overlay_engine::SyncEvent>>,
+    /// **L'ingestion attend la recopie des réglages du compte** — vrai seulement au premier
+    /// lancement d'une version sans connexion persistante sur un poste qui avait un compte lié :
+    /// une session est restée dans le trousseau et `local-settings.json` n'existe pas encore
+    /// (calculé par l'hôte). Voir `deferred_batches` ; jamais plus de
+    /// [`ACCOUNT_SETTINGS_WAIT`].
+    pub await_account_settings: bool,
+}
+
+/// Attente maximale de la recopie des réglages du compte avant d'ingérer quand même (voir
+/// `EngineHandles::await_account_settings`) : hors ligne ou serveur lent, l'overlay ne reste
+/// jamais muet. Le roster manquera alors au rattrapage, comme avant la recopie.
+pub const ACCOUNT_SETTINGS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Où le thread Engine publie les réglages locaux — voir [`apply_local_settings`].
+struct LocalSettingsOut<'a> {
+    roster: &'a SharedRoster,
+    roster_draft: &'a SharedRosterDraft,
+    alert_profile: &'a SharedAlertProfile,
+    chat_filters: &'a SharedChatFilters,
+}
+
+/// Applique les réglages locaux au moteur et les publie pour l'hôte (fenêtre Options, surveillance
+/// de tour).
+fn apply_local_settings(engine: &mut Engine, local: &LocalSettings, out: &LocalSettingsOut<'_>) {
+    let index = local.roster_index();
+    out.roster.store(Arc::new(Some(index.clone())));
+    out.roster_draft.store(Arc::new(Some(local.roster.clone())));
+    engine.set_roster(Some(index));
+    engine.set_sound_items(local.alerts.sound_items.clone());
+    out.alert_profile
+        .store(Arc::new(Some(local.alerts.clone())));
+    engine.set_chat_filters(local.chat_filters.clone());
+    out.chat_filters
+        .store(Arc::new(Some(local.chat_filters.clone())));
+}
+
+/// Réécrit `local-settings.json` — best-effort : un échec est journalisé, le réglage reste
+/// appliqué pour la session.
+fn save_local_settings(local: &LocalSettings, path: &std::path::Path) {
+    if let Err(err) = local.save_to(path) {
+        tracing::warn!(%err, "réglages locaux non enregistrés (perdus au redémarrage)");
+    }
 }
 
 pub fn spawn_engine_thread(
@@ -475,7 +523,6 @@ pub fn spawn_engine_thread(
     handles: EngineHandles,
     proxy: EventLoopProxy<UserEvent>,
     settings_rx: mpsc::Receiver<EngineCommand>,
-    sync_tx: mpsc::Sender<SyncCommand>,
 ) {
     let EngineHandles {
         startup,
@@ -485,6 +532,7 @@ pub fn spawn_engine_thread(
         completions,
         watchlist_definitions,
         watchlist_group,
+        watchlist_initial,
         alert_profile: alert_profile_out,
         catalog,
         dungeons,
@@ -492,6 +540,7 @@ pub fn spawn_engine_thread(
         roster: roster_out,
         roster_draft: roster_draft_out,
         history: history_tx,
+        await_account_settings,
     } = handles;
     thread::Builder::new()
         .name("overlay-engine".into())
@@ -504,6 +553,9 @@ pub fn spawn_engine_thread(
                 }
             };
             engine.set_watchlist_group(watchlist_group);
+            if let Some(definitions) = watchlist_initial {
+                engine.set_watchlist_entries(definitions);
+            }
             // Dernier catalogue/référentiel de donjons déjà transmis à l'Engine (voir
             // `Engine::set_catalog`/`set_dungeons`) — comparés par pointeur à chaque tick pour ne
             // relayer qu'un VRAI changement. Pour le catalogue, protège
@@ -548,10 +600,26 @@ pub fn spawn_engine_thread(
             // étiqueté rattrapage. L'échéance ne sert qu'à ne jamais rester muet si aucun des deux
             // ne survenait — un panneau figé est le symptôme qu'on répare, pas celui qu'on installe.
             let mut resync_in_flight: Option<ResyncInFlight> = None;
-            // Les réglages du toast (durée, fermeture manuelle) — le repli du profil par défaut
-            // tant qu'aucun compte n'a répondu. C'est ici qu'ils vivent parce que c'est ici que
-            // `hide_at` se calcule, au moment où l'alerte naît.
-            let mut alert_profile = overlay_engine::AlertProfile::default();
+            // **Les réglages locaux** (roster, profil d'alertes, recherches de chat) — lus ici,
+            // appliqués et publiés tout de suite, réécrits à chaque validation des Options. Le
+            // fichier absent (première version locale) donne les défauts, jusqu'à la recopie du
+            // compte (`EngineCommand::AccountSettings`).
+            let local_settings_path = local_settings::default_path();
+            let mut local = LocalSettings::load_from(&local_settings_path).unwrap_or_default();
+            apply_local_settings(
+                &mut engine,
+                &local,
+                &LocalSettingsOut {
+                    roster: &roster_out,
+                    roster_draft: &roster_draft_out,
+                    alert_profile: &alert_profile_out,
+                    chat_filters: &chat_filters_out,
+                },
+            );
+            // Les réglages du toast (durée, fermeture manuelle) des alertes de ramassage. C'est
+            // ici qu'ils vivent parce que c'est ici que `hide_at` se calcule, au moment où l'alerte
+            // naît.
+            let mut alert_profile = local.alerts.clone();
             // Même rôle pour la carte de chat — envoyés par l'hôte dès le démarrage
             // (`SetChatToast`, depuis la config locale).
             let mut chat_toast = ChatToastSettings::default();
@@ -564,111 +632,78 @@ pub fn spawn_engine_thread(
             // Les deux sourdines — aucune tant que l'hôte n'a rien dit (`AlertMutes::default`),
             // c'est-à-dire tout sonne, comme pour une installation neuve.
             let mut mutes = AlertMutes::default();
-            // **Aucune ligne n'est ingérée avant le premier `ApplySettings`** (2026-09-21).
+            // **Aucune ligne n'est ingérée avant la recopie des réglages, si elle est attendue**
+            // (2026-09-21, restreint le 2026-11-29 à `await_account_settings`).
             //
-            // Constat sur le journal du jour : « rattrapage initial de wakfu.log terminé » à
-            // 13:36:16, « réglages de compte appliqués à l'Engine » à 13:36:27. Tout le rattrapage
-            // tournait donc SANS roster — et les événements d'historique qu'il produit en gardent
-            // la trace pour toujours : leur signature (donc leur `clientKey`) ne dépend pas du
-            // roster, le serveur ne les reprend jamais. Sur le compte dev : cinq achats HDV avec
-            // `gameServer: null` (le serveur se déduit d'un personnage du roster reconnu), et un
-            // échange entre deux personnages du MÊME roster envoyé deux fois (une fois par côté),
-            // alors que `build_trade_sync_event` — comme `registerTrade` côté web — l'ignore dès
-            // que le roster est connu. Les combats du rattrapage partaient de même sans classe
-            // de roster ni `xpGained` par participant.
+            // Constat sur le journal du 2026-09-21 : le rattrapage initial de wakfu.log tournait
+            // SANS roster, les réglages du compte arrivant onze secondes plus tard. Les événements
+            // d'historique qu'il produit en gardent la trace pour toujours : achats HDV sans
+            // `gameServer` (déduit d'un personnage du roster reconnu), échange entre deux
+            // personnages du MÊME roster compté deux fois, combats sans classe de roster.
             //
-            // Depuis la fenêtre de connexion (2026-09-14, §9.1 undecies), rien ne s'affiche tant
-            // qu'aucun compte n'est lié : différer l'ingestion jusqu'aux réglages ne retarde donc
-            // rien de visible. Les lots sont retenus dans l'ordre exact du fichier (rattrapage
-            // puis direct, `is_initial_load` conservé) et rejoués d'un trait au premier
-            // `ApplySettings`, par le même chemin que le direct — le parser QuickJS voit la même
-            // séquence que s'il avait tout lu au fil de l'eau. `log_replayed`, lui, garde son
-            // sens de « fichier lu par le watcher » : c'est ce que l'écran de chargement attend
-            // (`StartupProgress`), et un utilisateur sans jeton stocké doit pouvoir cliquer
-            // « Se connecter » sans attendre un rattrapage qui ne viendra qu'après.
+            // Le roster est local et connu dès le démarrage, sauf au premier lancement d'une
+            // version locale sur un poste qui avait un compte lié : il est alors recopié du compte
+            // (`background::spawn_legacy_session_thread`), et c'est pour ce seul cas que l'attente
+            // reste — bornée à `ACCOUNT_SETTINGS_WAIT`, pour ne jamais laisser l'overlay muet. Les
+            // lots sont retenus dans l'ordre exact du fichier (rattrapage puis direct,
+            // `is_initial_load` conservé) et rejoués d'un trait au premier `AccountSettings`, par
+            // le même chemin que le direct — le parser QuickJS voit la même séquence que s'il avait
+            // tout lu au fil de l'eau. `log_replayed`, lui, garde son sens de « fichier lu par le
+            // watcher » : c'est ce que l'écran de chargement attend (`StartupProgress`).
             //
             // Une relecture demandée avant ça (`ChangeLogPath`, chien de garde) vide ce qui est
             // retenu : le nouveau watcher relit le fichier depuis sa première ligne.
-            let mut account_settings_applied = false;
+            let mut account_ready = !await_account_settings;
+            let account_wait_deadline = std::time::Instant::now() + ACCOUNT_SETTINGS_WAIT;
             let mut deferred_batches: std::collections::VecDeque<overlay_ingest::LineBatch> =
                 std::collections::VecDeque::new();
             // Lots à traiter AVANT de relire le canal du watcher — remplis d'un coup par le premier
-            // `ApplySettings` (voir `deferred_batches`), vidés un par un par la boucle ci-dessous.
+            // `AccountSettings` (voir `deferred_batches`), vidés un par un par la boucle ci-dessous.
             let mut ready_batches: std::collections::VecDeque<overlay_ingest::LineBatch> =
                 std::collections::VecDeque::new();
             loop {
-                // Non bloquant : n'attend jamais activement les réglages de compte, seulement les
-                // lignes de log (voir recv_timeout plus bas) — le rattrapage est LU sans attendre
-                // (voir `deferred_batches`), seule son ingestion attend le roster.
+                // Non bloquant : n'attend jamais activement la recopie, seulement les lignes de
+                // log (voir recv_timeout plus bas) — le rattrapage est LU sans attendre (voir
+                // `deferred_batches`), seule son ingestion attend la recopie.
+                let mut release_deferred = false;
                 while let Ok(command) = settings_rx.try_recv() {
                     match command {
-                        EngineCommand::ApplySettings(settings) => {
-                            let entry_count = settings.watchlist.len();
-                            let sound_item_count = settings.alerts.sound_items.len();
-                            tracing::info!(
-                                entry_count,
-                                sound_item_count,
-                                "réglages de compte appliqués à l'Engine (lot L4)"
-                            );
-                            roster_out.store(Arc::new(Some(settings.roster.clone())));
-                            roster_draft_out.store(Arc::new(Some(settings.roster_draft)));
-                            engine.set_roster(Some(settings.roster));
-                            engine.set_watchlist_entries(settings.watchlist);
-                            alert_profile = settings.alerts;
-                            engine.set_sound_items(alert_profile.sound_items.clone());
-                            alert_profile_out.store(Arc::new(Some(alert_profile.clone())));
-                            engine.set_chat_filters(settings.chat_filters.clone());
-                            chat_filters_out.store(Arc::new(Some(settings.chat_filters)));
-                            if !account_settings_applied {
-                                account_settings_applied = true;
-                                let batch_count = deferred_batches.len();
-                                let line_count: usize =
-                                    deferred_batches.iter().map(|b| b.lines.len()).sum();
-                                tracing::info!(
-                                    batch_count,
-                                    line_count,
-                                    "roster connu — rejeu des lots de wakfu.log retenus depuis le démarrage"
-                                );
-                                ready_batches.append(&mut deferred_batches);
+                        EngineCommand::AccountSettings(import) => {
+                            let out = LocalSettingsOut {
+                                roster: &roster_out,
+                                roster_draft: &roster_draft_out,
+                                alert_profile: &alert_profile_out,
+                                chat_filters: &chat_filters_out,
+                            };
+                            match import {
+                                AccountSettingsImport::Imported {
+                                    settings,
+                                    watchlist: account_watchlist,
+                                } => {
+                                    tracing::info!(
+                                        sound_item_count = settings.alerts.sound_items.len(),
+                                        chat_filter_count = settings.chat_filters.len(),
+                                        watchlist_count = account_watchlist.len(),
+                                        "[compte] réglages du compte recopiés en local"
+                                    );
+                                    local = settings;
+                                    apply_local_settings(&mut engine, &local, &out);
+                                    alert_profile = local.alerts.clone();
+                                    if !account_watchlist.is_empty() {
+                                        engine.set_watchlist_entries(account_watchlist);
+                                    }
+                                    save_local_settings(&local, &local_settings_path);
+                                }
+                                AccountSettingsImport::Unavailable => {
+                                    tracing::info!(
+                                        "[compte] réglages du compte indisponibles — réglages locaux par défaut enregistrés"
+                                    );
+                                    save_local_settings(&local, &local_settings_path);
+                                }
+                                AccountSettingsImport::AlreadyLocal
+                                | AccountSettingsImport::Failed => {}
                             }
-                        }
-                        // Déconnexion volontaire : repli mode invité — plus de roster connu
-                        // (classification retombe sur `breed`), Suivi vidé (la LISTE suivie est
-                        // lue depuis le compte ; sans compte, il n'y a plus de liste à afficher),
-                        // plus aucun son de ramassage activé (même raison).
-                        //
-                        // **La session suivie est OUBLIÉE, disque compris** (2026-09-18, constat
-                        // C5 de `docs/analyse-rgpd.md`) : `forget_session` efface les
-                        // `fight-*.json` des combats en cours — leurs combattants sont des tiers —
-                        // et remet l'état à zéro. Les deux vont ensemble et dans cet ordre : vider
-                        // le disque sans vider la mémoire ne durerait pas, la prochaine ligne de
-                        // log réécrirait chaque combat encore `ongoing` (`drain_sync_events` ->
-                        // `fight_store::save_fight`). Ce qui survit est ce qu'`Engine` porte hors
-                        // de `state` (catalogue, donjons, référentiels) : rien qui nomme personne.
-                        //
-                        // Les compteurs de Suivi persistés (`watchlist-counts.json`) partent avec,
-                        // mais depuis `local_data::purge` (voir `background::spawn_auth_thread`) :
-                        // ils sont répliqués au compte (`client::patch_watchlist_counts`), donc
-                        // retrouvés à la reconnexion — le fichier local n'est qu'un cache.
-                        EngineCommand::Disconnect => {
-                            tracing::info!(
-                                "compte déconnecté — Engine repasse en mode invité (repli `breed`, Suivi vidé), session suivie oubliée"
-                            );
-                            engine.forget_session();
-                            roster_out.store(Arc::new(None));
-                            roster_draft_out.store(Arc::new(None));
-                            engine.set_roster(None);
-                            // `clear`, pas une liste vide : la déconnexion ne doit pas se lire
-                            // comme « le groupe actif est désormais vide » (voir
-                            // `WatchlistDefinitions`).
-                            engine.clear_watchlist();
-                            engine.set_sound_items(Vec::new());
-                            alert_profile = overlay_engine::AlertProfile::default();
-                            // Plus de compte : l'onglet « Alertes » doit repasser à « aucun compte
-                            // lié », pas garder la liste du compte qu'on vient de quitter.
-                            alert_profile_out.store(Arc::new(None));
-                            engine.set_chat_filters(Vec::new());
-                            chat_filters_out.store(Arc::new(None));
+                            release_deferred = true;
                         }
                         EngineCommand::SetAlertProfile(profile) => {
                             tracing::info!(
@@ -679,9 +714,10 @@ pub fn spawn_engine_thread(
                             );
                             engine.set_sound_items(profile.sound_items.clone());
                             // Le brouillon validé devient la référence : rouvrir la fenêtre doit
-                            // repartir de ce qu'on vient de régler, pas de ce que le compte
-                            // renvoyait avant.
+                            // repartir de ce qu'on vient de régler.
                             alert_profile_out.store(Arc::new(Some(profile.clone())));
+                            local.alerts = profile.clone();
+                            save_local_settings(&local, &local_settings_path);
                             alert_profile = profile;
                         }
                         EngineCommand::SetChatFilters(filters) => {
@@ -690,6 +726,8 @@ pub fn spawn_engine_thread(
                                 "[options] recherches de chat appliquées depuis la fenêtre Options"
                             );
                             engine.set_chat_filters(filters.clone());
+                            local.chat_filters = filters.clone();
+                            save_local_settings(&local, &local_settings_path);
                             chat_filters_out.store(Arc::new(Some(filters)));
                         }
                         EngineCommand::SetRoster(roster) => {
@@ -704,12 +742,12 @@ pub fn spawn_engine_thread(
                             // L'index de lecture se REFAIT depuis le roster édité : les deux
                             // publications viennent de la même valeur, elles ne peuvent pas
                             // diverger (voir `SharedRosterDraft`).
-                            let index = overlay_engine::RosterIndex::from_settings_json(
-                                &serde_json::json!({ "roster": roster.settings_value() }),
-                            );
+                            local.roster = roster;
+                            save_local_settings(&local, &local_settings_path);
+                            let index = local.roster_index();
                             roster_out.store(Arc::new(Some(index.clone())));
                             engine.set_roster(Some(index));
-                            roster_draft_out.store(Arc::new(Some(roster)));
+                            roster_draft_out.store(Arc::new(Some(local.roster.clone())));
                         }
                         EngineCommand::SetFeatures(toggles) => {
                             tracing::info!(
@@ -855,14 +893,28 @@ pub fn spawn_engine_thread(
                     if let Some((group, entries)) = engine.drain_watchlist_definitions() {
                         let _ = watchlist_definitions.send(WatchlistDefinitions { group, entries });
                     }
-                    // Rattrapage éventuel (voir `WatchlistState::merge_config`) : un compte qui
-                    // répond avec un `count` en retard sur le local doit être resynchronisé —
-                    // jamais après `Disconnect` (watchlist vidée, rien à rattraper), voir
-                    // `Engine::drain_watchlist_sync`.
-                    if let Some(entries) = engine.drain_watchlist_sync() {
-                        let _ = sync_tx.send(SyncCommand::SyncWatchlist(entries));
-                    }
                     let _ = proxy.send_event(UserEvent::NewSnapshot);
+                }
+                if !account_ready
+                    && (release_deferred || std::time::Instant::now() >= account_wait_deadline)
+                {
+                    account_ready = true;
+                    let batch_count = deferred_batches.len();
+                    let line_count: usize = deferred_batches.iter().map(|b| b.lines.len()).sum();
+                    if release_deferred {
+                        tracing::info!(
+                            batch_count,
+                            line_count,
+                            "réglages du compte reçus — rejeu des lots de wakfu.log retenus depuis le démarrage"
+                        );
+                    } else {
+                        tracing::warn!(
+                            batch_count,
+                            line_count,
+                            "réglages du compte toujours attendus — ingestion sans eux"
+                        );
+                    }
+                    ready_batches.append(&mut deferred_batches);
                 }
                 let current_catalog = catalog.load_full();
                 let already_seen = last_seen_catalog
@@ -952,11 +1004,11 @@ pub fn spawn_engine_thread(
                         Err(RecvTimeoutError::Disconnected) => break, // watcher arrêté (process en fin de vie)
                     },
                 };
-                // **Rien n'est ingéré avant les réglages du compte** (2026-09-21) — voir
+                // **Rien n'est ingéré avant la recopie attendue** (2026-09-21) — voir
                 // `deferred_batches` : le lot est retenu tel quel, dans l'ordre, et rejoué dès
-                // qu'`ApplySettings` a posé le roster. Le tailer, lui, a bien livré : ce n'est
+                // le premier `AccountSettings`. Le tailer, lui, a bien livré : ce n'est
                 // pas la panne que guette le chien de garde, qui reprend son jugement au rejeu.
-                if !account_settings_applied {
+                if !account_ready {
                     watchdog.note_applied(
                         std::time::Instant::now(),
                         log_len(&current_log_path).unwrap_or(0),
@@ -995,21 +1047,11 @@ pub fn spawn_engine_thread(
                     snapshot.store(Arc::new(engine.snapshot()));
                 }
                 watchlist.store(Arc::new(engine.watchlist_entries().to_vec()));
-                // L5, §7.1 du plan : relayé tel quel au thread Sync, qu'un compte soit lié
-                // ou non — sans compte, ce dernier le retient en mémoire jusqu'à
-                // l'activation, sans rien écrire sur disque (voir `spawn_sync_thread`),
-                // jamais retenu ici. Ne bloque jamais ce thread : l'écriture SQLite/l'envoi
-                // vivent ailleurs.
+                // Relayé tel quel au thread Historique (`history.sqlite3`) — ne bloque jamais ce
+                // thread : l'écriture SQLite vit ailleurs.
                 let sync_events = engine.drain_sync_events();
                 if !sync_events.is_empty() {
-                    let _ = history_tx.send(sync_events.clone());
-                    let _ = sync_tx.send(SyncCommand::Enqueue(sync_events));
-                }
-                // Compteurs de Suivi (§14 point 3 du plan, chantier fermé le 2026-09-07) —
-                // même relais sans blocage, mécanisme distinct de `Enqueue` ci-dessus (voir
-                // la doc de `SyncCommand::SyncWatchlist`).
-                if let Some(entries) = engine.drain_watchlist_sync() {
-                    let _ = sync_tx.send(SyncCommand::SyncWatchlist(entries));
+                    let _ = history_tx.send(sync_events);
                 }
                 // **Toujours drainé, même Suivi coupé** : laisser les alertes
                 // s'accumuler dans le moteur les ferait toutes sortir d'un coup à la
@@ -1057,7 +1099,7 @@ pub fn spawn_engine_thread(
                         hide_at: local_toast_deadline(created_at, &countdown_toast),
                     })));
                 }
-                // Ramassage d'un objet à son activé (compte) — INDÉPENDANT de la
+                // Ramassage d'un objet à son activé — INDÉPENDANT de la
                 // watchlist ci-dessus, même mécanisme de toast (un seul emplacement
                 // affiché à la fois : le plus récent des deux écrase l'autre, jamais de
                 // file d'attente — acceptable, ces alertes sont rares et ≤ 5 s chacune).
@@ -1093,7 +1135,7 @@ pub fn spawn_engine_thread(
                         hide_at: toast_deadline(created_at, &alert_profile),
                     })));
                 }
-                // Message de chat correspondant à une recherche (compte, onglet « Chat »)
+                // Message de chat correspondant à une recherche (onglet « Chat »)
                 // — INDÉPENDANT des deux alertes ci-dessus, même emplacement de toast.
                 // **Un seul son par lot** (règle du web, `ChatPanelComponent`) et la
                 // carte du DERNIER message trouvé : un lot en rafale ne doit pas

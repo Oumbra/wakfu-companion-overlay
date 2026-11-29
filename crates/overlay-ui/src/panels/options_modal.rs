@@ -329,10 +329,10 @@ pub struct OptionsModalState {
     /// Ce que l'onglet « Suivi » garde entre deux frames — saisie, mode, quantité, sélection
     /// multiple, fenêtre de recette ouverte. **Pas la liste** : celle-ci est le brouillon ci-dessous.
     pub suivi: suivi_tab::SuiviTabState,
-    /// **Le brouillon de suivi** — une copie des entrées du compte, modifiée librement, et prise en
+    /// **Le brouillon de suivi** — une copie des entrées en vigueur, modifiée librement, et prise en
     /// compte seulement à « Valider ».
     ///
-    /// `None` tant que les réglages ne sont pas descendus du compte, même raison que pour les
+    /// `None` tant que le thread Engine n'a pas publié la liste, même raison que pour les
     /// alertes : l'onglet affiche alors son rouage plutôt qu'une liste provisoire que la réponse
     /// démentirait.
     pub suivi_draft: Option<Vec<overlay_engine::WatchlistEntry>>,
@@ -364,10 +364,10 @@ pub struct OptionsModalState {
     /// cours de frappe, confirmation de retrait ouverte. **Pas le profil** : celui-ci est le
     /// brouillon ci-dessous.
     pub alerts: AlertsTabState,
-    /// **Le brouillon d'alertes** — une copie du profil du compte, modifiée librement, et prise en
+    /// **Le brouillon d'alertes** — une copie du profil en vigueur, modifiée librement, et prise en
     /// compte seulement à « Valider » (§5.1 du plan, comme le chemin de log).
     ///
-    /// `None` tant que les réglages ne sont pas descendus du compte : l'onglet affiche alors son
+    /// `None` tant que le thread Engine n'a pas publié le profil : l'onglet affiche alors son
     /// rouage plutôt qu'une liste provisoire que la réponse écraserait.
     pub alerts_draft: Option<overlay_engine::AlertProfile>,
     /// D'où vient la liste d'alertes, et si elle est modifiable — posé par l'hôte à l'ouverture de
@@ -393,26 +393,10 @@ pub struct OptionsModalState {
     /// is_dirty`]), et donc lui qui décide si fermer doit demander confirmation. Sans référence, la
     /// modale ne pourrait comparer qu'à elle-même.
     pub initial: OptionsInitial,
-    /// Un compte est-il connecté ? — posé par l'hôte à l'ouverture (lui seul connaît
-    /// `AuthStatus`). Décide si le bouton « Se déconnecter » de l'onglet « Paramètres » est actif : le
-    /// presser sans compte lié ne ferait rien de visible, mieux vaut que ça se voie avant le clic.
-    pub account_connected: bool,
-    /// Le jeton de session est dans le **fichier de repli** plutôt que dans le trousseau du
-    /// système (`overlay_sync::token_store::token_file_in_use`) — posé par l'hôte à l'ouverture,
-    /// comme [`Self::account_connected`], et jamais lu par le panneau lui-même : une capture du
-    /// harnais ne doit pas dépendre de ce que le disque de la machine contient (constat C7,
-    /// 2026-09-19). Affiche l'avis [`token_file_notice`] dans la section « Compte ».
-    pub token_on_disk: bool,
-    /// La confirmation de déconnexion est ouverte — voir la section « Compte » de [`show`]. Un
-    /// champ distinct de [`Self::pending_close`] : les deux boîtes posent des questions
-    /// différentes, et une seule peut être ouverte à la fois (voir `show`).
-    pub pending_disconnect: bool,
     /// La confirmation d'**effacement des données locales** est ouverte — bouton « Supprimer les
     /// données locales » sous « Vos données » de l'onglet « À propos » (2026-09-18, constat C5 de
-    /// `docs/analyse-rgpd.md` §3.5 ; dans « Compte » jusqu'au 2026-09-21). Sixième boîte exclusive
-    /// avec les cinq autres (voir `show`) :
-    /// elle efface les dossiers de l'overlay ET arrête le programme, c'est la plus irréversible
-    /// des six.
+    /// `docs/analyse-rgpd.md` §3.5). Boîte exclusive avec les autres (voir `show`) : elle efface
+    /// les dossiers de l'overlay ET arrête le programme, c'est la plus irréversible de toutes.
     pub pending_purge: bool,
     /// Où en est la mise à jour automatique — copié par l'hôte depuis l'état publié par le
     /// thread de mise à jour AVANT chaque rendu (jamais figé à l'ouverture : une vérification
@@ -645,25 +629,17 @@ pub enum OptionsModalAction {
     /// Le bouton d'essai de la section « Combat » : jouer le son de la notification de tour
     /// (`alert_sound::Sound::Turn`).
     TestTurnSound(u8),
-    /// Déconnecter le compte, depuis la section « Compte » de l'onglet « Paramètres »
-    /// (**confirmée**, voir `show`) — l'appelant seul parle au thread Auth
-    /// (`main.rs::App::disconnect_account`) et sait refermer cette fenêtre derrière.
-    ///
-    /// **Immédiat, jamais un brouillon** : contrairement au chemin, aux alertes, au suivi et aux
-    /// raccourcis, ce que cette action déclenche ne passe pas par « Valider » et ne se rattrape pas
-    /// par « Annuler ».
-    Disconnect,
     /// **« Supprimer les données locales »**, depuis « Vos données » de l'onglet « À propos »
     /// (**confirmée**, voir `show`) — 2026-09-18, constat C5 de `docs/analyse-rgpd.md` : le droit à l'effacement
     /// (RGPD art. 17) exercé depuis l'overlay.
     ///
     /// L'hôte efface les deux racines de dossiers, les jetons du trousseau (tous les déploiements,
     /// constat C19), l'inscription au
-    /// démarrage de l'ordinateur et les clés de registre (`local_data::Scope::Everything`), puis
+    /// démarrage de l'ordinateur et les clés de registre (`local_data::purge`), puis
     /// **arrête le programme** comme [`Self::Quit`] : les threads qui écrivent ces fichiers
     /// tiennent leur contenu en mémoire, et la seule façon de garantir que rien ne réécrit derrière
-    /// est de ne plus tourner. Immédiat et sans retour, plus encore que `Disconnect` — il faudra
-    /// relancer l'overlay, réappairer le compte et reposer le chemin de `wakfu.log`.
+    /// est de ne plus tourner. Immédiat et sans retour — il faudra relancer l'overlay et reposer
+    /// le chemin de `wakfu.log`.
     PurgeLocalData,
     /// « Récupérer mon historique en ligne », sous « Vos données » de l'onglet « À propos »
     /// (2026-11-28, jusqu'à janvier 2027) : l'hôte lance `history_recovery::start`. Immédiat,
@@ -673,8 +649,8 @@ pub enum OptionsModalAction {
     /// réseau (`overlay_sync::client::fetch_item_detail`, sur un thread).
     ResolveRecipe(i64),
     /// « Recherche de mise à jour » (section « Mise à jour ») : l'hôte demande au thread de mise
-    /// à jour une vérification sans installation (`background::UpdateCommand::Check`). Immédiat,
-    /// comme `Disconnect` — mais sans rien à confirmer, il ne change rien à la machine.
+    /// à jour une vérification sans installation (`background::UpdateCommand::Check`). Immédiat
+    /// et sans rien à confirmer : il ne change rien à la machine.
     CheckUpdate,
     /// Un lien des sections d'information de l'onglet « À propos » (2026-09-18 : site, code
     /// source, CGU de Wakfu, politique de confidentialité, conditions d'utilisation) : ouvrir
@@ -686,16 +662,15 @@ pub enum OptionsModalAction {
     /// « Mettre à jour vers X », **confirmé** : l'hôte referme cette fenêtre et les overlays de
     /// jeu, repasse par l'écran de chargement et laisse le thread de mise à jour télécharger,
     /// mettre en place, puis installe et relance (`App::install_update_if_ready`). Immédiat et
-    /// sans retour : ce que cette fenêtre avait en brouillon est abandonné, comme à la
-    /// déconnexion.
+    /// sans retour : ce que cette fenêtre avait en brouillon est abandonné.
     InstallUpdate,
     /// « Fermer l'overlay », **confirmé** (bouton en pied de l'onglet « Paramètres », 2026-09-16) :
     /// l'hôte arrête le programme — le même chemin que l'entrée « Quitter » de la zone de
     /// notification (`logging::log_session_end` puis `event_loop.exit()`). Depuis le retrait du
     /// raccourci « Quitter l'overlay » (2026-09-17), ce bouton et cette entrée sont les deux seules
     /// sorties propres hors terminal. Immédiat
-    /// et sans retour, comme `Disconnect` : ce que cette fenêtre avait en brouillon est perdu, et
-    /// c'est ce que la confirmation rattrape.
+    /// et sans retour : ce que cette fenêtre avait en brouillon est perdu, et c'est ce que la
+    /// confirmation rattrape.
     Quit,
     /// « Redémarrer », **confirmé** (bouton en pied de l'onglet « Paramètres », à gauche de
     /// « Fermer l'overlay », 2026-09-17) : l'hôte relance l'exe courant avec les mêmes arguments,
@@ -810,20 +785,6 @@ pub struct OptionsModalContext<'a> {
     pub game_servers: &'a crate::game_servers::GameServers,
 }
 
-/// L'avis de la section « Compte » quand le jeton de session est dans le fichier de repli plutôt
-/// que dans le trousseau du système (`overlay_sync::token_store::token_file_in_use`) — `None` dans
-/// le cas normal, et rien n'est affiché. Sorti en fonction pour être vérifiable par un test.
-pub fn token_file_notice(in_use: bool) -> Option<String> {
-    in_use.then(|| {
-        format!(
-            "Le trousseau du système est indisponible : la session est conservée en clair dans \
-             {}. Elle est lisible par tout programme qui s'exécute sous votre compte — se \
-             déconnecter la supprime.",
-            overlay_sync::token_store::token_file_location().display()
-        )
-    })
-}
-
 /// Peint la modale dans TOUT le rectangle disponible de `ui` (fenêtre OS dédiée, voir doc de
 /// module) et renvoie l'action déclenchée par cette frame, le cas échéant.
 pub fn show(
@@ -841,13 +802,11 @@ pub fn show(
     // même Échap et rouvrait la garde. La boîte semblait ne jamais se fermer. Attrapé par
     // `options_garde_de_fermeture_au_clavier`.
     //
-    // **Plusieurs dialogues possibles, jamais en même temps** : la garde de fermeture, depuis le
-    // 2026-09-13 la confirmation de déconnexion (section « Compte » de l'onglet « Paramètres »),
-    // puis celles d'installation d'une mise à jour, de fermeture de l'overlay et — depuis le
-    // 2026-09-17 — de redémarrage. Ils s'excluent par construction (voir leur `else if` plus bas) ;
+    // **Plusieurs dialogues possibles, jamais en même temps** : la garde de fermeture, puis les
+    // confirmations d'installation d'une mise à jour, d'effacement des données locales, de
+    // fermeture de l'overlay et — depuis le 2026-09-17 — de redémarrage. Ils s'excluent par construction (voir leur `else if` plus bas) ;
     // la capture ci-dessus vaut pour tous — c'est le double appui d'Échap qu'elle empêche.
     let dialogue_a_l_entree = state.pending_close
-        || state.pending_disconnect
         || state.pending_purge
         || state.pending_install.is_some()
         || state.pending_quit
@@ -1235,7 +1194,7 @@ pub fn show(
                 design::checkbox(&mut state.features.combat, "Activer le détail des combats")
                     .tooltip(
                         "Décoché, le panneau de combat ne s'affiche plus du tout. Les combats \
-                         continuent d'être mesurés et envoyés à votre historique.",
+                         continuent d'être mesurés et enregistrés dans votre historique.",
                     )
                     .log_name("options-combat-actif"),
             );
@@ -1424,7 +1383,7 @@ pub fn show(
                 .enabled(state.features.suivi)
                 .tooltip(
                     "Un décompte arrivé à 0 ou un objectif atteint a fini son travail : son \
-                     élément disparaît du bandeau ET du compte. Décochée, il reste, compteur à sa \
+                     élément disparaît du bandeau ET de la liste. Décochée, il reste, compteur à sa \
                      cible.",
                 )
                 .log_name("options-suivi-retrait"),
@@ -1683,92 +1642,6 @@ pub fn show(
                     .log_name("options-journal-detaille"),
             );
 
-            // **Section « Compte »** (2026-09-13) — la déconnexion, qui était jusque-là un raccourci
-            // global (`Ctrl+Alt+D`, voir `crate::shortcuts`). Demande utilisateur : en faire un bouton,
-            // ici, avec de quoi comprendre ce qu'il fait avant de le presser.
-            //
-            // **Ce bouton n'est PAS un brouillon**, contrairement à tout le reste de cette fenêtre : il
-            // agit tout de suite (l'hôte efface le jeton et l'overlay revient à son écran de
-            // connexion), et « Annuler » ne le rattraperait pas. C'est précisément ce qui justifie la
-            // confirmation qu'il ouvre — là où l'onglet « Alertes » a pu retirer la sienne, son retrait
-            // d'objet étant annulable jusqu'à « Valider » (voir `alerts_tab`, règle 4).
-            ui.add_space(SECTION_GAP);
-            ui.add(design::heading("Compte"));
-            ui.add(
-                design::info_text(
-                    "L'overlay ne fonctionne qu'avec un compte connecté : c'est lui qui porte la liste \
-                     suivie, les alertes et l'historique synchronisé. Vous déconnecter ramène l'overlay \
-                     à son écran de connexion, et il faudra réappairer l'application pour le réutiliser.",
-                )
-                .tone(design::InfoTone::Info)
-                .width(inner_width)
-                .log_name("options-compte-info"),
-            );
-            // **Ce qu'efface la déconnexion** (2026-09-25) : la confirmation qui suit n'a pas de
-            // corps (`design::confirm_dialog`), c'est donc ici qu'on le lit avant de cliquer —
-            // l'historique pas encore envoyé en fait partie, voir `a_propos_tab::DISCONNECT_INFO`.
-            ui.add_space(INFO_GAP);
-            ui.add(
-                design::info_text(a_propos_tab::DISCONNECT_INFO)
-                    .tone(design::InfoTone::Info)
-                    .width(inner_width)
-                    .log_name("options-compte-deconnexion"),
-            );
-            // **Jeton hors trousseau** (constat C7 de `docs/analyse-rgpd.md`, 2026-09-19) : quand
-            // le trousseau du système a manqué, la session est dans un fichier en clair — le
-            // journal le disait, pas l'interface. Posé par l'hôte à l'ouverture : la déconnexion
-            // ferme cette fenêtre, l'avis n'a donc pas à se rafraîchir pendant qu'elle est ouverte.
-            if let Some(text) = token_file_notice(state.token_on_disk) {
-                ui.add_space(INFO_GAP);
-                ui.add(
-                    design::info_text(text)
-                        .tone(design::InfoTone::Alert)
-                        .width(inner_width)
-                        .log_name("options-compte-jeton-fichier"),
-                );
-            }
-            ui.add_space(INFO_GAP);
-            // **Rouge et centré** (demande utilisateur, 2026-09-13), là où ce bouton était secondaire
-            // et aligné à gauche comme les réglages au-dessus. Les deux vont ensemble : c'est la seule
-            // action de cette fenêtre qui échappe à « Annuler », et noyée dans la colonne des réglages
-            // elle ne se distinguait pas d'un champ de plus. La couleur avertit, la confirmation
-            // rattrape le geste — l'une ne remplace pas l'autre.
-            //
-            // La texture `Danger` est native en **36 px**, soit exactement `ROW_HEIGHT` : ni dégradé
-            // étiré ni embout à la mauvaise échelle (voir `design::ButtonVariant::textures`).
-            //
-            // **Largeur naturelle**, jamais figée — même règle que la ligne de recherche de l'onglet
-            // « Raccourcis » : une largeur en dur écrête le libellé dès que la police ou le mot
-            // changent, ce qui s'est déjà vu (« Réinitialise »).
-            let disconnect = design::button("Se déconnecter")
-                .variant(ButtonVariant::Danger)
-                .size(ButtonSize::Height(ROW_HEIGHT))
-                .enabled(state.account_connected)
-                .tooltip(if state.account_connected {
-                    "Effacer la session et l'historique pas encore envoyé, puis revenir à l'écran \
-                     de connexion"
-                } else {
-                    "Aucun compte connecté"
-                })
-                .log_name("options-deconnecter");
-            let disconnect_size = disconnect.desired_size(ui);
-            let row = ui.allocate_space(egui::vec2(inner_width, ROW_HEIGHT)).1;
-            if ui
-                .put(
-                    egui::Rect::from_center_size(row.center(), disconnect_size),
-                    disconnect,
-                )
-                .clicked()
-            {
-                state.pending_disconnect = true;
-            }
-
-            // **« Supprimer les données locales » a fermé cette section du 2026-09-18 au
-            // 2026-09-21**, sous « Se déconnecter ». Il est parti sous « Vos données », dans
-            // « À propos » (demande utilisateur) : ce n'est pas un réglage de compte mais le droit
-            // à l'effacement, et le bloc qui dit ce que l'overlay conserve sur la machine est
-            // là-bas — voir `panels::a_propos_tab::PURGE_INFO`. La confirmation, elle, reste ici
-            // (`pending_purge`), commune aux deux onglets.
         });
     });
 
@@ -1796,14 +1669,9 @@ pub fn show(
         }
     }
 
-    // **La confirmation de déconnexion** (2026-09-13), peinte avant la garde de fermeture et, comme
-    // elle, sur la fenêtre ENTIÈRE. Elle passe en premier parce qu'elle EXCLUT la seconde : le
-    // `else if` ci-dessous garantit qu'une seule boîte est à l'écran, deux voiles superposés ne
+    // **Les confirmations**, peintes avant la garde de fermeture et, comme elle, sur la fenêtre
+    // ENTIÈRE. Le `else if` garantit qu'une seule boîte est à l'écran, deux voiles superposés ne
     // disant plus quel pied de page est inerte.
-    //
-    // Pourquoi confirmer ici, alors que l'onglet « Alertes » a retiré sa confirmation de retrait :
-    // celle-là portait sur un brouillon qu'« Annuler » rattrapait ; celle-ci efface la session et
-    // renvoie l'overlay à son écran de connexion, sans retour possible sans réappairer.
     if let Some(version) = state.pending_install.clone() {
         let choix = design::confirm_dialog(format!(
             "Fermer l'overlay et installer la version {version} ?"
@@ -1817,19 +1685,6 @@ pub fn show(
                 action = OptionsModalAction::InstallUpdate;
             }
             design::ConfirmChoice::No => state.pending_install = None,
-            design::ConfirmChoice::Pending => {}
-        }
-    } else if state.pending_disconnect {
-        let choix = design::confirm_dialog("Déconnecter le compte de l'overlay ?")
-            .over(window)
-            .log_name("options.deconnexion")
-            .show(ui);
-        match choix {
-            design::ConfirmChoice::Yes => {
-                state.pending_disconnect = false;
-                action = OptionsModalAction::Disconnect;
-            }
-            design::ConfirmChoice::No => state.pending_disconnect = false,
             design::ConfirmChoice::Pending => {}
         }
     } else if state.pending_purge {
@@ -1953,19 +1808,6 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn l_avis_du_jeton_fichier_nomme_le_fichier_et_se_tait_sinon() {
-        assert_eq!(token_file_notice(false), None);
-        let texte = token_file_notice(true).unwrap();
-        // Le nom du fichier dépend du déploiement visé (`token_store::slot`, 2026-09-21) :
-        // `native-session.token` en prod, `native-session@<hôte>.token` ailleurs — dont ici, un
-        // build de test parlant à dev. On vérifie donc l'emplacement réel, pas un nom figé.
-        let emplacement = overlay_sync::token_store::token_file_location();
-        assert!(texte.contains(&emplacement.display().to_string()));
-        assert!(texte.contains("native-session"));
-        assert!(texte.contains("se déconnecter"));
-    }
 
     /// L'état d'une fenêtre qu'on vient d'ouvrir : référence et brouillon accordés, donc rien en
     /// attente.

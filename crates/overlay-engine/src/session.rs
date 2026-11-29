@@ -573,8 +573,8 @@ struct FightWorking {
     /// Postgres `integer` (32 bits) qui le reçoit côté serveur. Résultat vécu en conditions réelles :
     /// exception non gérée (500 générique, `error code: 1101` Cloudflare) sur CE combat, qui
     /// bloquait la synchronisation de tout le lot envoyé avec lui (jusqu'à 50 événements, voir
-    /// `MAX_HISTORY_BATCH` côté serveur) — pas seulement le combat fautif, puisque
-    /// `SyncQueue::flush_once` envoie un lot en un seul `POST`. Un fichier `fight-*.json` déjà
+    /// `MAX_HISTORY_BATCH` côté serveur) — pas seulement le combat fautif, puisque l'ancienne
+    /// file d'envoi (retirée le 2026-11-29) envoyait un lot en un seul `POST`. Un fichier `fight-*.json` déjà
     /// persisté par une version antérieure de l'overlay (donc sans ce champ) reste lisible grâce à
     /// `#[serde(default)]` sur `FightSnapshot::started_at_ms` — repli sur `0`, cas transitoire qui
     /// ne peut plus survenir que pour un combat déjà en vol au moment de la mise à jour.
@@ -2718,9 +2718,10 @@ impl Engine {
     /// pour ce que « définitions » veut dire, et surtout pour pourquoi le `count` du brouillon est
     /// ignoré.
     ///
-    /// **Distinct de `set_watchlist_entries`**, qui applique ce que le COMPTE renvoie : celui-ci
-    /// est ce que l'utilisateur vient de régler lui-même. Même distinction qu'entre
-    /// `EngineCommand::ApplySettings` et `EngineCommand::SetAlertProfile`.
+    /// **Distinct de `set_watchlist_entries`**, qui applique une liste chargée (config locale au
+    /// démarrage, copie unique du compte) : celui-ci est ce que l'utilisateur vient de régler
+    /// lui-même. Même distinction qu'entre `EngineCommand::AccountSettings` et
+    /// `EngineCommand::SetAlertProfile`.
     ///
     /// `retirees` porte les entrées que l'édition a RETIRÉES — une entrée qui y figure et revient
     /// dans `definitions` a été supprimée puis recréée par l'utilisateur, son compteur ne la suit
@@ -2826,15 +2827,6 @@ impl Engine {
     /// toast/son (§9 du plan, « Alertes de drop »). Vide dans l'immense majorité des appels.
     pub fn drain_watchlist_alerts(&mut self) -> Vec<crate::watchlist::WatchlistAlert> {
         std::mem::take(&mut self.pending_alerts)
-    }
-
-    /// Vide et renvoie un instantané des entrées suivies à répliquer vers le compte si au moins un
-    /// compteur a changé depuis le dernier appel (`None` dans l'immense majorité des cas) — voir
-    /// `WatchlistState::drain_pending_sync`. À appeler par l'hôte après `ingest_batch` (compteur
-    /// incrémenté par le log) ET après `set_watchlist_entries` (rattrapage d'un compte en retard,
-    /// voir `WatchlistState::merge_config`), pour relayer au thread Sync (§7.3 du plan).
-    pub fn drain_watchlist_sync(&mut self) -> Option<Vec<WatchlistEntry>> {
-        self.watchlist.drain_pending_sync()
     }
 
     /// Vide et renvoie les alertes de ramassage (son activé) accumulées depuis le dernier appel
