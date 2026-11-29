@@ -2720,7 +2720,7 @@ impl Engine {
     ///
     /// **Distinct de `set_watchlist_entries`**, qui applique une liste chargée (config locale au
     /// démarrage, copie unique du compte) : celui-ci est ce que l'utilisateur vient de régler
-    /// lui-même. Même distinction qu'entre `EngineCommand::AccountReady` et
+    /// lui-même. Même distinction qu'entre `EngineCommand::AccountSettings` et
     /// `EngineCommand::SetAlertProfile`.
     ///
     /// `retirees` porte les entrées que l'édition a RETIRÉES — une entrée qui y figure et revient

@@ -361,12 +361,11 @@ impl RecapSession {
     }
 
     /// **Efface la session persistée** — le fichier sur disque ET ce que l'objet en garde, puis
-    /// repart d'une session neuve à `now`. Appelée par l'hôte quand le compte se déconnecte
-    /// (2026-09-18, constat C5 de `docs/analyse-rgpd.md` §3.5) : `recap-session.json` est effacé
-    /// avec les combats en cours par `local_data::purge`, et il serait réécrit trente secondes
-    /// plus tard (voir [`Self::save`]) ou à la fermeture ([`Drop`]) si l'objet gardait ses
-    /// compteurs. Remettre la session à zéro est donc ce qui fait TENIR la purge, en plus d'être
-    /// juste : la session suivie appartenait au compte qu'on vient de quitter.
+    /// repart d'une session neuve à `now`. Appelée avant « Supprimer les données locales »
+    /// (`local_data::purge_everything_before_shutdown`, constat C5 de `docs/analyse-rgpd.md`
+    /// §3.5) : `recap-session.json` est effacé par `local_data::purge`, et il serait réécrit à la
+    /// fermeture ([`Drop`]) si l'objet gardait ses compteurs. Remettre la session à zéro est donc
+    /// ce qui fait TENIR la purge.
     ///
     /// Différente de [`Self::reset`], qui est le bouton du bloc Récap : celui-là repart de zéro
     /// **et réécrit** le fichier tout de suite, celle-ci n'écrit rien et laisse `dirty` à faux.

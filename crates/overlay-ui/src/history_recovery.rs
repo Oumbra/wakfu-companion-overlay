@@ -7,18 +7,53 @@
 //! Le jeton obtenu ne sert qu'à cette récupération et n'est jamais enregistré :
 //!
 //! 1. identifiant du compte (`GET /api/v1/auth/me`) ;
-//! 2. import des quatre historiques dans la base locale (`background::import_history`), sans
+//! 2. si `local-settings.json` n'existe pas encore, recopie unique des réglages du compte
+//!    (`GET /api/v1/settings`, `background::import_account_settings`), confiée au thread Engine
+//!    ([`connect_engine`]) ;
+//! 3. import des quatre historiques dans la base locale (`background::import_history`), sans
 //!    doublon — un second clic ne double rien ;
-//! 3. `POST /api/v1/history/imported` : le site note que ce compte a récupéré son historique
+//! 4. `POST /api/v1/history/imported` : le site note que ce compte a récupéré son historique
 //!    (colonne `users.history_imported`), pour que le mainteneur sache qui prévenir avant
 //!    l'arrêt du serveur ;
-//! 4. la session ouverte pour l'occasion est effacée côté serveur
-//!    (`DELETE /api/v1/auth/native/session`), et le jeton oublié.
+//! 5. la session ouverte pour l'occasion est effacée côté serveur
+//!    (`DELETE /api/v1/auth/native/session`), et le jeton oublié. Une session laissée dans le
+//!    trousseau par une version antérieure est effacée de même
+//!    (`background::forget_stored_session_if_any`) : aucune ne persiste après le geste.
+//!
+//! C'est, depuis le 2026-11-29, la seule connexion que l'overlay ouvre lui-même : il démarre sans
+//! compte et n'en garde aucun.
 //!
 //! L'état ([`RecoveryState`]) vit dans un `static` : l'onglet le relit à chaque frame, sans canal
 //! ni réveil de l'hôte (il redemande une frame tant que la récupération est en cours).
 
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex, OnceLock};
+
+use crate::engine_thread::{AccountSettingsImport, EngineCommand};
+
+/// Vers le thread Engine, pour la recopie des réglages du compte — posé par l'hôte au démarrage
+/// ([`connect_engine`]). Sans lui (tests, hôte qui ne l'a pas posé), la recopie est sautée.
+static ENGINE: OnceLock<Mutex<mpsc::Sender<EngineCommand>>> = OnceLock::new();
+
+/// Donne au module le canal du thread Engine — à appeler une fois par l'hôte, au démarrage.
+pub fn connect_engine(tx: mpsc::Sender<EngineCommand>) {
+    let _ = ENGINE.set(Mutex::new(tx));
+}
+
+/// Recopie unique des réglages du compte, si `local-settings.json` n'existe pas encore. Un échec
+/// n'arrête pas la récupération de l'historique : seul l'historique est l'objet du geste.
+fn copy_account_settings(token: &str) {
+    let Some(engine) = ENGINE.get() else {
+        return;
+    };
+    match crate::background::import_account_settings(token) {
+        AccountSettingsImport::AlreadyLocal | AccountSettingsImport::Failed => {}
+        import => {
+            if let Ok(tx) = engine.lock() {
+                let _ = tx.send(EngineCommand::AccountSettings(import));
+            }
+        }
+    }
+}
 
 /// Où en est la récupération, tel que l'onglet l'affiche.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -124,12 +159,18 @@ fn run() -> Result<overlay_history::import::PageReport, String> {
     if let Err(err) = overlay_sync::client::delete_native_session(&token) {
         tracing::debug!(%err, "[récupération] session non effacée (elle expirera seule)");
     }
+    // Une session d'une version antérieure n'a plus de raison d'être non plus, une fois
+    // l'historique recopié.
+    if result.is_ok() {
+        crate::background::forget_stored_session_if_any();
+    }
     result
 }
 
 fn import_with(token: &str) -> Result<overlay_history::import::PageReport, String> {
     let uid = overlay_sync::client::fetch_account_id(token)
         .map_err(|err| format!("Compte introuvable ({err})."))?;
+    copy_account_settings(token);
     set(RecoveryState::Importing { pages: 0 });
     let total = crate::background::import_history(&uid, token, |pages| {
         set(RecoveryState::Importing { pages })

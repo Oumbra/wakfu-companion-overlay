@@ -80,7 +80,8 @@ fn agent() -> ureq::Agent {
                 // `SyncError::Network("http status: 401")` — et ces contrôles de statut étaient du
                 // code mort. Conséquence vécue le 2026-09-17 : un jeton refusé (401) passait pour
                 // « serveur injoignable », était conservé, et « Réessayer » bouclait sur le même
-                // refus au lieu de relancer l'appairage (`background::attempt_connect`).
+                // refus au lieu de relancer l'appairage (l'ancien `background::attempt_connect`,
+                // retiré le 2026-11-29).
                 .http_status_as_error(false)
                 .build()
                 .into()
@@ -246,9 +247,10 @@ fn error_code(body: &str) -> Option<String> {
 }
 
 /// `GET /api/v1/auth/me` avec `Authorization: Bearer <token>` — l'`uid` du compte, qui sale la clé
-/// du site (`overlay_history::account::client_key`) et identifie l'import. Sert aussi, depuis le
-/// 2026-11-29, à **valider le jeton stocké** au démarrage (`background::attempt_connect`) : c'était
-/// le rôle de `GET /api/v1/settings`, qui disparaît avec la synchronisation des réglages.
+/// du site (`overlay_history::account::client_key`) et identifie l'import. Premier appel de toute
+/// connexion : le bouton de récupération (`overlay_ui::history_recovery`) et la fin de session
+/// d'une version antérieure (`overlay_ui::background::spawn_legacy_session_thread`), où un refus
+/// (401/403) dit que la session n'existe plus.
 pub fn fetch_account_id(token: &str) -> Result<String, SyncError> {
     let url = format!("{}/api/v1/auth/me", base_url());
     let response = agent()
@@ -298,60 +300,12 @@ pub fn mark_history_imported(token: &str) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// Ce que `POST /api/v1/auth/native/session` rend — voir [`rotate_native_session`]. Les dates sont
-/// laissées telles que le serveur les écrit (ISO 8601) : elles ne servent qu'au journal, l'âge du
-/// jeton se mesure à la date de sauvegarde (`token_store::token_age`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RotatedSession {
-    pub token: String,
-    pub expires_at: String,
-    /// Jusqu'à quand l'ancien jeton reste accepté — 5 min après l'appel
-    /// (`NATIVE_SESSION_ROTATION_GRACE_MS`, `server/auth/pairing.ts`), le temps que le nouveau
-    /// soit persisté et que les requêtes déjà parties aboutissent.
-    pub previous_token_valid_until: String,
-}
-
-/// **`POST /api/v1/auth/native/session` — renouvelle le jeton** (2026-09-19, constat C5 de
-/// `docs/analyse-rgpd.md` §3.5 : un jeton de 30 jours glissants, jamais renouvelé, restait le
-/// même pendant toute la vie d'une session — des mois).
-///
-/// Le serveur émet un jeton neuf de 30 jours glissants pour le même compte et le même appareil,
-/// et **remplace** l'ancienne session (`sessions.superseded_at`) : plus listée dans « Mon compte »,
-/// plus jamais prolongée, acceptée encore 5 min (voir `RotatedSession::previous_token_valid_until`)
-/// puis refusée. Le rythme appartient à l'overlay — le serveur ne force rien —, c'est
-/// `background::attempt_connect` qui le fixe (au démarrage, jeton de plus de 7 jours).
-///
-/// **À l'appelant de persister le nouveau jeton AVANT de s'en servir** (`token_store::save_token`),
-/// et de ne jamais traiter comme un jeton refusé un 401 survenu pendant la grâce : c'est une
-/// course, pas une révocation. Une rotation depuis un jeton déjà remplacé mais encore en grâce est
-/// admise côté serveur (plantage entre la réponse et l'écriture au trousseau).
-pub fn rotate_native_session(token: &str) -> Result<RotatedSession, SyncError> {
-    const PATH: &str = "/api/v1/auth/native/session";
-    let url = format!("{}{PATH}", base_url());
-    let response = agent()
-        .post(&url)
-        .header("Authorization", &format!("Bearer {token}"))
-        .send_empty()
-        .map_err(|err| SyncError::Network(err.to_string()))?;
-    let body = parse_json_body(PATH, response)?;
-    let champ = |nom: &str| {
-        body.get(nom)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| SyncError::Json(format!("champ {nom} absent de {PATH}")))
-    };
-    Ok(RotatedSession {
-        token: champ("token")?,
-        expires_at: champ("expiresAt")?,
-        previous_token_valid_until: champ("previousTokenValidUntil")?,
-    })
-}
-
 /// **`DELETE /api/v1/auth/native/session` — efface la session côté SERVEUR** (2026-09-18, constat
 /// C5 de `docs/analyse-rgpd.md` §3.5).
 ///
 /// Effacer le jeton de la machine ne le rendait pas invalide : il restait utilisable par qui en
-/// aurait pris copie avant, et n'avait ni expiration courte ni rotation. Cette route (ajoutée le
+/// aurait pris copie avant. Depuis le 2026-11-29 c'est la fin de toute connexion de l'overlay —
+/// aucune session ne persiste (`overlay_ui::background::forget_stored_session`). Cette route (ajoutée le
 /// même jour côté `wakfu-companion`, `functions/api/v1/auth/native/session.ts`) supprime la ligne
 /// de la table `sessions` — pas seulement un `revoked_at` — et purge au passage les appairages
 /// natifs périmés, qui portent un jeton en clair jusqu'au premier sondage.

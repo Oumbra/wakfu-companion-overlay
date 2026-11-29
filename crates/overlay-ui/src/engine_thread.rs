@@ -6,7 +6,7 @@
 //! démarrage dans `local-settings.json` (`overlay_engine::local_settings`) et réécrits à chaque
 //! validation des Options ; la liste suivie part du groupe actif de `config.toml`
 //! (`EngineHandles::watchlist_initial`). Plus rien ne descend du compte web, sauf une recopie
-//! unique de ses réglages à la première connexion ([`AccountSettingsImport`]).
+//! unique de ses réglages tant que `local-settings.json` n'existe pas ([`AccountSettingsImport`]).
 //!
 //! Lit `wakfu.log` en continu, alimente `overlay-engine`, publie chaque nouveau `SessionSnapshot`
 //! par `ArcSwap` et réveille le thread principal. Ne rappelle jamais l'UI directement — l'UI ne
@@ -37,14 +37,17 @@ use crate::panels::suivi_tab::CountdownToastSettings;
 use crate::panels::watchlist::{WatchlistToast, WatchlistToastReason};
 use crate::render_content::UserEvent;
 
-/// **Ce que la connexion a fait des réglages du compte web** — porté par
-/// [`EngineCommand::AccountReady`] (2026-11-29, `docs/plan-historique-local.md` §9).
+/// **Ce que la recopie des réglages du compte web a donné** — porté par
+/// [`EngineCommand::AccountSettings`] (2026-11-29, `docs/plan-historique-local.md` §9).
 ///
-/// Roster, profil d'alertes et recherches de chat ne vivaient que sur le compte. Le premier
-/// lancement de cette version les recopie une fois en local (`background::attempt_connect`), tant
-/// que `local-settings.json` n'existe pas ; ensuite, plus rien n'est lu au compte.
+/// Roster, profil d'alertes et recherches de chat ne vivaient que sur le compte. Ils sont recopiés
+/// une fois en local (`background::import_account_settings`), tant que `local-settings.json`
+/// n'existe pas, par l'une des deux seules connexions qui restent : la session d'une version
+/// antérieure retrouvée au démarrage (`background::spawn_legacy_session_thread`), ou le bouton
+/// « Récupérer mon historique en ligne » (`history_recovery`). Ensuite, plus rien n'est lu au
+/// compte.
 // `Imported` pèse quelques centaines d'octets là où les autres variantes n'en font aucun : clippy
-// propose de le boxer. Ce message part une fois par connexion : l'écart est assumé.
+// propose de le boxer. Ce message part au plus une fois par lancement : l'écart est assumé.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum AccountSettingsImport {
@@ -60,24 +63,22 @@ pub enum AccountSettingsImport {
     /// Le site ne sert plus la route : les réglages en vigueur (défauts) sont enregistrés, pour
     /// ne plus jamais redemander.
     Unavailable,
-    /// Échec passager (réseau, serveur) : rien n'est enregistré, la prochaine connexion
-    /// réessaiera.
+    /// Échec passager (réseau, serveur) ou session refusée : rien n'est enregistré, la prochaine
+    /// connexion réessaiera.
     Failed,
 }
 
-/// Message transmis au thread Engine — `Disconnect` (déconnexion volontaire) oublie la session
-/// suivie (combats en cours, disque compris) ; les réglages, locaux, restent.
+/// Message transmis au thread Engine.
 // `AccountSettingsImport` pèse quelques centaines d'octets là où la plupart des variantes en font
-// 32 : clippy propose de le boxer. Ce canal porte des GESTES D'UTILISATEUR — une connexion, un
-// réglage changé dans la modale — quelques messages par session, jamais une boucle chaude.
+// 32 : clippy propose de le boxer. Ce canal porte des GESTES D'UTILISATEUR — un réglage changé
+// dans la modale, une recopie unique — quelques messages par session, jamais une boucle chaude.
 // L'écart est assumé, pas ignoré.
 #[allow(clippy::large_enum_variant)]
 pub enum EngineCommand {
-    /// **Le compte est connecté** — émis par le thread Auth à chaque connexion réussie, avec ce
-    /// qu'il a fait des réglages du compte ([`AccountSettingsImport`]). Le premier libère
-    /// l'ingestion de `wakfu.log`, retenue jusque-là (voir `deferred_batches`).
-    AccountReady(AccountSettingsImport),
-    Disconnect,
+    /// **Résultat de la recopie des réglages du compte** ([`AccountSettingsImport`]). Le premier
+    /// libère l'ingestion de `wakfu.log` si elle attendait cette recopie (voir
+    /// `EngineHandles::await_account_settings`).
+    AccountSettings(AccountSettingsImport),
     /// Nouveau chemin de `wakfu.log` à suivre, choisi par l'utilisateur via la modale Options
     /// (2026-09-08, §5.1/§9 du plan) — voir `panels::options_modal`. Traité en respawnant SEULEMENT
     /// le watcher (`overlay_ingest::watcher::spawn`) sur le nouveau chemin, jamais en recréant
@@ -473,7 +474,18 @@ pub struct EngineHandles {
     /// Vers le thread Historique (`background::spawn_history_thread`) : chaque lot d'événements
     /// d'historique y part — sans condition de compte, l'historique local est celui du poste.
     pub history: mpsc::Sender<Vec<overlay_engine::SyncEvent>>,
+    /// **L'ingestion attend la recopie des réglages du compte** — vrai seulement au premier
+    /// lancement d'une version sans connexion persistante sur un poste qui avait un compte lié :
+    /// une session est restée dans le trousseau et `local-settings.json` n'existe pas encore
+    /// (calculé par l'hôte). Voir `deferred_batches` ; jamais plus de
+    /// [`ACCOUNT_SETTINGS_WAIT`].
+    pub await_account_settings: bool,
 }
+
+/// Attente maximale de la recopie des réglages du compte avant d'ingérer quand même (voir
+/// `EngineHandles::await_account_settings`) : hors ligne ou serveur lent, l'overlay ne reste
+/// jamais muet. Le roster manquera alors au rattrapage, comme avant la recopie.
+pub const ACCOUNT_SETTINGS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Où le thread Engine publie les réglages locaux — voir [`apply_local_settings`].
 struct LocalSettingsOut<'a> {
@@ -528,6 +540,7 @@ pub fn spawn_engine_thread(
         roster: roster_out,
         roster_draft: roster_draft_out,
         history: history_tx,
+        await_account_settings,
     } = handles;
     thread::Builder::new()
         .name("overlay-engine".into())
@@ -590,7 +603,7 @@ pub fn spawn_engine_thread(
             // **Les réglages locaux** (roster, profil d'alertes, recherches de chat) — lus ici,
             // appliqués et publiés tout de suite, réécrits à chaque validation des Options. Le
             // fichier absent (première version locale) donne les défauts, jusqu'à la recopie du
-            // compte (`EngineCommand::AccountReady`).
+            // compte (`EngineCommand::AccountSettings`).
             let local_settings_path = local_settings::default_path();
             let mut local = LocalSettings::load_from(&local_settings_path).unwrap_or_default();
             apply_local_settings(
@@ -619,47 +632,43 @@ pub fn spawn_engine_thread(
             // Les deux sourdines — aucune tant que l'hôte n'a rien dit (`AlertMutes::default`),
             // c'est-à-dire tout sonne, comme pour une installation neuve.
             let mut mutes = AlertMutes::default();
-            // **Aucune ligne n'est ingérée avant le premier `AccountReady`** (2026-09-21).
+            // **Aucune ligne n'est ingérée avant la recopie des réglages, si elle est attendue**
+            // (2026-09-21, restreint le 2026-11-29 à `await_account_settings`).
             //
-            // Constat sur le journal du jour : « rattrapage initial de wakfu.log terminé » à
-            // 13:36:16, « réglages de compte appliqués à l'Engine » à 13:36:27. Tout le rattrapage
-            // tournait donc SANS roster — et les événements d'historique qu'il produit en gardent
-            // la trace pour toujours : leur signature (donc leur `clientKey`) ne dépend pas du
-            // roster, le serveur ne les reprend jamais. Sur le compte dev : cinq achats HDV avec
-            // `gameServer: null` (le serveur se déduit d'un personnage du roster reconnu), et un
-            // échange entre deux personnages du MÊME roster envoyé deux fois (une fois par côté),
-            // alors que `build_trade_sync_event` — comme `registerTrade` côté web — l'ignore dès
-            // que le roster est connu. Les combats du rattrapage partaient de même sans classe
-            // de roster ni `xpGained` par participant.
+            // Constat sur le journal du 2026-09-21 : le rattrapage initial de wakfu.log tournait
+            // SANS roster, les réglages du compte arrivant onze secondes plus tard. Les événements
+            // d'historique qu'il produit en gardent la trace pour toujours : achats HDV sans
+            // `gameServer` (déduit d'un personnage du roster reconnu), échange entre deux
+            // personnages du MÊME roster compté deux fois, combats sans classe de roster.
             //
-            // Depuis le 2026-11-29 le roster est local et connu dès le démarrage, sauf à la
-            // première connexion de cette version, où il est recopié du compte : c'est pour elle
-            // que l'attente reste. Depuis la fenêtre de connexion (2026-09-14, §9.1 undecies),
-            // rien ne s'affiche tant qu'aucun compte n'est lié : différer l'ingestion jusqu'à la
-            // connexion ne retarde donc rien de visible. Les lots sont retenus dans l'ordre exact
-            // du fichier (rattrapage puis direct, `is_initial_load` conservé) et rejoués d'un
-            // trait au premier `AccountReady`, par le même chemin que le direct — le parser QuickJS voit la même
-            // séquence que s'il avait tout lu au fil de l'eau. `log_replayed`, lui, garde son
-            // sens de « fichier lu par le watcher » : c'est ce que l'écran de chargement attend
-            // (`StartupProgress`), et un utilisateur sans jeton stocké doit pouvoir cliquer
-            // « Se connecter » sans attendre un rattrapage qui ne viendra qu'après.
+            // Le roster est local et connu dès le démarrage, sauf au premier lancement d'une
+            // version locale sur un poste qui avait un compte lié : il est alors recopié du compte
+            // (`background::spawn_legacy_session_thread`), et c'est pour ce seul cas que l'attente
+            // reste — bornée à `ACCOUNT_SETTINGS_WAIT`, pour ne jamais laisser l'overlay muet. Les
+            // lots sont retenus dans l'ordre exact du fichier (rattrapage puis direct,
+            // `is_initial_load` conservé) et rejoués d'un trait au premier `AccountSettings`, par
+            // le même chemin que le direct — le parser QuickJS voit la même séquence que s'il avait
+            // tout lu au fil de l'eau. `log_replayed`, lui, garde son sens de « fichier lu par le
+            // watcher » : c'est ce que l'écran de chargement attend (`StartupProgress`).
             //
             // Une relecture demandée avant ça (`ChangeLogPath`, chien de garde) vide ce qui est
             // retenu : le nouveau watcher relit le fichier depuis sa première ligne.
-            let mut account_ready = false;
+            let mut account_ready = !await_account_settings;
+            let account_wait_deadline = std::time::Instant::now() + ACCOUNT_SETTINGS_WAIT;
             let mut deferred_batches: std::collections::VecDeque<overlay_ingest::LineBatch> =
                 std::collections::VecDeque::new();
             // Lots à traiter AVANT de relire le canal du watcher — remplis d'un coup par le premier
-            // `AccountReady` (voir `deferred_batches`), vidés un par un par la boucle ci-dessous.
+            // `AccountSettings` (voir `deferred_batches`), vidés un par un par la boucle ci-dessous.
             let mut ready_batches: std::collections::VecDeque<overlay_ingest::LineBatch> =
                 std::collections::VecDeque::new();
             loop {
-                // Non bloquant : n'attend jamais activement la connexion, seulement les lignes de
+                // Non bloquant : n'attend jamais activement la recopie, seulement les lignes de
                 // log (voir recv_timeout plus bas) — le rattrapage est LU sans attendre (voir
-                // `deferred_batches`), seule son ingestion attend la connexion.
+                // `deferred_batches`), seule son ingestion attend la recopie.
+                let mut release_deferred = false;
                 while let Ok(command) = settings_rx.try_recv() {
                     match command {
-                        EngineCommand::AccountReady(import) => {
+                        EngineCommand::AccountSettings(import) => {
                             let out = LocalSettingsOut {
                                 roster: &roster_out,
                                 roster_draft: &roster_draft_out,
@@ -694,31 +703,7 @@ pub fn spawn_engine_thread(
                                 AccountSettingsImport::AlreadyLocal
                                 | AccountSettingsImport::Failed => {}
                             }
-                            if !account_ready {
-                                account_ready = true;
-                                let batch_count = deferred_batches.len();
-                                let line_count: usize =
-                                    deferred_batches.iter().map(|b| b.lines.len()).sum();
-                                tracing::info!(
-                                    batch_count,
-                                    line_count,
-                                    "compte connecté — rejeu des lots de wakfu.log retenus depuis le démarrage"
-                                );
-                                ready_batches.append(&mut deferred_batches);
-                            }
-                        }
-                        // Déconnexion volontaire : **la session suivie est OUBLIÉE, disque compris**
-                        // (2026-09-18, constat C5 de `docs/analyse-rgpd.md`) : `forget_session`
-                        // efface les `fight-*.json` des combats en cours — leurs combattants sont
-                        // des tiers — et remet l'état à zéro. Les deux vont ensemble et dans cet
-                        // ordre : vider le disque sans vider la mémoire ne durerait pas, la
-                        // prochaine ligne de log réécrirait chaque combat encore `ongoing`.
-                        //
-                        // Roster, liste suivie, alertes et recherches restent appliqués : depuis le
-                        // 2026-11-29 ce sont des réglages locaux, pas des données du compte web.
-                        EngineCommand::Disconnect => {
-                            tracing::info!("compte déconnecté — session suivie oubliée");
-                            engine.forget_session();
+                            release_deferred = true;
                         }
                         EngineCommand::SetAlertProfile(profile) => {
                             tracing::info!(
@@ -910,6 +895,27 @@ pub fn spawn_engine_thread(
                     }
                     let _ = proxy.send_event(UserEvent::NewSnapshot);
                 }
+                if !account_ready
+                    && (release_deferred || std::time::Instant::now() >= account_wait_deadline)
+                {
+                    account_ready = true;
+                    let batch_count = deferred_batches.len();
+                    let line_count: usize = deferred_batches.iter().map(|b| b.lines.len()).sum();
+                    if release_deferred {
+                        tracing::info!(
+                            batch_count,
+                            line_count,
+                            "réglages du compte reçus — rejeu des lots de wakfu.log retenus depuis le démarrage"
+                        );
+                    } else {
+                        tracing::warn!(
+                            batch_count,
+                            line_count,
+                            "réglages du compte toujours attendus — ingestion sans eux"
+                        );
+                    }
+                    ready_batches.append(&mut deferred_batches);
+                }
                 let current_catalog = catalog.load_full();
                 let already_seen = last_seen_catalog
                     .as_ref()
@@ -998,9 +1004,9 @@ pub fn spawn_engine_thread(
                         Err(RecvTimeoutError::Disconnected) => break, // watcher arrêté (process en fin de vie)
                     },
                 };
-                // **Rien n'est ingéré avant la connexion** (2026-09-21) — voir
+                // **Rien n'est ingéré avant la recopie attendue** (2026-09-21) — voir
                 // `deferred_batches` : le lot est retenu tel quel, dans l'ordre, et rejoué dès
-                // le premier `AccountReady`. Le tailer, lui, a bien livré : ce n'est
+                // le premier `AccountSettings`. Le tailer, lui, a bien livré : ce n'est
                 // pas la panne que guette le chien de garde, qui reprend son jugement au rejeu.
                 if !account_ready {
                     watchdog.note_applied(

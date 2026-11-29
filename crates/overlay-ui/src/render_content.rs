@@ -4,8 +4,6 @@
 //! `windows`, à l'exception du type `winit::event_loop::EventLoopProxy` utilisé par
 //! [`remote_icons::RemoteIconStore::spawn`] — jamais une fenêtre ni une surface réelles.
 
-use std::sync::mpsc;
-
 use overlay_engine::{CatalogIndex, FightSnapshot, WatchlistEntry};
 
 use crate::panels;
@@ -119,14 +117,12 @@ pub const RECAP_TOOLTIP_RESERVE: f32 = 36.0;
 /// ordre : ce que le bloc peint hors de son fond doit être dans sa fenêtre.
 pub const RECAP_ACTIONS_RESERVE: f32 = crate::panels::recap::ACTIONS_HEIGHT;
 
-/// Émis par le thread Engine (§3 du plan) ou le thread Auth (`spawn_auth_thread`) quand un nouvel
-/// état est disponible — réveille le main thread, en `ControlFlow::Wait` le reste du temps (§6.1 :
+/// Émis par le thread Engine (§3 du plan) quand un nouvel état est disponible — réveille le main thread, en `ControlFlow::Wait` le reste du temps (§6.1 :
 /// pas de boucle 60 Hz forcée, l'overlay ne consomme rien tant que rien ne change). Publique : à
 /// la fois `main.rs` (event loop winit) et `remote_icons::RemoteIconStore` (thread réseau partagé)
 /// en ont besoin.
 pub enum UserEvent {
     NewSnapshot,
-    AuthStatusChanged,
     /// Un chargement initial vient de se terminer (voir `crate::startup::StartupProgress`) — la
     /// fenêtre de connexion doit réévaluer son écran de chargement.
     StartupProgress,
@@ -192,22 +188,20 @@ pub enum OverlayKind {
     /// de `toggle_interactive`, sans quoi le bouton qui ramène l'overlay en mode interactif
     /// deviendrait lui-même traversant.
     ClickThrough,
-    /// Fenêtre de connexion (2026-09-14, §9.1 undecies du plan) — voir `panels::login`. **La
-    /// première interface de l'overlay**, et la seule tant que `AuthStatus` n'est pas `Connected` :
-    /// une fenêtre logicielle classique (barre des tâches, focus, centrée sur l'écran), jamais un
-    /// overlay ancré sur le jeu. `main.rs::App::sync_session_windows` la crée dès que le compte
-    /// n'est pas lié et la retire dès qu'il l'est ; aucun `Combat`/`Watchlist` n'existe pendant
-    /// qu'elle est affichée. Il n'y a pas de mode invité : un compte est obligatoire.
+    /// La Carte (2026-09-14, §9.1 undecies du plan) — voir `panels::login`. Une fenêtre
+    /// logicielle classique (barre des tâches, focus, centrée sur l'écran), jamais un overlay ancré
+    /// sur le jeu. Depuis le 2026-11-29 elle ne porte plus de compte : elle montre le démarrage et
+    /// la mise à jour, et les volets « Paramètres » et « À propos » ouverts depuis la zone de
+    /// notification (`main.rs::App::sync_session_windows`).
     Login,
     /// **Fenêtre d'historique** (2026-11-27, `docs/plan-historique-local.md` §7) — voir
     /// `panels::history`. Une fenêtre application comme `Login` (barre des tâches, focus, jamais
-    /// ancrée sur le jeu), mais redimensionnable, et indépendante du compte : elle reste ouverte
-    /// quelle que soit la connexion.
+    /// ancrée sur le jeu), mais redimensionnable.
     History,
 }
 
 impl OverlayKind {
-    /// Fenêtre application (connexion, historique) : ni overlay, ni ancrée sur un client de jeu,
+    /// Fenêtre application (Carte, historique) : ni overlay, ni ancrée sur un client de jeu,
     /// ni topmost, toujours interactive.
     pub fn is_application_window(self) -> bool {
         matches!(self, OverlayKind::Login | OverlayKind::History)
@@ -256,105 +250,9 @@ pub enum ResetTarget {
     WatchlistCounter,
 }
 
-/// État de la connexion au compte (lot L4, §7.2 du plan) — publié par le thread Auth
-/// (`main.rs::spawn_auth_thread`) via `Arc<ArcSwap<_>>`, lu par le main thread à chaque frame.
-/// Depuis le 2026-09-14 (§9.1 undecies), il pilote **quelles fenêtres existent** : la fenêtre de
-/// connexion (`panels::login`) seule tant que la valeur n'est pas `Connected`, les overlays de jeu
-/// seulement une fois qu'elle l'est — voir `main.rs::App::sync_session_windows`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthStatus {
-    /// Tentative en cours qui n'attend rien de l'utilisateur : validation d'un jeton déjà stocké au
-    /// démarrage, ou demande d'un code d'appairage juste après « Se connecter ». La fenêtre de
-    /// connexion affiche « Connexion… » à la place de son bouton.
-    Connecting,
-    /// Code d'appairage obtenu (`POST /api/v1/auth/native/pair`), en attente que l'utilisateur le
-    /// confirme sur `verification_url` — voir `overlay_sync::pair_and_wait`. Publié UNE FOIS par
-    /// tentative, avant le premier sondage (`poll`), donc bien avant `Connected`/`Disconnected`.
-    ///
-    /// La fenêtre de connexion l'affiche en grand avec un bouton de copie, un bouton pour rouvrir
-    /// la page (le navigateur s'ouvre déjà tout seul en best-effort, ce bouton couvre l'onglet
-    /// fermé par erreur) et le compte à rebours jusqu'à `expires_at`.
-    PairingStarted {
-        pairing_code: String,
-        verification_url: String,
-        expires_at: std::time::Instant,
-    },
-    Connected,
-    /// Aucun compte lié. `failure: None` est l'état **neutre** — premier lancement, déconnexion
-    /// volontaire, appairage annulé, jeton refusé par le serveur — la fenêtre de connexion
-    /// propose simplement « Se connecter ». `Some` est un **échec** de la dernière tentative
-    /// (serveur injoignable, appairage expiré, réglages injoignables) : même fenêtre, en rouge,
-    /// avec le détail technique et « Réessayer » — un clic qui ne se traduit par rien de visible
-    /// est indiscernable d'un bouton cassé sans ce message (retour utilisateur 2026-09-01).
-    Disconnected {
-        failure: Option<AuthFailure>,
-    },
-}
-
-impl AuthStatus {
-    pub fn is_connected(&self) -> bool {
-        matches!(self, AuthStatus::Connected)
-    }
-}
-
-/// Échec d'une tentative de connexion, tel que la fenêtre de connexion l'affiche : un titre court
-/// pour l'utilisateur (« Serveur injoignable ») et le détail technique en dessous (le message
-/// d'erreur brut — jamais le jeton, §10 du plan).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthFailure {
-    pub headline: String,
-    pub detail: String,
-}
-
-/// Commande envoyée au thread Auth (`main.rs::spawn_auth_thread`) depuis le main thread.
-///
-/// - `Retry` — « Se connecter » ou « Réessayer » de la fenêtre de connexion : reprend une tentative
-///   complète (jeton stocké si encore valide, sinon appairage). Sans effet si déjà connecté.
-/// - `CancelPairing` — « Annuler l'appairage » : abandonne l'attente de confirmation en cours
-///   (voir `overlay_sync::pair_and_wait`), retour à l'état neutre. Sans effet hors appairage.
-/// - `Disconnect` — bouton « Déconnecter » de la fenêtre Options ou de l'icône de zone de
-///   notification : efface le jeton, l'overlay revient à sa fenêtre de connexion. Sans effet si
-///   pas connecté (mais vaut annulation pendant un appairage).
-///
-/// Un seul thread Auth, un seul point d'attente (`command_rx.recv()`) : toutes les origines
-/// convergent sur ce même type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthCommand {
-    Retry,
-    CancelPairing,
-    Disconnect,
-}
-
-/// Puits pour les commandes émises par `build_ui` vers le thread Auth — abstraction minimale
-/// introduite pour que [`RenderContent`] (et donc `build_ui`) soit constructible SANS canal `mpsc`
-/// réel (§17.1 du plan, réserve de la revue à trois experts sur la constructibilité de
-/// `RenderContent` pour un futur harnais de test). `mpsc::Sender<AuthCommand>` l'implémente pour
-/// la production (voir plus bas) ; un harnais de test passe un puits sans effet.
-pub trait AuthCommandSink {
-    fn send(&self, command: AuthCommand);
-}
-
-impl AuthCommandSink for mpsc::Sender<AuthCommand> {
-    fn send(&self, command: AuthCommand) {
-        // Même comportement qu'avant l'introduction du trait (`let _ = auth_command_tx.send(...)`
-        // dans `build_ui`) : un échec d'envoi (thread Auth arrêté) n'est jamais fatal au rendu.
-        let _ = mpsc::Sender::send(self, command);
-    }
-}
-
-/// Puits sans effet — pour un harnais de test qui construit `RenderContent` sans thread Auth réel
-/// (§17.1 du plan) : un clic sur l'icône de relance ne fait rien d'observable, ce qui est
-/// exactement le comportement voulu hors production.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NoopAuthSink;
-
-impl AuthCommandSink for NoopAuthSink {
-    fn send(&self, _command: AuthCommand) {}
-}
-
 /// Regroupe les paramètres de `build_ui` au-delà de `ctx`/`raw_input` — sinon `too_many_arguments`
-/// (clippy), la fonction ayant crû à mesure que le panneau Combat (icônes, camp affiché) et
-/// l'icône de relance d'appairage (statut de connexion, canal de retentative) s'y sont ajoutés.
+/// (clippy), la fonction ayant crû à mesure que le panneau Combat (icônes, camp affiché) s'y est
+/// enrichi.
 pub struct RenderContent<'a> {
     pub kind: OverlayKind,
     pub fight: Option<&'a FightSnapshot>,
@@ -417,8 +315,6 @@ pub struct RenderContent<'a> {
     pub catalog: &'a CatalogIndex,
     pub remote_icons: &'a RemoteIconStore,
     pub remote_icon_textures: &'a mut RemoteIconTextures,
-    pub auth_status: &'a AuthStatus,
-    pub auth_command_tx: &'a dyn AuthCommandSink,
     /// `true` en mode INTERACTIF (clics capturés), `false` en CLIC-TRAVERSANT (voir
     /// `main.rs::App::toggle_interactive`) — pilote l'opacité de la fenêtre entière (voir
     /// `build_ui`), seul indicateur de mode conservé (demande explicite de l'utilisateur
@@ -558,12 +454,6 @@ pub struct RenderOutcome {
     /// « Réessayer » de l'écran « Mise à jour requise » de la fenêtre de connexion — l'hôte
     /// relance la vérification avec installation (voir `panels::login::LoginOutcome`).
     pub retry_update: bool,
-    /// **« Supprimer »** de l'écran de confirmation d'effacement de la fenêtre de connexion
-    /// (2026-09-18, constat C5 de `docs/analyse-rgpd.md`) : l'hôte efface les données locales
-    /// (`local_data::Scope::Everything`) puis arrête le programme — le même chemin que
-    /// `OptionsModalAction::PurgeLocalData`, pour un overlay sans compte lié où cette fenêtre est
-    /// la seule interface.
-    pub purge_local_data: bool,
     /// Le cadenas du panneau Combat vient d'être cliqué (`kind == Combat`, 2026-09-17) : l'hôte
     /// inverse le verrou et l'écrit dans la config (`config::OverlayConfig::combat_locked`). Voir
     /// `panels::combat::CombatChrome`.
@@ -635,12 +525,8 @@ pub struct RenderOutcome {
     /// Hauteur de contenu que la fenêtre de connexion vient de mesurer (`kind == Login`), pour que
     /// l'hôte ajuste la fenêtre OS à l'état affiché — voir `panels::login::show`.
     pub login_height: Option<f32>,
-    /// « Fermer » d'un écran de compte de la Carte — voir
-    /// `panels::login::LoginOutcome::close_window`.
+    /// « Retour » d'un volet de la Carte — voir `panels::login::LoginOutcome::close_window`.
     pub close_login_window: bool,
-    /// Déconnexion confirmée dans la boîte de la Carte — voir
-    /// `panels::login::LoginOutcome::disconnect`.
-    pub disconnect_account: bool,
     /// Un réglage du volet « Paramètres » de la Carte vient de changer : l'hôte écrit
     /// `config.toml` et applique.
     pub settings_changed: bool,
@@ -733,8 +619,6 @@ pub fn build_ui(
                 catalog: content.catalog,
                 remote_icons: content.remote_icons,
                 remote_icon_textures: &mut *content.remote_icon_textures,
-                auth_status: content.auth_status,
-                auth_command_tx: content.auth_command_tx,
                 interactive: content.interactive,
                 shortcuts: content.shortcuts,
                 now: content.now,
@@ -790,8 +674,6 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
         catalog,
         remote_icons,
         remote_icon_textures,
-        auth_status,
-        auth_command_tx,
         interactive,
         shortcuts,
         now,
@@ -895,11 +777,8 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
             match kind {
                 // Zone Combat : dégâts du combat en cours.
                 OverlayKind::Combat => {
-                    // **Plus aucun indicateur de compte ici depuis le 2026-09-14** : la carte
-                    // d'appairage, l'icône de relance et « Connexion… » qui vivaient dans cette
-                    // zone ont été remplacés par la fenêtre de connexion (`OverlayKind::Login`,
-                    // `panels::login`). Cette fenêtre-ci n'existe plus que compte lié — voir
-                    // `main.rs::App::sync_session_windows`.
+                    // **Aucun indicateur de compte ici** : l'overlay n'en a plus depuis le
+                    // 2026-11-29 (`docs/plan-historique-local.md` §9).
                     let combat_outcome = panels::combat::show(
                         ui,
                         fight,
@@ -1023,24 +902,14 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                         // valeurs par défaut plutôt qu'une panique sur un chemin de rendu.
                         let mut repli = panels::login::CardSettings::default();
                         let settings = card_settings.unwrap_or(&mut repli);
-                        let login_outcome = panels::login::show(
-                            ui,
-                            state,
-                            icons,
-                            auth_status,
-                            auth_command_tx,
-                            settings,
-                            now,
-                        );
+                        let login_outcome = panels::login::show(ui, state, icons, settings, now);
                         outcome.open_url = login_outcome.open_url;
                         outcome.drag_window = login_outcome.drag_window;
                         outcome.retry_update = login_outcome.retry_update;
                         outcome.check_update = login_outcome.check_update;
                         outcome.install_update = login_outcome.install_update;
                         outcome.close_update = login_outcome.close_update;
-                        outcome.purge_local_data = login_outcome.purge_local_data;
                         outcome.close_login_window = login_outcome.close_window;
-                        outcome.disconnect_account = login_outcome.disconnect;
                         outcome.settings_changed = login_outcome.settings_changed;
                         outcome.browse_log_path = login_outcome.browse_log_path;
                         outcome.test_sound = login_outcome.test_sound;

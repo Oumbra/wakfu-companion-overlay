@@ -7,24 +7,22 @@
 //! — mêmes primitives déjà validées par `spikes/s3-window-linux/`, voir son README pour la preuve
 //! programmatique sous Xvfb (Shape, stacking, focus).
 //!
-//! **Compte, synchro et catalogue depuis le 2026-09-14** : les threads de fond sont partagés avec
-//! Windows (`overlay_ui::background` — Auth, Sync, Catalogue, Donjons) et la fenêtre de connexion
-//! (`OverlayKind::Login`, `panels::login`, §9.1 undecies du plan) est câblée ici comme là-bas :
-//! écran de chargement au lancement, compte obligatoire (plus de mode invité), overlays de jeu
-//! seulement compte lié, retour à la fenêtre de connexion à la déconnexion
-//! (`App::sync_session_windows`). Le fenêtrage OS de cette fenêtre est dupliqué (comme tout le
+//! **Threads de fond et Carte depuis le 2026-09-14** : les threads de fond sont partagés avec
+//! Windows (`overlay_ui::background`) et la Carte (`OverlayKind::Login`, `panels::login`, §9.1
+//! undecies du plan) est câblée ici comme là-bas : écran de chargement au lancement, overlays de
+//! jeu dès la fin du démarrage (`App::sync_session_windows`). Aucun compte n'est demandé ni gardé
+//! depuis le 2026-11-29 (voir `main.rs`). Le fenêtrage OS de cette fenêtre est dupliqué (comme tout le
 //! fenêtrage de ce fichier, voir `lib.rs`) : fenêtre X11 ordinaire (pas `Utility`), donc présente
 //! dans la barre des tâches, centrée sur l'écran principal, icône de fenêtre = logo du site.
 //!
 //! **Icône de zone de notification (2026-09-18)** : `overlay_ui::linux_tray`, via `ksni`
 //! (StatusNotifierItem/DBus, pure Rust) plutôt que `tray-icon` (GTK/libappindicator sous Linux,
 //! écarté pour cette raison). Même menu que Windows — Options / Historique / Mise à jour /
-//! Déconnecter / Quitter (`App::install_tray`/`handle_tray_menu`) — affiché nativement par tout
+//! Quitter (`App::install_tray`/`handle_tray_menu`) — affiché nativement par tout
 //! hôte SNI (KDE Plasma, Discord en est un exemple courant). Sans hôte SNI (GNOME sans extension, Game
 //! Mode/Gamescope), la pose échoue silencieusement (`tracing::warn!`, jamais fatal) et les
-//! anciens accès restent valables : raccourci global, fermeture de la fenêtre de connexion
-//! (`CloseRequested`) ou Ctrl+C pour quitter, section « Compte » de la fenêtre Options pour se
-//! déconnecter.
+//! anciens accès restent valables : raccourci global, fermeture de la Carte (`CloseRequested`)
+//! ou Ctrl+C pour quitter.
 //!
 //! **Fenêtre d'historique en processus à part (2026-11-27)** — portage de `main.rs`, voir
 //! `docs/plan-historique-local.md` §7 : l'entrée « Historique » du menu relance ce même binaire
@@ -83,8 +81,8 @@ mod linux_main {
     use overlay_sync::update::{apply as update_apply, UpdateStatus};
     use overlay_ui::avatars::AvatarAtlas;
     use overlay_ui::background::{
-        spawn_auth_thread, spawn_history_thread, spawn_referentiel_thread, spawn_update_thread,
-        UpdateCommand,
+        spawn_history_thread, spawn_legacy_session_thread, spawn_referentiel_thread,
+        spawn_update_thread, UpdateCommand,
     };
     use overlay_ui::build_info;
     use overlay_ui::chat_command::{self, ChatCommand};
@@ -117,9 +115,7 @@ mod linux_main {
     use overlay_ui::recap_session::{self, RecapSession};
     use overlay_ui::remote_icons::{RemoteIconStore, RemoteIconTextures};
     use overlay_ui::render_content;
-    use overlay_ui::render_content::{
-        AuthCommand, AuthStatus, OverlayKind, RenderContent, ResetTarget, UserEvent,
-    };
+    use overlay_ui::render_content::{OverlayKind, RenderContent, ResetTarget, UserEvent};
     use overlay_ui::shortcuts::{ShortcutAction, ShortcutBindings, ShortcutRegistry};
     use overlay_ui::startup::StartupProgress;
     use overlay_ui::ui_icons::{self, UiIcons};
@@ -307,10 +303,6 @@ mod linux_main {
         watchlist_counter_edit: Option<panels::counter_edit::CounterEditState>,
         catalog: Arc<ArcSwap<CatalogIndex>>,
         remote_icons: RemoteIconStore,
-        /// Publié par le thread Auth (`overlay_ui::background::spawn_auth_thread`) — pilote la
-        /// fenêtre de connexion et l'existence même des overlays de jeu.
-        auth_status: Arc<ArcSwap<AuthStatus>>,
-        auth_command_tx: mpsc::Sender<AuthCommand>,
         /// Avancement des chargements initiaux — voir `overlay_ui::startup`.
         startup: Arc<StartupProgress>,
         /// État de la mise à jour automatique — voir `main.rs::App::update_status`.
@@ -379,10 +371,6 @@ mod linux_main {
         game_was_present: bool,
         /// La session du Récap — voir `main.rs::App::recap_session` (2026-09-17).
         recap_session: RecapSession,
-        /// Voir `main.rs::App::account_was_connected` — le drapeau qui reconnaît la transition
-        /// « connecté -> plus connecté » pour effacer le récap de session avec le compte
-        /// (2026-09-18, constat C5 de `docs/analyse-rgpd.md`).
-        account_was_connected: bool,
         /// Où l'utilisateur a posé la bande Récap — voir `main.rs::App::recap_position`
         /// (2026-09-17) : décalage du bloc depuis le coin de la zone cliente du jeu, `None` tant
         /// qu'il ne l'a pas déplacée, une seule position pour toutes les fenêtres de jeu.
@@ -424,12 +412,8 @@ mod linux_main {
         /// **Déclencheur posé le 2026-09-18** : l'entrée « Mise à jour » du menu de la zone de
         /// notification (`tray`) le fait passer à `true`, comme côté Windows.
         manual_update: bool,
-        /// Voir `main.rs::App::login_dismissed`.
-        login_dismissed: bool,
-        /// Voir `main.rs::App::account_card`.
-        account_card: bool,
-        /// Voir `main.rs::App::pairing_seen`.
-        pairing_seen: bool,
+        /// Voir `main.rs::App::card_open`.
+        card_open: bool,
         /// Icône de zone de notification (StatusNotifierItem/DBus, §17.2 du plan) — voir
         /// `overlay_ui::linux_tray`, équivalent Linux de `main.rs::App::tray`. `None` si la pose a
         /// échoué (pas de bus de session, pas d'hôte SNI — jamais fatal).
@@ -705,8 +689,6 @@ mod linux_main {
         /// Voir `App::dungeons`.
         dungeons: Arc<ArcSwap<DungeonIndex>>,
         remote_icons: RemoteIconStore,
-        auth_status: Arc<ArcSwap<AuthStatus>>,
-        auth_command_tx: mpsc::Sender<AuthCommand>,
         startup: Arc<StartupProgress>,
         update_status: Arc<ArcSwap<UpdateStatus>>,
         update_command_tx: mpsc::Sender<UpdateCommand>,
@@ -758,8 +740,6 @@ mod linux_main {
                 catalog,
                 dungeons,
                 remote_icons,
-                auth_status,
-                auth_command_tx,
                 startup,
                 update_status,
                 update_command_tx,
@@ -793,8 +773,6 @@ mod linux_main {
                 watchlist_toast,
                 catalog,
                 remote_icons,
-                auth_status,
-                auth_command_tx,
                 startup,
                 update_status,
                 update_command_tx,
@@ -821,7 +799,6 @@ mod linux_main {
                 completion,
                 game_window,
                 game_was_present: false,
-                account_was_connected: false,
                 recap_session,
                 recap_position,
                 recap_locked,
@@ -836,9 +813,7 @@ mod linux_main {
                 pending_dialog: None,
                 pending_recipe: None,
                 manual_update: false,
-                login_dismissed: false,
-                account_card: false,
-                pairing_seen: false,
+                card_open: false,
                 tray: None,
                 tray_rx: None,
                 dungeons,
@@ -918,88 +893,24 @@ mod linux_main {
             self.close_options_modal(options_window_id, "Mise à jour");
         }
 
-        /// Voir `main.rs::App::session_ready` : chargements initiaux terminés ET compte lié.
+        /// Voir `main.rs::App::session_ready` : chargements initiaux terminés.
         fn session_ready(&self) -> bool {
-            self.startup.is_complete() && self.auth_status.load().is_connected()
+            self.startup.is_complete()
         }
 
-        /// Voir `main.rs::App::sync_session_windows` — même logique, mêmes trois situations
-        /// (chargement, compte lié, compte non lié), sans icône de zone de notification à
-        /// tenir à jour.
+        /// Voir `main.rs::App::sync_session_windows` — même logique : la Carte pendant le
+        /// démarrage, puis seulement pour l'écran de mise à jour ou un volet.
         fn sync_session_windows(&mut self, event_loop: &ActiveEventLoop) {
-            let auth = self.auth_status.load();
-            let loading = !self.startup.is_complete() || matches!(**auth, AuthStatus::Connecting);
-            let connected = !loading && auth.is_connected();
+            let loading = !self.startup.is_complete();
+            let wanted = loading || self.manual_update || self.card_open;
             let has_login = self.windows.values().any(|w| w.kind == OverlayKind::Login);
-            if matches!(**auth, AuthStatus::PairingStarted { .. }) {
-                self.pairing_seen = true;
-            }
-            // **Appairage abouti** : la Carte reste sur l'écran « Connecté » jusqu'à ce que
-            // l'utilisateur la ferme — voir `pairing_seen`.
-            let just_paired = connected && std::mem::take(&mut self.pairing_seen);
-            if just_paired {
-                self.account_card = true;
-                self.login_dismissed = false;
+            if wanted && !has_login {
+                self.create_login_window(event_loop);
+            } else if !wanted && has_login {
+                self.windows.retain(|_, w| w.kind != OverlayKind::Login);
                 tracing::info!(
-                    "[connexion] appairage abouti — la Carte reste ouverte sur l'écran du compte."
+                    "[démarrage] chargements terminés — Carte fermée, overlays de jeu activés."
                 );
-            }
-            if connected {
-                // Seule exception à « compte lié = pas de fenêtre de connexion » : l'écran de
-                // mise à jour demandé à la main (voir `App::manual_update`).
-                if self.manual_update || self.account_card {
-                    if !has_login {
-                        self.create_login_window(event_loop);
-                    }
-                } else if has_login {
-                    self.windows.retain(|_, w| w.kind != OverlayKind::Login);
-                    tracing::info!(
-                        "[connexion] compte lié et chargements terminés — fenêtre de connexion fermée, overlays de jeu activés."
-                    );
-                }
-                self.account_was_connected = true;
-                // L'utilisateur vient de valider le code dans son navigateur : la Carte repasse
-                // au premier plan, pour qu'il voie que c'est fait.
-                if just_paired {
-                    if let Some(overlay) =
-                        self.windows.values().find(|w| w.kind == OverlayKind::Login)
-                    {
-                        overlay.window.focus_window();
-                    }
-                }
-            } else {
-                // **Transition « connecté -> plus connecté »** — voir `main.rs::sync_session_windows`,
-                // même geste : le récap de session part avec le compte, sinon il serait réécrit juste
-                // après la purge du thread d'authentification.
-                if self.account_was_connected && !loading {
-                    let snapshot = self.snapshot.load();
-                    self.recap_session
-                        .purge(&snapshot.totals, std::time::SystemTime::now());
-                }
-                let had_options = self
-                    .windows
-                    .values()
-                    .any(|w| w.kind == OverlayKind::Options);
-                let before = self.windows.len();
-                // La fenêtre d'historique ne dépend pas du compte : elle reste — voir `main.rs`.
-                self.windows
-                    .retain(|_, w| matches!(w.kind, OverlayKind::Login | OverlayKind::History));
-                if self.windows.len() != before {
-                    if had_options {
-                        let _ = self.hotkeys.resume();
-                    }
-                    tracing::info!(
-                        "[connexion] aucun compte lié — {} fenêtre(s) de jeu fermée(s), retour à la fenêtre de connexion.",
-                        before - self.windows.len()
-                    );
-                }
-                if !has_login && !self.login_dismissed {
-                    self.create_login_window(event_loop);
-                }
-                // Le compte quitté est acté — jamais pendant le chargement, voir le champ.
-                if !loading {
-                    self.account_was_connected = false;
-                }
             }
             let manual_update = self.manual_update;
             for overlay in self.windows.values_mut() {
@@ -1007,11 +918,6 @@ mod linux_main {
                     if state.loading != loading {
                         state.loading = loading;
                         overlay.window.request_redraw();
-                        if !loading {
-                            tracing::info!(
-                                "[connexion] chargements terminés — écran de connexion."
-                            );
-                        }
                     }
                     if state.manual_update != manual_update {
                         state.manual_update = manual_update;
@@ -1042,7 +948,6 @@ mod linux_main {
             let _ = self.update_command_tx.send(UpdateCommand::Check {
                 install_if_available: false,
             });
-            self.login_dismissed = false;
             self.sync_session_windows(event_loop);
             let floor = std::time::Instant::now() + panels::login::UPDATE_CHECK_FLOOR;
             if let Some(overlay) = self
@@ -1062,10 +967,9 @@ mod linux_main {
         /// Voir `main.rs::App::open_settings_card`.
         fn open_settings_card(&mut self, event_loop: &ActiveEventLoop) {
             tracing::info!(">>> Paramètres (zone de notification).");
-            self.login_dismissed = false;
-            self.account_card = true;
+            self.card_open = true;
             self.sync_session_windows(event_loop);
-            self.focus_card(panels::login::CardPanel::Settings, None);
+            self.focus_card(panels::login::CardPanel::Settings);
         }
 
         /// Voir `main.rs::App::open_about` — en jeu, la fenêtre Options sur À propos ; hors jeu,
@@ -1095,19 +999,14 @@ mod linux_main {
                 }
             } else {
                 tracing::info!(">>> À propos (zone de notification) — fenêtre de l'overlay.");
-                self.login_dismissed = false;
-                self.account_card = true;
+                self.card_open = true;
                 self.sync_session_windows(event_loop);
-                self.focus_card(panels::login::CardPanel::About, None);
+                self.focus_card(panels::login::CardPanel::About);
             }
         }
 
         /// Voir `main.rs::App::focus_card`.
-        fn focus_card(
-            &mut self,
-            panel: panels::login::CardPanel,
-            confirm: Option<panels::login::CardConfirm>,
-        ) {
+        fn focus_card(&mut self, panel: panels::login::CardPanel) {
             if let Some(overlay) = self
                 .windows
                 .values_mut()
@@ -1116,18 +1015,17 @@ mod linux_main {
                 if let Some(state) = overlay.login_state.as_mut() {
                     state.panel = panel;
                     state.settings_inputs = None;
-                    state.confirm = confirm;
                 }
                 overlay.window.focus_window();
             }
         }
 
-        /// Voir `main.rs::App::close_login_window`.
-        fn close_login_window(&mut self) {
-            self.windows.retain(|_, w| w.kind != OverlayKind::Login);
-            self.manual_update = false;
-            self.account_card = false;
-            self.login_dismissed = true;
+        /// Voir `main.rs::App::close_card`.
+        fn close_card(&mut self) {
+            self.card_open = false;
+            if self.startup.is_complete() && !self.manual_update {
+                self.windows.retain(|_, w| w.kind != OverlayKind::Login);
+            }
         }
 
         /// Sonde `tray_rx` sans bloquer, comme `hotkey_events` — voir `about_to_wait`. Même
@@ -1457,7 +1355,7 @@ mod linux_main {
         }
 
         /// Même politique que `main.rs::App::sync_windows` (voir sa doc) : converge `self.windows`
-        /// vers l'état actuel des fenêtres de jeu trouvées — **compte lié seulement**.
+        /// vers l'état actuel des fenêtres de jeu trouvées — **démarrage fini seulement**.
         fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
             if !self.session_ready() {
                 return;
@@ -2108,10 +2006,10 @@ mod linux_main {
             {
                 return;
             }
-            // Compte non lié : la fenêtre de connexion est la seule interface (voir `main.rs`).
+            // Démarrage pas fini : la Carte est la seule interface (voir `main.rs`).
             if !self.session_ready() {
                 tracing::info!(
-                    "[options] aucun compte lié — la fenêtre Options n'est accessible qu'une fois connecté."
+                    "[options] démarrage en cours — fenêtre Options pas encore accessible."
                 );
                 return;
             }
@@ -2174,16 +2072,13 @@ mod linux_main {
             // `main.rs::App::open_options_modal` (voir sa doc) : sans lui, Échap et Entrée
             // n'atteignaient pas la modale ouverte depuis un bandeau.
             overlay.window.focus_window();
-            // **Brouillons pris sur le compte** — même logique que `main.rs::open_options_modal`
-            // (voir sa doc) : alertes, chat et suivi sont des COPIES de l'état du compte, renvoyées
-            // seulement à « Valider » ; et le compte est relu à l'ouverture, sur un thread.
+            // **Brouillons** — même logique que `main.rs::open_options_modal` (voir sa doc) :
+            // alertes, chat et suivi sont des COPIES des réglages locaux, renvoyées seulement à
+            // « Valider ».
             let alerts_snapshot = self.alert_profile.load();
             let (alerts_draft, alerts_availability) = match alerts_snapshot.as_ref() {
                 Some(profile) => (Some(profile.clone()), alerts_tab::AlertsAvailability::Ready),
-                None if self.auth_status.load().is_connected() => {
-                    (None, alerts_tab::AlertsAvailability::Loading)
-                }
-                None => (None, alerts_tab::AlertsAvailability::NoAccount),
+                None => (None, alerts_tab::AlertsAvailability::Loading),
             };
             let chat_snapshot = self.chat_filters.load();
             let (chat_draft, chat_availability) = match chat_snapshot.as_ref() {
@@ -2194,21 +2089,13 @@ mod linux_main {
                     }),
                     chat_tab::ChatAvailability::Ready,
                 ),
-                None if self.auth_status.load().is_connected() => {
-                    (None, chat_tab::ChatAvailability::Loading)
-                }
-                None => (None, chat_tab::ChatAvailability::NoAccount),
+                None => (None, chat_tab::ChatAvailability::Loading),
             };
             let suivi_snapshot = self.watchlist.load();
-            let (suivi_draft, suivi_availability) =
-                if suivi_snapshot.is_empty() && !self.auth_status.load().is_connected() {
-                    (None, suivi_tab::SuiviAvailability::Loading)
-                } else {
-                    (
-                        Some(suivi_snapshot.as_ref().clone()),
-                        suivi_tab::SuiviAvailability::Ready,
-                    )
-                };
+            let (suivi_draft, suivi_availability) = (
+                Some(suivi_snapshot.as_ref().clone()),
+                suivi_tab::SuiviAvailability::Ready,
+            );
             // Voir `main.rs::open_options_modal` et `suivi_groups::open_draft`.
             let (suivi_groups, suivi_groups_initial) = suivi_groups::open_draft(
                 &self.watchlist_groups,
@@ -2251,11 +2138,8 @@ mod linux_main {
                 recap_resume: self.recap_session.resume_settings(),
                 shortcuts: self.hotkeys.bindings().clone(),
                 raccourcis: Default::default(),
-                account_connected: self.auth_status.load().is_connected(),
-                token_on_disk: overlay_sync::token_store::token_file_in_use(),
-                pending_disconnect: false,
                 // « Supprimer les données locales » : jamais en cours à l'ouverture, comme les
-                // cinq autres confirmations de cette fenêtre.
+                // autres confirmations de cette fenêtre.
                 pending_purge: false,
                 personnages: PersonnagesTabState {
                     // Le compte affiché à l'ouverture est le principal, celui que tout roster a.
@@ -3292,10 +3176,7 @@ mod linux_main {
 
         fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
             match event {
-                UserEvent::NewSnapshot
-                | UserEvent::AuthStatusChanged
-                | UserEvent::StartupProgress
-                | UserEvent::UpdateProgress => {
+                UserEvent::NewSnapshot | UserEvent::StartupProgress | UserEvent::UpdateProgress => {
                     for overlay in self.windows.values() {
                         overlay.window.request_redraw();
                     }
@@ -3338,8 +3219,6 @@ mod linux_main {
                 /// Ce que « Valider » emporte de l'onglet « Paramètres » — voir
                 /// `options_modal::OptionsCommit`.
                 ValidateOptions(options_modal::OptionsCommit),
-                /// Bouton « Déconnecter » de la section « Compte », après confirmation.
-                DisconnectAccount,
                 /// Résoudre les ingrédients de cet objet pour la fenêtre de recette.
                 ResolveRecipe(i64),
                 /// Section « Mise à jour » de la fenêtre Options — voir `main.rs`.
@@ -3353,10 +3232,8 @@ mod linux_main {
                 ApplyCardSettings(Box<panels::login::CardSettings>),
                 /// Un bouton d'essai du son du volet « Paramètres » de la Carte.
                 TestCardSound(panels::login::CardSound),
-                /// « Fermer » d'un écran de compte de la Carte.
+                /// « Retour » d'un volet de la Carte.
                 CloseCard,
-                /// « Déconnecter » **confirmé** dans la boîte de la Carte.
-                DisconnectFromCard,
                 /// « Réessayer » de l'écran « Mise à jour requise ».
                 RetryUpdate,
                 /// « Fermer l'overlay », après confirmation — voir `main.rs`.
@@ -3525,7 +3402,6 @@ mod linux_main {
 
                     let catalog = self.catalog.load();
                     let game_servers = self.game_servers.load();
-                    let auth_status = self.auth_status.load();
                     // La modale Options force sa propre interactivité (voir
                     // `App::open_options_modal`) — jamais assujettie à `self.interactive` (mode
                     // clic-traversant global de Combat/Suivi), sans quoi elle deviendrait
@@ -3697,8 +3573,6 @@ mod linux_main {
                             catalog: &catalog,
                             remote_icons: &self.remote_icons,
                             remote_icon_textures: &mut overlay.remote_icon_textures,
-                            auth_status: &auth_status,
-                            auth_command_tx: &self.auth_command_tx,
                             interactive,
                             shortcuts: self.hotkeys.bindings(),
                             now,
@@ -4121,9 +3995,6 @@ mod linux_main {
                         if outcome.close_update {
                             post_redraw = PostRedraw::CloseManualUpdate;
                         }
-                        if outcome.purge_local_data {
-                            post_redraw = PostRedraw::PurgeLocalData;
-                        }
                         // Le volet « Paramètres » de la Carte — voir `main.rs`.
                         if outcome.settings_changed {
                             if let Some(settings) = card_settings.take() {
@@ -4138,9 +4009,6 @@ mod linux_main {
                         }
                         if outcome.close_login_window {
                             post_redraw = PostRedraw::CloseCard;
-                        }
-                        if outcome.disconnect_account {
-                            post_redraw = PostRedraw::DisconnectFromCard;
                         }
                     }
                     if outcome.close_toast {
@@ -4282,9 +4150,6 @@ mod linux_main {
                             overlay_ui::alert_sound::Sound::Turn,
                             volume,
                         ),
-                        OptionsModalAction::Disconnect => {
-                            post_redraw = PostRedraw::DisconnectAccount
-                        }
                         OptionsModalAction::ResolveRecipe(id) => {
                             post_redraw = PostRedraw::ResolveRecipe(id)
                         }
@@ -4344,13 +4209,6 @@ mod linux_main {
                 PostRedraw::Whisper(author) => self.whisper_from_toast(&author),
                 PostRedraw::BrowseOptions => self.start_file_dialog(),
                 PostRedraw::ValidateOptions(commit) => self.validate_and_commit_options(id, commit),
-                // Voir `main.rs` : la commande part au thread Auth, qui efface le jeton ; l'hôte
-                // verra `Disconnected` au prochain tick et reviendra à la fenêtre de connexion.
-                PostRedraw::DisconnectAccount => {
-                    let _ = self.auth_command_tx.send(AuthCommand::Disconnect);
-                    tracing::info!(">>> Déconnexion du compte demandée (fenêtre Options).");
-                    self.close_options_modal(id, "Déconnexion");
-                }
                 PostRedraw::ResolveRecipe(item_id) => self.start_recipe_resolution(id, item_id),
                 PostRedraw::CheckUpdate => {
                     tracing::info!(">>> Recherche de mise à jour (fenêtre Options).");
@@ -4382,12 +4240,8 @@ mod linux_main {
                     panels::login::CardSound::Chat => overlay_ui::alert_sound::play_chat_alert(),
                 },
                 PostRedraw::CloseCard => {
-                    tracing::info!(">>> Carte fermée par son bouton « Fermer ».");
-                    self.close_login_window();
-                }
-                PostRedraw::DisconnectFromCard => {
-                    tracing::info!(">>> Déconnexion du compte demandée (Carte).");
-                    let _ = self.auth_command_tx.send(AuthCommand::Disconnect);
+                    tracing::info!(">>> Volet de la Carte refermé par « Retour ».");
+                    self.close_card();
                 }
                 PostRedraw::PurgeLocalData => {
                     tracing::warn!(
@@ -4753,9 +4607,6 @@ mod linux_main {
     }
 
     pub fn run() {
-        // Avant TOUTE écriture sur le disque — voir la même ligne dans `main.rs` et
-        // `local_data::has_user_data`.
-        build_info::mark_process_start();
         // **Une seule instance** (2026-09-23, `overlay_ui::single_instance`) : AVANT le journal,
         // qu'une seconde instance ne doit pas toucher. Le verrou vit jusqu'à la fin de `run`.
         //
@@ -4834,7 +4685,6 @@ mod linux_main {
         // Publié par le thread Engine pour la surveillance de tour — sans effet sous X11 pour
         // l'instant (voir `turn_notification`), mais le thread l'attend.
         let roster: overlay_ui::engine_thread::SharedRoster = Arc::new(ArcSwap::from_pointee(None));
-        let auth_status = Arc::new(ArcSwap::from_pointee(AuthStatus::Connecting));
         let startup = Arc::new(StartupProgress::new());
         let update_status = Arc::new(ArcSwap::from_pointee(UpdateStatus::Idle));
 
@@ -4846,20 +4696,20 @@ mod linux_main {
             .build()
             .expect("création de l'event loop");
         let proxy = event_loop.create_proxy();
-        // Les mêmes threads de fond que Windows (`overlay_ui::background`, 2026-09-14) : compte,
-        // synchro, référentiel embarqué, icônes réseau.
+        // Les mêmes threads de fond que Windows (`overlay_ui::background`, 2026-09-14) :
+        // référentiel embarqué, historique, mise à jour, icônes réseau.
         let (settings_tx, settings_rx) = mpsc::channel();
-        let (auth_command_tx, auth_command_rx) = mpsc::channel();
-        // Processus d'historique : ni compte, ni synchronisation, ni mise à jour, ni moteur —
-        // seul le référentiel (les noms d'objets et de donjons de l'historique) démarre.
+        // Processus d'historique : ni session, ni mise à jour, ni moteur — seul le référentiel
+        // (les noms d'objets et de donjons de l'historique) démarre.
         let full_session = !standalone;
+        // Voir `main.rs` : l'ingestion attend la recopie des réglages d'une session d'une version
+        // antérieure, tant que `local-settings.json` n'existe pas.
+        let await_account_settings = full_session
+            && !overlay_engine::local_settings::default_path().exists()
+            && overlay_ui::background::legacy_session_pending();
         if full_session {
-            spawn_auth_thread(
-                settings_tx.clone(),
-                Arc::clone(&auth_status),
-                auth_command_rx,
-                proxy.clone(),
-            );
+            overlay_ui::history_recovery::connect_engine(settings_tx.clone());
+            spawn_legacy_session_thread(settings_tx.clone());
         }
         spawn_referentiel_thread(
             Arc::clone(&catalog),
@@ -4913,6 +4763,7 @@ mod linux_main {
                     dungeons: Arc::clone(&dungeons),
                     startup: Arc::clone(&startup),
                     history: spawn_history_thread(Arc::clone(&catalog), Arc::clone(&dungeons)),
+                    await_account_settings,
                 },
                 proxy,
                 settings_rx,
@@ -4975,8 +4826,6 @@ mod linux_main {
             catalog,
             dungeons,
             remote_icons,
-            auth_status,
-            auth_command_tx,
             startup,
             update_status,
             update_command_tx,

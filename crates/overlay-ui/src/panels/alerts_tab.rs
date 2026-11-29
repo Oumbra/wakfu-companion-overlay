@@ -251,12 +251,9 @@ pub struct AlertsTabContext<'a> {
     pub window: Rect,
 }
 
-/// Dans quel état l'écran se trouve vis-à-vis du compte.
-///
-/// **Trois cas, et le troisième n'était pas dans la maquette** : elle ne couvrait que le compte
-/// lié. Sans compte, la liste d'alertes n'a ni source ni destination — la montrer éditable
-/// laisserait croire à un réglage qui ne serait écrit nulle part, et montrer un rouage annoncerait
-/// un chargement qui n'a jamais commencé.
+/// Le profil d'alertes est-il là ? Il est publié par le thread Engine, qui le lit dans les
+/// réglages locaux au démarrage. Le cas « aucun compte lié » a disparu le 2026-11-29 avec la
+/// connexion persistante : les réglages sont locaux.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AlertsAvailability {
     /// La liste est publiée et s'édite.
@@ -265,8 +262,6 @@ pub enum AlertsAvailability {
     /// Profil pas encore publié par le thread Engine : rien à afficher tant qu'il n'est pas là,
     /// et ce qu'on ajouterait serait écrasé par la liste qui arrive.
     Loading,
-    /// Aucun compte lié — l'overlay ne fonctionne qu'avec un compte connecté.
-    NoAccount,
 }
 
 /// Peint l'onglet dans le panneau de section de la fenêtre Options.
@@ -351,18 +346,6 @@ pub fn show(
     match ctx.availability {
         AlertsAvailability::Loading => {
             loading_row(ui, panel.inner);
-            return;
-        }
-        AlertsAvailability::NoAccount => {
-            ui.add(
-                design::info_text(
-                    "Aucun compte lié : connectez-vous depuis le bandeau de suivi pour régler \
-                     vos alertes ici.",
-                )
-                .tone(design::InfoTone::Info)
-                .width(width)
-                .log_name("alertes.sans-compte"),
-            );
             return;
         }
         AlertsAvailability::Ready => {}

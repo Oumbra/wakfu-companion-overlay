@@ -31,9 +31,9 @@
 //! 2. **« Conditions d'utilisation de Wakfu »** — ce que l'overlay fait et ne fait pas vis-à-vis du
 //!    client de jeu, ce que les CGU d'Ankama en disent, et à qui revient l'appréciation du risque
 //!    (au joueur : c'est son compte). Lien : les CGU sur wakfu.com.
-//! 3. **« Vos données »** — ce qui est lu, ce qui reste sur le poste, ce que la connexion lit au
-//!    compte le temps de la période d'import, à quels tiers l'overlay parle, ce qui reste
-//!    sur la machine et où, comment exercer ses droits. Liens : politique de confidentialité et
+//! 3. **« Vos données »** — ce qui est lu, ce qui reste sur le poste, ce que le bouton de
+//!    récupération lit au compte le temps de la période d'import, à quels tiers l'overlay parle,
+//!    ce qui reste sur la machine et où, comment exercer ses droits. Liens : politique de confidentialité et
 //!    conditions d'utilisation du service, sur le site.
 //!
 //! Les textes sont ceux de [`SECTIONS`] — des constantes, pour que le contenu se relise et se
@@ -257,10 +257,12 @@ pub const SECTIONS: &[Section] = &[
                  de chat. Rien de tout cela n'est envoyé à wakfu-companion.com.",
             ),
             info(
-                "Jusqu'en janvier 2027, la connexion à un compte Wakfu Companion ne sert qu'à \
-                 récupérer sur cet ordinateur l'historique et les réglages que le site gardait : \
-                 l'overlay les lit, puis signale au site que la récupération est faite. Il \
-                 n'envoie rien d'autre.",
+                "L'overlay fonctionne sans compte. Jusqu'en janvier 2027, le bouton « Récupérer \
+                 mon historique en ligne », ci-dessous, ouvre une connexion à votre compte Wakfu \
+                 Companion le temps de recopier sur cet ordinateur l'historique et les réglages \
+                 que le site gardait : l'overlay les lit, signale au site que la récupération est \
+                 faite, puis ferme la session. Aucune session n'est conservée et rien d'autre \
+                 n'est envoyé.",
             ),
             info(
                 "Un seul service tiers est contacté : GitHub, à chaque lancement pour vérifier \
@@ -270,15 +272,12 @@ pub const SECTIONS: &[Section] = &[
             ),
             info(
                 "Sur cet ordinateur, l'overlay conserve votre historique, sa configuration et vos \
-                 réglages, le jeton de session (dans le trousseau du système quand il en existe \
-                 un), les combats en cours, un journal technique de vos 14 derniers jours \
+                 réglages, les combats en cours, un journal technique de vos 14 derniers jours \
                  d'utilisation, ses caches et, si la notification de tour est active, l'image du \
                  nom de vos personnages — sous %APPDATA% (Windows) ou ~/.config et ~/.local/share \
                  (Linux). Sous Windows, il inscrit aussi dans le registre ce qu'il faut à ses \
-                 notifications. Se déconnecter efface le jeton — ici, et sur le serveur si la \
-                 connexion le permet —, les combats en cours, l'image des noms et le contenu du \
-                 journal ; « Supprimer les données locales », ci-dessous, efface tout le reste \
-                 puis ferme l'overlay.",
+                 notifications. « Supprimer les données locales », ci-dessous, efface tout puis \
+                 ferme l'overlay.",
             ),
             info(
                 "Pour les données encore conservées par le site, vos droits d'accès, de \
@@ -299,8 +298,8 @@ pub const VOS_DONNEES_TITLE: &str = "Vos données";
 /// `history_recovery`) — jusqu'à la fin de la période d'import, en janvier 2027.
 pub const RECOVERY_INFO: &str = "Jusqu'en janvier 2027, récupérez sur cet ordinateur l'historique \
                                  enregistré sur votre compte en ligne : combats, achats, échanges \
-                                 et pactes. La connexion se fait dans votre navigateur ; rien \
-                                 n'est doublé si vous recommencez.";
+                                 et pactes. La connexion se fait dans votre navigateur et se \
+                                 ferme à la fin ; rien n'est doublé si vous recommencez.";
 
 /// Le texte et le ton du bloc de récupération pour `state`.
 fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, InfoTone) {
@@ -339,8 +338,8 @@ fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, Inf
 ///
 /// **Sous « Vos données » depuis le 2026-09-21** (demande utilisateur : « déplace le bloc
 /// d'information "Supprimer les données locales" et son bouton associé en dessous de la section
-/// "Vos données" »). Il fermait jusque-là la section « Compte » de l'onglet « Paramètres », à
-/// côté de « Se déconnecter » — mais ce n'est pas un réglage de compte : c'est le droit à
+/// "Vos données" »). Il fermait jusque-là la section « Compte » de l'onglet « Paramètres »
+/// (retirée le 2026-11-29) — mais ce n'est pas un réglage de compte : c'est le droit à
 /// l'effacement (RGPD art. 17, constat C5 de `docs/analyse-rgpd.md`), et le bloc qui dit ce
 /// que l'overlay conserve sur la machine est ici. Le geste et son explication se lisent au même
 /// endroit.
@@ -352,22 +351,12 @@ fn recovery_text(state: &crate::history_recovery::RecoveryState) -> (String, Inf
 pub const PURGE_INFO: &str = "« Supprimer les données locales » efface de cet ordinateur ce que \
                               l'overlay y a écrit : votre historique (combats, achats, échanges, \
                               pactes), réglages, compteurs de suivi, combats en cours, gabarits de \
-                              tour, journaux, caches, session enregistrée, inscription au \
-                              démarrage de l'ordinateur et entrées du registre (Windows). \
+                              tour, journaux, caches, inscription au démarrage de \
+                              l'ordinateur et entrées du registre (Windows). \
                               L'overlay se ferme ensuite et repart comme une installation neuve. \
                               L'historique effacé ne se retrouve pas : seul celui encore \
                               enregistré sur votre compte en ligne peut être récupéré, jusqu'en \
                               janvier 2027.";
-
-/// **Ce qu'efface « Se déconnecter »** (2026-09-25, audit des textes contre le code) — partagé par
-/// la section « Compte » de la fenêtre Options, celle de la Carte et la confirmation de la Carte.
-/// Même liste que le bloc « Sur cet ordinateur » de [`SECTIONS`] (`local_data::purge`,
-/// `Scope::OnDisconnect`). Depuis le 2026-11-29, plus de file d'envoi à vider ni de compteurs de
-/// suivi effacés : l'historique, les réglages et les compteurs sont locaux, et restent.
-pub const DISCONNECT_INFO: &str = "Se déconnecter efface la session enregistrée — ici, et sur le \
-                                   serveur si la connexion le permet —, les combats en cours, \
-                                   l'image des noms et le contenu du journal. Votre historique et \
-                                   vos réglages restent sur cet ordinateur.";
 
 /// Titre de la première section — celle sous laquelle se peint [`copyright_notice`].
 pub const WAKFU_COMPANION_TITLE: &str = "Wakfu Companion";
@@ -1055,19 +1044,21 @@ mod tests {
         assert!(!texte.contains("file d'envoi"));
     }
 
-    /// La déconnexion ne touche plus à l'historique ni aux réglages, locaux depuis le 2026-11-29 :
-    /// le texte partagé le dit, et aucun texte ne parle plus d'historique « pas encore envoyé ».
+    /// L'overlay ne garde plus de session (2026-11-29) : aucun texte ne parle plus de se
+    /// déconnecter, d'un jeton conservé, ni d'historique « pas encore envoyé ».
     #[test]
-    fn la_deconnexion_garde_l_historique_et_les_reglages() {
-        assert!(DISCONNECT_INFO.contains("Votre historique et vos réglages restent"));
+    fn aucun_texte_ne_parle_d_une_session_conservee() {
         let texte: String = SECTIONS
             .iter()
             .flat_map(|s| s.blocks.iter().map(|b| b.text))
             .collect::<Vec<_>>()
             .join(" ");
-        for bloc in [texte.as_str(), DISCONNECT_INFO, PURGE_INFO] {
+        for bloc in [texte.as_str(), PURGE_INFO, RECOVERY_INFO] {
             assert!(!bloc.contains("pas encore envoyé"), "{bloc}");
+            assert!(!bloc.contains("déconnect"), "{bloc}");
+            assert!(!bloc.contains("jeton"), "{bloc}");
         }
+        assert!(texte.contains("Aucune session n'est conservée"));
         assert!(PURGE_INFO.contains("inscription au démarrage"));
     }
 }

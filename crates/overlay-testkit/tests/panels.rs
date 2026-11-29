@@ -43,9 +43,7 @@ use overlay_ui::panels::watchlist::{
 };
 use overlay_ui::portraits::PortraitAtlas;
 use overlay_ui::remote_icons::{RemoteIconStore, RemoteIconTextures};
-use overlay_ui::render_content::{
-    self, paint_content, AuthStatus, NoopAuthSink, OverlayKind, RenderContent,
-};
+use overlay_ui::render_content::{self, paint_content, OverlayKind, RenderContent};
 use overlay_ui::shortcuts::ShortcutBindings;
 use overlay_ui::ui_icons::UiIcons;
 
@@ -157,8 +155,6 @@ fn panneau_combat_sur_un_vrai_rejeu_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -192,8 +188,6 @@ fn panneau_combat_sur_un_vrai_rejeu_ne_panique_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -239,8 +233,6 @@ fn panneau_combat_tooltip_switch_allies_ennemis_au_dessus() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -274,8 +266,6 @@ fn panneau_combat_tooltip_switch_allies_ennemis_au_dessus() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -333,8 +323,6 @@ fn bande_recap_sur_un_vrai_rejeu_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     // 1 h 23 min 45 s — une durée qui exerce les trois champs de `HH:MM:SS` d'un coup, plutôt
@@ -382,8 +370,6 @@ fn bande_recap_sur_un_vrai_rejeu_ne_panique_pas() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -422,8 +408,6 @@ fn bloc_recap_d_une_session_ordinaire_tient_sur_trois_lignes() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     // 1 h 23 min 45 s — une durée qui exerce les trois champs de `HH:MM:SS` d'un coup, plutôt
@@ -483,8 +467,6 @@ fn bloc_recap_d_une_session_ordinaire_tient_sur_trois_lignes() {
                         catalog: &catalog,
                         remote_icons: &remote_icon_store,
                         remote_icon_textures: &mut remote_icon_textures,
-                        auth_status: &auth_status,
-                        auth_command_tx: &auth_sink,
                         interactive: true,
                         shortcuts: &shortcuts,
                         now,
@@ -585,8 +567,6 @@ fn bande_recap_saisie_a_la_souris_remonte_le_geste() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let recap = panels::recap::RecapView {
@@ -637,8 +617,6 @@ fn bande_recap_saisie_a_la_souris_remonte_le_geste() {
                         catalog: &catalog,
                         remote_icons: &remote_icon_store,
                         remote_icon_textures: &mut remote_icon_textures,
-                        auth_status: &auth_status,
-                        auth_command_tx: &auth_sink,
                         interactive: true,
                         shortcuts: &shortcuts,
                         now,
@@ -752,8 +730,6 @@ fn confirmation_de_remise_a_zero_du_recap_voile_la_fenetre() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let choice = std::rc::Rc::new(std::cell::RefCell::new(
@@ -790,8 +766,6 @@ fn confirmation_de_remise_a_zero_du_recap_voile_la_fenetre() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -843,8 +817,6 @@ fn harnais_edition_compteur(
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let etat = std::rc::Rc::new(std::cell::RefCell::new(
@@ -888,8 +860,6 @@ fn harnais_edition_compteur(
                         catalog: &catalog,
                         remote_icons: &remote_icon_store,
                         remote_icon_textures: &mut remote_icon_textures,
-                        auth_status: &auth_status,
-                        auth_command_tx: &auth_sink,
                         interactive: true,
                         shortcuts: &shortcuts,
                         now,
@@ -1076,8 +1046,6 @@ fn bloc_recap_sans_combats_ni_duree_se_resserre() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let uptime = std::time::Duration::from_secs(5025);
@@ -1118,8 +1086,6 @@ fn bloc_recap_sans_combats_ni_duree_se_resserre() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -1161,8 +1127,6 @@ fn bloc_recap_sans_duree_range_la_derniere_ligne_avant_le_glyphe() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let uptime = std::time::Duration::from_secs(5025);
@@ -1203,8 +1167,6 @@ fn bloc_recap_sans_duree_range_la_derniere_ligne_avant_le_glyphe() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -1245,8 +1207,6 @@ fn panneau_suivi_vide_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -1280,8 +1240,6 @@ fn panneau_suivi_vide_ne_panique_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -1415,8 +1373,6 @@ fn panneau_suivi_avec_toast_de_ramassage_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -1450,8 +1406,6 @@ fn panneau_suivi_avec_toast_de_ramassage_ne_panique_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -1491,8 +1445,6 @@ fn panneau_suivi_mode_up_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -1534,8 +1486,6 @@ fn panneau_suivi_mode_up_ne_panique_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -1631,8 +1581,6 @@ fn panneau_suivi_toutes_les_infobulles_sous_la_bande() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -1678,8 +1626,6 @@ fn panneau_suivi_toutes_les_infobulles_sous_la_bande() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -1803,8 +1749,6 @@ fn panneau_suivi_vide_boutons_en_ligne_infobulles_dessous() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
 
@@ -1838,8 +1782,6 @@ fn panneau_suivi_vide_boutons_en_ligne_infobulles_dessous() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -1906,8 +1848,6 @@ fn panneau_suivi_coupe_sans_boutons_plus_et_moins() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
 
@@ -1951,8 +1891,6 @@ fn panneau_suivi_coupe_sans_boutons_plus_et_moins() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -2073,8 +2011,6 @@ fn harnais_bandeau(entries: Vec<WatchlistEntry>) -> Bandeau {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -2124,8 +2060,6 @@ fn harnais_bandeau(entries: Vec<WatchlistEntry>) -> Bandeau {
                         catalog: &catalog,
                         remote_icons: &remote_icon_store,
                         remote_icon_textures: &mut remote_icon_textures,
-                        auth_status: &auth_status,
-                        auth_command_tx: &auth_sink,
                         interactive: true,
                         shortcuts: &shortcuts,
                         now,
@@ -2221,8 +2155,6 @@ fn panneau_suivi_bande_defilante_boutons_fixes() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
 
@@ -2258,8 +2190,6 @@ fn panneau_suivi_bande_defilante_boutons_fixes() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -2579,8 +2509,6 @@ fn panneau_suivi_clic_maintenu_repasse_en_mode_repos() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -2626,8 +2554,6 @@ fn panneau_suivi_clic_maintenu_repasse_en_mode_repos() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -2683,8 +2609,6 @@ fn panneau_suivi_decompte_grandes_valeurs_ne_deborde_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -2736,8 +2660,6 @@ fn panneau_suivi_decompte_grandes_valeurs_ne_deborde_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -2778,8 +2700,6 @@ fn panneau_suivi_glyphe_de_mode_et_infobulle_objectif() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let entries = vec![
@@ -2838,8 +2758,6 @@ fn panneau_suivi_glyphe_de_mode_et_infobulle_objectif() {
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -2882,8 +2800,6 @@ fn panneau_options_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -2939,8 +2855,6 @@ fn panneau_options_ne_panique_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -3162,8 +3076,6 @@ fn modale_options_sur_damier_ne_panique_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -3238,8 +3150,6 @@ fn modale_options_sur_damier_ne_panique_pas() {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -3285,8 +3195,6 @@ fn modale_options_voilee_couvre_la_fenetre_de_jeu() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let mut options_state = OptionsModalState {
@@ -3366,8 +3274,6 @@ fn modale_options_voilee_couvre_la_fenetre_de_jeu() {
                         catalog: &catalog,
                         remote_icons: &remote_icon_store,
                         remote_icon_textures: &mut remote_icon_textures,
-                        auth_status: &auth_status,
-                        auth_command_tx: &auth_sink,
                         interactive: true,
                         shortcuts: &shortcuts,
                         now,
@@ -3547,77 +3453,6 @@ fn options_onglet_alertes_selection_multiple() {
 /// combinaisons effectives et non les défauts), une case EN ÉCOUTE (bord d'alerte et « Tapez la
 /// combinaison… »), et le message d'une frappe refusée. Le reste — groupes, en-têtes de tableau,
 /// champ de recherche, bouton « Réinitialiser » — vient avec.
-/// **La déconnexion passe par une confirmation, et Échap y répond « Non ».**
-///
-/// Deux règles en une : le bouton ne déconnecte jamais du premier clic (l'action efface la session
-/// et renvoie l'overlay à son écran de connexion, « Annuler » ne la rattraperait pas), et l'Échap
-/// qui ferme la boîte ne doit PAS être relu par le filet clavier de la fenêtre — sinon le même
-/// appui fermerait la boîte ET la fenêtre derrière, le bug déjà attrapé pour la garde de fermeture.
-#[test]
-fn options_deconnexion_confirmee_et_echap_repond_non() {
-    const CHEMIN: &str = "/home/joueur/.config/zaap/gamesLogs/wakfu/wakfu.log";
-
-    let mut options_state = OptionsModalState {
-        tab: OptionsTab::Parametres,
-        path_input: CHEMIN.to_string(),
-        account_connected: true,
-        // La confirmation est ouverte d'entrée : c'est l'état où l'appui d'Échap se joue, et le
-        // clic sur le bouton qui l'ouvre est déjà couvert par le composant `design::button`.
-        pending_disconnect: true,
-        initial: overlay_ui::panels::options_modal::OptionsInitial {
-            path: CHEMIN.to_string(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let actions = std::cell::RefCell::new(Vec::<OptionsModalAction>::new());
-    let confirmation_ouverte = std::cell::Cell::new(false);
-
-    let mut harness = Harness::new_ui(|ui| {
-        overlay_ui::style::apply(ui.ctx());
-        let icons = UiIcons::load(ui.ctx());
-        let remote_icons = RemoteIconStore::empty();
-        let mut remote_icon_textures = RemoteIconTextures::default();
-        let catalog = CatalogIndex::default();
-        let action = panels::options_modal::show(
-            ui,
-            &mut options_state,
-            &mut panels::options_modal::OptionsModalContext {
-                catalog: &catalog,
-                remote_icons: &remote_icons,
-                remote_icon_textures: &mut remote_icon_textures,
-                icons: &icons,
-                avatars: None,
-                game_servers: &Default::default(),
-            },
-        );
-        if action != OptionsModalAction::None {
-            actions.borrow_mut().push(action);
-        }
-        confirmation_ouverte.set(options_state.pending_disconnect);
-    });
-
-    // Frames de repos : la boîte reste ouverte, et rien n'est déconnecté tant qu'on n'a pas répondu.
-    harness.run();
-    assert!(
-        confirmation_ouverte.get(),
-        "la confirmation s'est fermée seule"
-    );
-    assert_eq!(actions.borrow_mut().drain(..).collect::<Vec<_>>(), vec![]);
-
-    harness.key_press(egui::Key::Escape);
-    harness.run();
-    assert!(
-        !confirmation_ouverte.get(),
-        "Échap doit fermer la confirmation"
-    );
-    assert_eq!(
-        actions.borrow_mut().drain(..).collect::<Vec<_>>(),
-        vec![],
-        "Échap répond « Non » : ni déconnexion, ni fermeture de la fenêtre derrière"
-    );
-}
-
 /// **La section « Suivi » de l'onglet « Paramètres »** — le son, la fermeture de la carte, et les
 /// deux cases qui décident de ce que devient un suivi complété (2026-09-17).
 ///
@@ -3703,114 +3538,6 @@ fn capture_section_defilee(
     harness.snapshot(name);
 }
 
-/// **La section « Compte » de l'onglet « Paramètres »** (2026-09-13) — la déconnexion, qui était
-/// jusque-là un raccourci global (`Ctrl+Alt+D`), devenue un bouton avec ce qu'il faut pour
-/// comprendre ce qu'il fait avant de le presser.
-///
-/// Capturée **compte connecté** (`account_connected: true`), l'état où le bouton est actif : à
-/// `false` — le cas du binaire Linux, sans compte — il est grisé et son infobulle le dit.
-#[test]
-fn options_parametres_section_compte() {
-    // Ce test peint sans passer par `Textures::get_or_load` (il construit son propre harnais) :
-    // `parametres_avec_notifications` pose donc le gel de version lui-même. Sans lui, la bannière
-    // de la fenêtre porterait la version RÉELLE du moment — au petit bonheur de l'ordre
-    // d'exécution, puisque le gel est global au process. Vécu le 2026-09-14 : une référence
-    // régénérée test par test (`--test panels <nom>`) est revenue avec un vrai numéro de version,
-    // que le run suivant, complet, aurait rejeté.
-    let mut options_state = parametres_avec_notifications();
-    options_state.account_connected = true;
-
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(
-            panels::options_modal::WINDOW_SIZE.0,
-            panels::options_modal::WINDOW_SIZE.1,
-        ))
-        .build_ui(move |ui| {
-            overlay_ui::style::apply(ui.ctx());
-            ui.style_mut().visuals.text_cursor.blink = false;
-            let icons = UiIcons::load(ui.ctx());
-            let remote_icons = RemoteIconStore::empty();
-            let mut remote_icon_textures = RemoteIconTextures::default();
-            let catalog = CatalogIndex::default();
-            panels::options_modal::show(
-                ui,
-                &mut options_state,
-                &mut panels::options_modal::OptionsModalContext {
-                    catalog: &catalog,
-                    remote_icons: &remote_icons,
-                    remote_icon_textures: &mut remote_icon_textures,
-                    icons: &icons,
-                    avatars: None,
-                    game_servers: &Default::default(),
-                },
-            );
-        });
-    harness.run();
-    // Cette section est passée sous le pli le 2026-09-15, quand les trois sections de
-    // notifications se sont posées au-dessus d'elle — voir [`defile_les_parametres`].
-    // **102 points de plus depuis le 2026-09-17** : la ligne d'aide et le bouton « Replacer au
-    // défaut » de la section « Recap » (bande déplaçable à la souris) l'ont repoussée d'autant.
-    // **128 de plus le même jour** : la ligne d'aide et le bouton « Rafraîchir le panneau de
-    // combat » en fin de section « Combat ».
-    // **45 encore** : la ligne d'aide du cadenas de la bande Récap, arrivée le même jour par une
-    // autre session. Sans cet ajustement, la section que ce test a pour objet de montrer sort du
-    // cadre par le bas — une référence régénérée sans le voir ne montrerait plus rien.
-    // **Puis 276 de moins le 2026-09-18** : l'entrée de déplacement de la bande Récap (148) et le
-    // bouton de rafraîchissement du combat (128) ont été retirés à la demande de l'utilisateur.
-    // **Et le même jour, plus de valeur à tenir à jour** : « Compte » est devenue la DERNIÈRE
-    // section de l'onglet (« Mise à jour » et les sorties sont parties dans « À propos »), un
-    // défilement bien au-delà de la hauteur du contenu sature donc exactement sur elle.
-    defile_les_parametres(&mut harness, 2000.0);
-    harness.snapshot("options_parametres_compte");
-}
-
-/// **La section « Compte » quand le jeton est dans le fichier de repli** (constat C7 de
-/// `docs/analyse-rgpd.md`, 2026-09-19) : l'avis rouge « Le trousseau du système est indisponible :
-/// la session est conservée en clair dans … » s'intercale entre le texte d'information et « Se
-/// déconnecter ». L'état vient de `token_on_disk`, posé par l'hôte — jamais du disque de la machine
-/// qui rend la capture, sinon cette référence dépendrait de qui l'a produite (le poste de
-/// développement du mainteneur a précisément ce fichier, celui du CI non).
-///
-/// Le chemin affiché est celui de la machine de rendu (`token_file_location`), figé par le
-/// conteneur du CI : `~/.local/share/wakfu-companion-overlay/native-session@claude-dev.wakfu-companion.com.token`
-/// — suffixé par l'hôte parce qu'un build de test parle à dev (`token_store::slot`, un jeton par
-/// déploiement depuis le 2026-09-21 ; seule la prod garde le nom nu `native-session.token`).
-#[test]
-fn options_parametres_section_compte_jeton_fichier() {
-    let mut options_state = parametres_avec_notifications();
-    options_state.account_connected = true;
-    options_state.token_on_disk = true;
-
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(
-            panels::options_modal::WINDOW_SIZE.0,
-            panels::options_modal::WINDOW_SIZE.1,
-        ))
-        .build_ui(move |ui| {
-            overlay_ui::style::apply(ui.ctx());
-            ui.style_mut().visuals.text_cursor.blink = false;
-            let icons = UiIcons::load(ui.ctx());
-            let remote_icons = RemoteIconStore::empty();
-            let mut remote_icon_textures = RemoteIconTextures::default();
-            let catalog = CatalogIndex::default();
-            panels::options_modal::show(
-                ui,
-                &mut options_state,
-                &mut panels::options_modal::OptionsModalContext {
-                    catalog: &catalog,
-                    remote_icons: &remote_icons,
-                    remote_icon_textures: &mut remote_icon_textures,
-                    icons: &icons,
-                    avatars: None,
-                    game_servers: &Default::default(),
-                },
-            );
-        });
-    harness.run();
-    defile_les_parametres(&mut harness, 2000.0);
-    harness.snapshot("options_parametres_compte_jeton_fichier");
-}
-
 /// **L'onglet « À propos », une mise à jour disponible** (section « Mise à jour », 2026-09-15,
 /// `docs/plan-mise-a-jour.md` §8.2 ; onglet créé le 2026-09-18), capturé dans l'état qui compte :
 /// une version disponible, le bouton or « Mettre à jour vers 0.21.0 », la ligne d'information avec
@@ -3868,71 +3595,12 @@ fn options_a_propos_mise_a_jour() {
     harness.snapshot("options_a_propos_mise_a_jour");
 }
 
-/// **La confirmation de déconnexion** — l'autre moitié de la section « Compte ». Le bouton est la
-/// seule action de cette fenêtre qui échappe à « Annuler » (l'hôte efface le jeton dès qu'elle
-/// répond « Oui ») : cette boîte est ce qui rattrape le clic par inadvertance, et son voile doit
-/// couvrir la fenêtre ENTIÈRE, pied de page compris, pour que rien ne reste cliquable derrière.
-///
-/// La logique — Échap répond « Non » sans fermer la fenêtre derrière — est couverte par
-/// `options_deconnexion_confirmee_et_echap_repond_non` ; ici, seul le rendu est figé.
-#[test]
-fn options_deconnexion_confirmation() {
-    // Ce test peint sans passer par `Textures::get_or_load` (il construit son propre harnais) :
-    // il pose donc le gel de version lui-même. Sans cet appel, la bannière de la fenêtre porterait
-    // la version RÉELLE du moment — au petit bonheur de l'ordre d'exécution, puisque le gel est
-    // global au process et qu'un autre test du même binaire finit d'ordinaire par le poser. Vécu
-    // le 2026-09-14 : une référence régénérée test par test (`--test panels <nom>`) est revenue
-    // avec un vrai numéro de version, que le run suivant, complet, aurait rejeté.
-    overlay_ui::build_info::freeze_for_snapshots();
-    const CHEMIN: &str = "/home/joueur/.config/zaap/gamesLogs/wakfu/wakfu.log";
-
-    let mut options_state = OptionsModalState {
-        tab: OptionsTab::Parametres,
-        path_input: CHEMIN.to_string(),
-        account_connected: true,
-        pending_disconnect: true,
-        initial: overlay_ui::panels::options_modal::OptionsInitial {
-            path: CHEMIN.to_string(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(
-            panels::options_modal::WINDOW_SIZE.0,
-            panels::options_modal::WINDOW_SIZE.1,
-        ))
-        .build_ui(move |ui| {
-            overlay_ui::style::apply(ui.ctx());
-            ui.style_mut().visuals.text_cursor.blink = false;
-            let icons = UiIcons::load(ui.ctx());
-            let remote_icons = RemoteIconStore::empty();
-            let mut remote_icon_textures = RemoteIconTextures::default();
-            let catalog = CatalogIndex::default();
-            panels::options_modal::show(
-                ui,
-                &mut options_state,
-                &mut panels::options_modal::OptionsModalContext {
-                    catalog: &catalog,
-                    remote_icons: &remote_icons,
-                    remote_icon_textures: &mut remote_icon_textures,
-                    icons: &icons,
-                    avatars: None,
-                    game_servers: &Default::default(),
-                },
-            );
-        });
-    harness.run();
-    harness.snapshot("options_deconnexion_confirmation");
-}
-
 /// **« Supprimer les données locales » passe par une confirmation ; Échap y répond « Non »,
 /// « Oui » remonte l'effacement** (2026-09-18, second bouton de la section « Compte », constat C5
 /// de `docs/analyse-rgpd.md` §3.5).
 ///
 /// Le contrat est celui de ses cinq voisines, à son maximum : l'action efface les dossiers de
-/// l'overlay ET arrête le programme (`local_data::Scope::Everything` puis `event_loop.exit()`,
+/// l'overlay ET arrête le programme (`local_data::purge` puis `event_loop.exit()`,
 /// voir `main.rs::App::purge_local_data_and_quit`), il n'y a donc rien derrière à rattraper.
 /// `OptionsModalAction::PurgeLocalData` est la seule intention que le panneau produit — lui ne
 /// touche à aucun fichier, comme tous les panneaux de ce crate.
@@ -3947,7 +3615,6 @@ fn options_effacement_confirme_et_echap_repond_non() {
         path_input: CHEMIN.to_string(),
         // **Sans compte lié**, à la différence des autres tests de cette section : c'est l'état
         // où le droit à l'effacement s'exerce, et le bouton doit y rester actif.
-        account_connected: false,
         pending_purge: true,
         initial: overlay_ui::panels::options_modal::OptionsInitial {
             path: CHEMIN.to_string(),
@@ -4068,7 +3735,6 @@ fn options_fermeture_overlay_confirmee_et_echap_repond_non() {
     let etat = |pending_quit: bool| OptionsModalState {
         tab: OptionsTab::APropos,
         path_input: CHEMIN.to_string(),
-        account_connected: true,
         pending_quit,
         initial: overlay_ui::panels::options_modal::OptionsInitial {
             path: CHEMIN.to_string(),
@@ -4189,7 +3855,6 @@ fn options_redemarrage_confirme_et_echap_repond_non() {
     let etat = OptionsModalState {
         tab: OptionsTab::APropos,
         path_input: CHEMIN.to_string(),
-        account_connected: true,
         pending_restart: true,
         initial: overlay_ui::panels::options_modal::OptionsInitial {
             path: CHEMIN.to_string(),
@@ -4308,7 +3973,6 @@ fn options_redemarrage_confirme_et_echap_repond_non() {
 fn options_a_propos() {
     let mut options_state = parametres_avec_notifications();
     options_state.tab = OptionsTab::APropos;
-    options_state.account_connected = true;
 
     let mut harness = Harness::builder()
         .with_size(egui::vec2(
@@ -6250,8 +5914,6 @@ fn le_curseur_du_jeu_remplace_le_curseur_systeme_et_clignote_sur_le_cliquable() 
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     // Raccourcis PAR DÉFAUT (voir `overlay_ui::shortcuts`) : les infobulles affichent donc les
     // mêmes combinaisons qu'avant leur personnalisation, captures inchangées de ce fait.
     let shortcuts = ShortcutBindings::default();
@@ -6283,8 +5945,6 @@ fn le_curseur_du_jeu_remplace_le_curseur_systeme_et_clignote_sur_le_cliquable() 
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -6570,7 +6230,6 @@ fn parametres_avec_notifications() -> OptionsModalState {
     OptionsModalState {
         tab: OptionsTab::Parametres,
         path_input: CHEMIN.to_string(),
-        account_connected: true,
         alerts: AlertsTabState {
             duration_input: "3,5".to_string(),
             ..Default::default()
@@ -6933,8 +6592,6 @@ fn capture_carte_de_chat(nom: &str, message: &str, survol: Option<egui::Pos2>) {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     // Une seconde après la création : le fondu d'entrée (`POP_DURATION`, 0,35 s) est fini, la
     // carte est au repos — à `created_at` pile, tout ce qui suit le fondu serait transparent.
@@ -6966,8 +6623,6 @@ fn capture_carte_de_chat(nom: &str, message: &str, survol: Option<egui::Pos2>) {
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -7017,43 +6672,7 @@ fn panneau_suivi_avec_carte_de_chat_courte_survolee() {
     );
 }
 
-// ── Fenêtre de connexion (2026-09-14, §9.1 undecies du plan) ────────────────────────────────────
-
-/// Les trois états de la fenêtre de connexion, tels que `main.rs` les construit — le harnais ne
-/// fabrique jamais un `AuthStatus` que le thread Auth ne publierait pas.
-fn login_states() -> Vec<(&'static str, AuthStatus)> {
-    let now = std::time::Instant::now();
-    vec![
-        (
-            "login_non_connecte",
-            AuthStatus::Disconnected { failure: None },
-        ),
-        (
-            "login_appairage",
-            AuthStatus::PairingStarted {
-                pairing_code: "K7QX-2M9D".to_string(),
-                verification_url: "https://claude-dev.wakfu-companion.com/pair?code=K7QX-2M9D"
-                    .to_string(),
-                // 9 min 41 s : le compte à rebours de la maquette.
-                expires_at: now + std::time::Duration::from_secs(9 * 60 + 41),
-            },
-        ),
-        (
-            "login_erreur",
-            AuthStatus::Disconnected {
-                failure: Some(overlay_ui::render_content::AuthFailure {
-                    headline: "Serveur injoignable".to_string(),
-                    detail:
-                        "POST /api/v1/auth/native/pair — erreur réseau : délai dépassé après 10 s"
-                            .to_string(),
-                }),
-            },
-        ),
-        // `Connecting` = écran de chargement (rouage centré), quel que soit `LoginState::loading`
-        // — la fenêtre ne dit « non connecté » qu'une fois la réponse du compte connue.
-        ("login_chargement", AuthStatus::Connecting),
-    ]
-}
+// ── La Carte (2026-09-14, §9.1 undecies du plan ; sans compte depuis le 2026-11-29) ─────────────
 
 /// **La hauteur d'écran simulée** pour les captures de la Carte. Le volet « À propos » s'ouvre
 /// jusqu'à 80 % de la hauteur du moniteur (`panels::login::ABOUT_SCREEN_RATIO`) : figer celle-ci
@@ -7063,54 +6682,26 @@ const CARTE_MONITEUR: f32 = 1080.0;
 /// La hauteur du volet « À propos » ouvert — 80 % de [`CARTE_MONITEUR`].
 const CARTE_A_PROPOS_HAUTEUR: f32 = 864.0;
 
-/// Peint la fenêtre de connexion dans `auth_status`, sur une fenêtre de la hauteur qu'elle demande,
-/// et rend la hauteur mesurée (`LoginOutcome::content_height`) — la même que `main.rs` applique
-/// à la fenêtre OS.
-fn capture_login(nom: &str, auth_status: AuthStatus, height: f32) -> f32 {
-    capture_login_with_update(nom, auth_status, Default::default(), height)
-}
-
-/// La carte dans son écran de **confirmation d'effacement des données locales** (2026-09-18,
-/// constat C5 de `docs/analyse-rgpd.md` §3.5) — un état de `LoginState`, pas d'`AuthStatus` :
-/// c'est le lien « Supprimer les données locales » de l'écran « non connecté » qui le lève.
-fn capture_login_purge_confirm(nom: &str, height: f32) -> f32 {
-    capture_login_card(
-        nom,
-        AuthStatus::Disconnected { failure: None },
-        Default::default(),
-        false,
-        true,
-        overlay_ui::panels::login::CardPanel::None,
-        None,
-        Some(true),
-        height,
-    )
-}
-
-/// Même capture, avec un état de mise à jour (`overlay_ui::update::UpdateStatus`) posé sur la
-/// carte — ce que `main.rs` copie depuis le thread de mise à jour avant chaque rendu.
+/// L'écran de démarrage, avec un état de mise à jour (`overlay_ui::update::UpdateStatus`) posé
+/// sur la carte — ce que `main.rs` copie depuis le thread de mise à jour avant chaque rendu. Rend
+/// la hauteur mesurée (`LoginOutcome::content_height`), la même que `main.rs` applique à la
+/// fenêtre OS.
 fn capture_login_with_update(
     nom: &str,
-    auth_status: AuthStatus,
     update: overlay_ui::update::UpdateStatus,
     height: f32,
 ) -> f32 {
     capture_login_card(
         nom,
-        auth_status,
         update,
         false,
-        false,
         overlay_ui::panels::login::CardPanel::None,
-        None,
-        Some(true),
         height,
     )
 }
 
 /// L'écran de **mise à jour manuelle** (2026-09-18) : la même carte, ouverte par l'entrée « Mise
-/// à jour » du menu de la zone de notification, compte lié (`AuthStatus::Connected` — c'est le
-/// cas nominal : sans compte, la fenêtre serait de toute façon là).
+/// à jour » du menu de la zone de notification.
 fn capture_login_manual_update(
     nom: &str,
     update: overlay_ui::update::UpdateStatus,
@@ -7118,42 +6709,23 @@ fn capture_login_manual_update(
 ) -> f32 {
     capture_login_card(
         nom,
-        AuthStatus::Connected,
         update,
         true,
-        false,
         overlay_ui::panels::login::CardPanel::None,
-        None,
-        Some(true),
         height,
     )
 }
 
-/// Le corps commun des quatre façades ci-dessus — `manual` pose `LoginState::manual_update`,
-/// `purge_confirm` l'écran de confirmation d'effacement des données locales.
-#[allow(clippy::too_many_arguments)]
+/// Le corps commun des façades ci-dessus — `manual` pose `LoginState::manual_update`, `panel` le
+/// volet ouvert.
 fn capture_login_card(
     nom: &str,
-    auth_status: AuthStatus,
     update: overlay_ui::update::UpdateStatus,
     manual: bool,
-    purge_confirm: bool,
     panel: overlay_ui::panels::login::CardPanel,
-    confirm: Option<overlay_ui::panels::login::CardConfirm>,
-    has_local_data: Option<bool>,
     height: f32,
 ) -> f32 {
-    let (mut harness, measured) = login_card_harness(
-        auth_status,
-        update,
-        manual,
-        purge_confirm,
-        panel,
-        confirm,
-        has_local_data,
-        None,
-        height,
-    );
+    let (mut harness, measured) = login_card_harness(update, manual, panel, None, height);
     harness.run();
     harness.snapshot(nom);
     measured.get()
@@ -7164,15 +6736,10 @@ fn capture_login_card(
 /// `settings` : les réglages que l'hôte fournit au volet « Paramètres » ; `None` laisse le volet
 /// sur son défaut, comme `render_content` en l'absence de `card_settings`. Rend la hauteur mesurée
 /// (`LoginOutcome::content_height`) dans une cellule, relue après `Harness::run`.
-#[allow(clippy::too_many_arguments)]
 fn login_card_harness(
-    auth_status: AuthStatus,
     update: overlay_ui::update::UpdateStatus,
     manual: bool,
-    purge_confirm: bool,
     panel: overlay_ui::panels::login::CardPanel,
-    confirm: Option<overlay_ui::panels::login::CardConfirm>,
-    has_local_data: Option<bool>,
     mut settings: Option<overlay_ui::panels::login::CardSettings>,
     height: f32,
 ) -> (Harness<'static>, std::rc::Rc<std::cell::Cell<f32>>) {
@@ -7185,26 +6752,21 @@ fn login_card_harness(
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
-    // Animation FIGÉE (anneau, points et rouage à leur phase 0) : le harnais exige qu'une frame
-    // finisse par ne plus rien redemander, et une capture doit être reproductible. `started_at ==
-    // now` fixe la phase quoi qu'il arrive. `loading: false` : l'écran de chargement est exercé
-    // par `AuthStatus::Connecting`, qui vaut chargement à lui seul (voir `panels::login`).
+    // Animation FIGÉE (anneau et rouage à leur phase 0) : le harnais exige qu'une frame finisse
+    // par ne plus rien redemander, et une capture doit être reproductible. `started_at == now`
+    // fixe la phase quoi qu'il arrive.
     let mut login_state = overlay_ui::panels::login::LoginState {
         started_at: now,
         animate: false,
-        loading: false,
+        loading: true,
         update,
         manual_update: manual,
-        purge_confirm,
         panel,
-        confirm,
         settings_inputs: None,
         check_floor_until: None,
         monitor_height: CARTE_MONITEUR,
-        has_local_data,
     };
     let measured = Rc::new(Cell::new(0.0_f32));
     let measured_in = Rc::clone(&measured);
@@ -7242,8 +6804,6 @@ fn login_card_harness(
                     catalog: &catalog,
                     remote_icons: &remote_icon_store,
                     remote_icon_textures: &mut remote_icon_textures,
-                    auth_status: &auth_status,
-                    auth_command_tx: &auth_sink,
                     interactive: true,
                     shortcuts: &shortcuts,
                     now,
@@ -7269,127 +6829,24 @@ fn login_card_harness(
     (harness, measured)
 }
 
-/// Une capture par état — **un harnais par test**, jamais plusieurs dans le même :
-/// `egui_kittest` exige que les résultats de capture d'un test viennent d'un seul harnais.
-///
-/// La hauteur passée est celle que `main.rs` donne à la fenêtre OS pour cet état (mesurée par la
-/// carte elle-même, `LoginOutcome::content_height`) : le test la vérifie, une carte plus haute que
-/// sa fenêtre serait coupée en production. Un écart se corrige en reportant la valeur mesurée.
-fn verifie_login(nom: &str, height: f32) {
-    let auth_status = login_states()
-        .into_iter()
-        .find(|(n, _)| *n == nom)
-        .map(|(_, s)| s)
-        .expect("état connu");
-    let measured = capture_login(nom, auth_status, height);
-    assert_eq!(
-        measured, height,
-        "{nom} : la carte mesure {measured} px, la fenêtre en fait {height} — reporter la \
-         nouvelle hauteur dans le test"
-    );
-}
-
-#[test]
-fn fenetre_de_connexion_non_connecte() {
-    verifie_login("login_non_connecte", CARTE_HAUTEUR);
-}
-
-/// L'écran de confirmation d'effacement, ouvert depuis le lien de l'écran « non connecté » — la
-/// seule interface qui reste quand aucun compte n'est lié (constat C5).
-#[test]
-fn fenetre_de_connexion_effacement_donnees() {
-    let measured = capture_login_purge_confirm("login_effacement", CARTE_HAUTEUR);
-    assert_eq!(measured, CARTE_HAUTEUR);
-}
-
-#[test]
-fn fenetre_de_connexion_appairage() {
-    verifie_login("login_appairage", CARTE_HAUTEUR);
-}
-
-#[test]
-fn fenetre_de_connexion_erreur() {
-    verifie_login("login_erreur", CARTE_HAUTEUR);
-}
-
-/// L'écran de chargement fait exactement la hauteur de l'écran « non connecté » (voir
-/// `panels::login::CARD_HEIGHT`) : le passage de l'un à l'autre ne redimensionne pas la fenêtre.
+/// L'écran de démarrage nu — le rouage centré. Même hauteur que tous les écrans ordinaires de
+/// la Carte (voir `panels::login::CARD_HEIGHT`) : la fin du chargement ne redimensionne rien.
 #[test]
 fn fenetre_de_connexion_chargement() {
-    verifie_login("login_chargement", CARTE_HAUTEUR);
-}
-
-/// **L'écran « non connecté » sans donnée locale** (2026-09-22) — le lien « Supprimer les données
-/// locales » disparaît : à la première ouverture, il proposerait d'effacer ce qui n'existe pas.
-/// Même hauteur que tous les autres écrans, c'est tout l'intérêt de la taille figée.
-#[test]
-fn fenetre_de_connexion_sans_donnees_locales() {
-    let measured = capture_login_card(
-        "login_sans_donnees",
-        AuthStatus::Disconnected { failure: None },
-        Default::default(),
-        false,
-        false,
-        overlay_ui::panels::login::CardPanel::None,
-        None,
-        Some(false),
-        CARTE_HAUTEUR,
-    );
+    let measured = capture_login_with_update("login_chargement", Default::default(), CARTE_HAUTEUR);
     assert_eq!(measured, CARTE_HAUTEUR);
 }
 
-/// **La boîte de confirmation de la Carte** (2026-09-22) — le voile sur toute la fenêtre, le
-/// panneau au liseré animé, et l'écran du compte lisible derrière. C'est ce que l'entrée
-/// « Déconnecter » du menu de la zone de notification ouvre : elle envoyait la commande sans rien
-/// demander jusqu'à ce jour.
-#[test]
-fn carte_confirmation_deconnexion() {
-    let measured = capture_login_card(
-        "carte_confirmation",
-        AuthStatus::Connected,
-        Default::default(),
-        false,
-        false,
-        overlay_ui::panels::login::CardPanel::None,
-        Some(overlay_ui::panels::login::CardConfirm::Disconnect),
-        Some(true),
-        CARTE_HAUTEUR,
-    );
-    assert_eq!(measured, CARTE_HAUTEUR);
-}
-
-/// **Le volet « Paramètres », compte lié** (2026-09-22) : les neuf sections dans l'ordre de
-/// l'onglet de la fenêtre Options, titres en italique gris, champs de durée sur la ligne de leur
-/// case, et « Retour » en bas.
+/// **Le volet « Paramètres »** (2026-09-22) : les sections dans l'ordre de l'onglet de la fenêtre
+/// Options, titres en italique gris, champs de durée sur la ligne de leur case, et « Retour » en
+/// bas. Plus de section « Compte » depuis le 2026-11-29.
 #[test]
 fn carte_volet_parametres() {
     let measured = capture_login_card(
         "carte_parametres",
-        AuthStatus::Connected,
         Default::default(),
         false,
-        false,
         overlay_ui::panels::login::CardPanel::Settings,
-        None,
-        Some(true),
-        CARTE_A_PROPOS_HAUTEUR,
-    );
-    assert_eq!(measured, CARTE_A_PROPOS_HAUTEUR);
-}
-
-/// **Le volet « Paramètres » sans compte lié** : Suivi, Alertes, Chat et Compte disparaissent —
-/// leurs réglages vivent sur le compte. Cinq sections restent, et la mise en page ne change pas.
-#[test]
-fn carte_volet_parametres_sans_compte() {
-    let measured = capture_login_card(
-        "carte_parametres_sans_compte",
-        AuthStatus::Disconnected { failure: None },
-        Default::default(),
-        false,
-        false,
-        overlay_ui::panels::login::CardPanel::Settings,
-        None,
-        Some(true),
         CARTE_A_PROPOS_HAUTEUR,
     );
     assert_eq!(measured, CARTE_A_PROPOS_HAUTEUR);
@@ -7417,13 +6874,9 @@ fn carte_volet_parametres_champs_inactifs() {
         ..Default::default()
     };
     let (mut harness, measured) = login_card_harness(
-        AuthStatus::Connected,
         Default::default(),
         false,
-        false,
         overlay_ui::panels::login::CardPanel::Settings,
-        None,
-        Some(true),
         Some(settings),
         CARTE_A_PROPOS_HAUTEUR,
     );
@@ -7448,13 +6901,9 @@ fn carte_volet_parametres_volumes() {
         ..Default::default()
     };
     let (mut harness, measured) = login_card_harness(
-        AuthStatus::Connected,
         Default::default(),
         false,
-        false,
         overlay_ui::panels::login::CardPanel::Settings,
-        None,
-        Some(true),
         Some(settings),
         CARTE_A_PROPOS_HAUTEUR,
     );
@@ -7476,15 +6925,6 @@ fn carte_volet_parametres_volumes() {
     harness.snapshot("carte_parametres_volumes");
 }
 
-/// **L'écran « Compte connecté »** (2026-09-22) — il n'existait pas : `AuthStatus::Connected`
-/// tombait dans la branche « non connecté ». C'est l'écran que l'entrée « Déconnecter » du menu
-/// de la zone de notification ouvre, la boîte de confirmation par-dessus.
-#[test]
-fn carte_compte_connecte() {
-    let measured = capture_login("login_connecte", AuthStatus::Connected, CARTE_HAUTEUR);
-    assert_eq!(measured, CARTE_HAUTEUR);
-}
-
 /// **Le volet « À propos »** (2026-09-22) : l'en-tête replié, la Carte ouverte à 80 % de la
 /// hauteur de l'écran, le contenu de l'onglet « À propos » de la fenêtre Options dans le langage
 /// du site, et « Retour » collé au bas sans toucher la bordure.
@@ -7492,13 +6932,9 @@ fn carte_compte_connecte() {
 fn carte_volet_a_propos() {
     let measured = capture_login_card(
         "carte_a_propos",
-        AuthStatus::Disconnected { failure: None },
         Default::default(),
         false,
-        false,
         overlay_ui::panels::login::CardPanel::About,
-        None,
-        Some(true),
         CARTE_A_PROPOS_HAUTEUR,
     );
     assert_eq!(
@@ -7519,7 +6955,6 @@ fn carte_volet_a_propos() {
 fn fenetre_de_connexion_telechargement() {
     let measured = capture_login_with_update(
         "login_telechargement",
-        AuthStatus::Connecting,
         overlay_ui::update::UpdateStatus::Downloading {
             version: "0.21.0".to_string(),
             received: 4_200_000,
@@ -7536,7 +6971,6 @@ fn fenetre_de_connexion_telechargement() {
 fn fenetre_de_connexion_version_disponible() {
     let measured = capture_login_with_update(
         "login_version_disponible",
-        AuthStatus::Connecting,
         overlay_ui::update::UpdateStatus::Available {
             version: "0.21.0".to_string(),
             download_size: 11_800_000,
@@ -7556,7 +6990,6 @@ fn fenetre_de_connexion_version_disponible() {
 fn fenetre_de_connexion_mise_a_jour_requise() {
     let measured = capture_login_with_update(
         "login_mise_a_jour_requise",
-        AuthStatus::Connecting,
         overlay_ui::update::UpdateStatus::Failed {
             headline: "Serveur de mise à jour injoignable".to_string(),
             detail: "réseau : délai dépassé après 5 s".to_string(),
@@ -7954,8 +7387,6 @@ fn capture_rangee_actions_survolee(chrome: panels::recap::RecapChrome, nom: &str
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let recap = panels::recap::RecapView {
@@ -7994,8 +7425,6 @@ fn capture_rangee_actions_survolee(chrome: panels::recap::RecapChrome, nom: &str
                 catalog: &catalog,
                 remote_icons: &remote_icon_store,
                 remote_icon_textures: &mut remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &auth_sink,
                 interactive: true,
                 shortcuts: &shortcuts,
                 now,
@@ -8044,8 +7473,6 @@ fn bande_recap_verrouillee_ne_bouge_pas() {
     let remote_icon_store = RemoteIconStore::empty();
     let mut remote_icon_textures = RemoteIconTextures::default();
     let catalog = CatalogIndex::default();
-    let auth_status = AuthStatus::Connected;
-    let auth_sink = NoopAuthSink;
     let shortcuts = ShortcutBindings::default();
     let now = std::time::Instant::now();
     let recap = panels::recap::RecapView {
@@ -8102,8 +7529,6 @@ fn bande_recap_verrouillee_ne_bouge_pas() {
                         catalog: &catalog,
                         remote_icons: &remote_icon_store,
                         remote_icon_textures: &mut remote_icon_textures,
-                        auth_status: &auth_status,
-                        auth_command_tx: &auth_sink,
                         interactive: true,
                         shortcuts: &shortcuts,
                         now,

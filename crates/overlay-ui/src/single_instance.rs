@@ -14,7 +14,7 @@
 //!
 //! **Où** : dans un dossier propre à l'utilisateur et hors de la racine de données, que
 //! « Supprimer les données locales » efface pendant que l'overlay tourne
-//! (`local_data::Scope::Everything`) — `%TEMP%` sous Windows (profil de l'utilisateur),
+//! (`local_data::purge`) — `%TEMP%` sous Windows (profil de l'utilisateur),
 //! `$XDG_RUNTIME_DIR` sous Linux (`/run/user/<uid>`, `0700`), repli sur le dossier de données
 //! quand ce dernier n'existe pas. Un seul verrou par utilisateur, quel que soit le déploiement
 //! visé : un exe de preview et un exe de release partagent aussi l'historique local.

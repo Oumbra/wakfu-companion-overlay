@@ -225,14 +225,13 @@ pub struct ChatTabContext<'a> {
     pub availability: ChatAvailability,
 }
 
-/// Le brouillon est-il là ? Mêmes trois cas que `AlertsAvailability`, pour les mêmes raisons :
-/// les recherches sont publiées par le thread Engine.
+/// Le brouillon est-il là ? Mêmes cas que `AlertsAvailability`, pour les mêmes raisons : les
+/// recherches sont publiées par le thread Engine.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ChatAvailability {
     #[default]
     Ready,
     Loading,
-    NoAccount,
 }
 
 /// **Cet onglet ne demande plus rien à l'hôte** : « Tester le son » est parti dans l'onglet
@@ -263,17 +262,6 @@ pub fn show(
     match ctx.availability {
         ChatAvailability::Loading => {
             loading_row(ui, panel.inner);
-            return;
-        }
-        ChatAvailability::NoAccount => {
-            ui.add(
-                design::info_text(
-                    "Aucun compte lié : liez-le depuis l'onglet « Paramètres » pour régler vos \
-                     recherches.",
-                )
-                .width(width)
-                .log_name("chat.sans-compte"),
-            );
             return;
         }
         ChatAvailability::Ready => {}

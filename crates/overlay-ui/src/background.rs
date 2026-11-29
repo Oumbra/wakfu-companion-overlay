@@ -1,18 +1,19 @@
-//! **Threads de fond partagés par les deux binaires** (2026-09-14) : compte (`spawn_auth_thread`),
-//! référentiel embarqué (`spawn_referentiel_thread`), historique local (`spawn_history_thread`) et
-//! mise à jour (`spawn_update_thread`). Ils vivaient dans `main.rs` (Windows) depuis les lots
-//! L3-L5 ; rien n'y dépend de l'OS — `std::thread`, `mpsc`, `ArcSwap`, `overlay_sync` et un
-//! `EventLoopProxy` — et le binaire Linux (`bin/wakfu-companion-overlay-x11.rs`) en a besoin depuis
-//! que la fenêtre de connexion lui est portée (§9.1 undecies du plan).
+//! **Threads de fond partagés par les deux binaires** (2026-09-14) : référentiel embarqué
+//! (`spawn_referentiel_thread`), historique local (`spawn_history_thread`), session d'une version
+//! antérieure (`spawn_legacy_session_thread`) et mise à jour (`spawn_update_thread`). Rien n'y
+//! dépend de l'OS — `std::thread`, `mpsc`, `ArcSwap`, `overlay_sync` et un `EventLoopProxy`.
 //!
 //! **Le thread Sync a été retiré le 2026-11-29** (`docs/plan-historique-local.md` §9) : il vidait
 //! la file d'envoi de l'historique vers le site et répliquait les compteurs de Suivi
-//! (`PATCH /api/v1/settings`). L'historique est local (`history.sqlite3`) et les réglages aussi
-//! (`local-settings.json`, `config.toml`) ; la connexion ne sert plus qu'à l'import de
-//! l'historique en ligne, le temps de la période d'import.
+//! (`PATCH /api/v1/settings`). **Le thread Auth aussi, le même jour** : l'overlay démarre sans
+//! compte et ne garde plus de session. La connexion ne sert qu'au bouton « Récupérer mon
+//! historique en ligne » (`history_recovery`), le temps de l'import ; une session laissée dans le
+//! trousseau par une version antérieure est terminée en arrière-plan au démarrage
+//! ([`spawn_legacy_session_thread`]).
 //!
-//! Chacun signale au [`crate::startup::StartupProgress`] partagé la fin de son chargement initial,
-//! ce qui fait tomber l'écran de chargement de la fenêtre de connexion (voir `panels::login`).
+//! Les threads de chargement signalent au [`crate::startup::StartupProgress`] partagé la fin de
+//! leur chargement initial, ce qui fait tomber l'écran de chargement de la Carte (voir
+//! `panels::login`).
 
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use overlay_engine::{CatalogIndex, DungeonIndex};
 use winit::event_loop::EventLoopProxy;
 
 use crate::engine_thread::{AccountSettingsImport, EngineCommand};
-use crate::render_content::{AuthCommand, AuthFailure, AuthStatus, UserEvent};
+use crate::render_content::UserEvent;
 use crate::startup::StartupProgress;
 
 /// Thread Référentiel (2026-11-27, `docs/plan-historique-local.md` §4) : construit les index du
@@ -146,330 +147,118 @@ fn wait_for_referentiel(catalog: &ArcSwap<CatalogIndex>) {
     }
 }
 
-/// **Boucle de retentative** (2026-09-01, retour utilisateur : appairage en échec — 405 côté
-/// serveur — sans aucun moyen de retenter sans relancer tout le logiciel) : une tentative échouée
-/// publie `AuthStatus::Disconnected` plutôt que de laisser le thread mourir — la fenêtre de
-/// connexion (`panels::login`) en déduit son écran, et ses boutons poussent `AuthCommand::Retry`
-/// dans `command_rx` pour reprendre cette boucle.
-///
-/// **Plus d'appairage spontané (2026-09-14, §9.1 undecies du plan).** Au démarrage, seul un jeton
-/// déjà stocké est essayé ; sans jeton (ou jeton refusé), le thread publie l'état neutre
-/// `Disconnected { failure: None }` et attend — le navigateur ne s'ouvre que sur « Se
-/// connecter », jamais tout seul au lancement. C'est `pair_if_needed`, vrai seulement après un
-/// `Retry` explicite. Un échec réseau sur un jeton stocké le CONSERVE (voir `attempt_connect`) :
-/// un lancement hors ligne ne doit pas effacer une session valide.
-///
-/// **Déconnexion volontaire** (2026-09-02, §14 point 3 du plan) : une connexion réussie ne fait
-/// PAS terminer le thread — il reste à l'écoute de `command_rx` pour traiter un
-/// `AuthCommand::Disconnect` (bouton « Déconnecter » de la fenêtre Options ou de l'icône de zone
-/// de notification) tant que le compte reste lié. Un `Disconnect` efface le jeton
-/// (`token_store::clear_token`), notifie le thread Engine (`EngineCommand::Disconnect`),
-/// republie l'état neutre, puis attend un `Retry`. Chaque commande hors de son état pertinent est
-/// silencieusement ignorée.
-///
-/// **Annulation d'un appairage** : pendant `pair_and_wait`, le thread ne lit pas `command_rx`
-/// ici mais par la fermeture `should_cancel` — `CancelPairing` (lien de la fenêtre) ou
-/// `Disconnect` (menu de zone de notification) y valent abandon, retour à l'état neutre.
-pub fn spawn_auth_thread(
-    settings_tx: mpsc::Sender<EngineCommand>,
-    status: Arc<ArcSwap<AuthStatus>>,
-    command_rx: mpsc::Receiver<AuthCommand>,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    thread::Builder::new()
-        .name("overlay-auth".into())
-        .spawn(move || {
-            let mut pair_if_needed = false;
-            loop {
-                status.store(Arc::new(AuthStatus::Connecting));
-                let _ = proxy.send_event(UserEvent::AuthStatusChanged);
-
-                let result = attempt_connect(
-                    pair_if_needed,
-                    &settings_tx,
-                    &status,
-                    &command_rx,
-                    &proxy,
-                );
-
-                let mut connected = result.is_ok();
-                status.store(Arc::new(match result {
-                    Ok(()) => AuthStatus::Connected,
-                    Err(AttemptEnd::Idle) => AuthStatus::Disconnected { failure: None },
-                    Err(AttemptEnd::Failed(failure)) => AuthStatus::Disconnected {
-                        failure: Some(failure),
-                    },
-                }));
-                let _ = proxy.send_event(UserEvent::AuthStatusChanged);
-
-                // Attend la commande qui justifie de reprendre la boucle externe : `Retry`
-                // seulement si PAS déjà connecté, jamais de nouvelle tentative automatique.
-                loop {
-                    match command_rx.recv() {
-                        Ok(AuthCommand::Retry) if !connected => {
-                            pair_if_needed = true;
-                            break;
-                        }
-                        Ok(AuthCommand::Disconnect) if connected => {
-                            // **Le serveur d'abord, le disque ensuite** (2026-09-18, constat C5) :
-                            // c'est le jeton qui désigne la session à effacer côté serveur, et
-                            // `clear_token` le fait disparaître. L'ordre inverse laisserait une
-                            // session valide en base sans plus aucun moyen de la nommer.
-                            crate::local_data::revoke_server_session();
-                            overlay_sync::token_store::clear_token();
-                            let _ = settings_tx.send(EngineCommand::Disconnect);
-                            connected = false;
-                            status.store(Arc::new(AuthStatus::Disconnected { failure: None }));
-                            let _ = proxy.send_event(UserEvent::AuthStatusChanged);
-                            tracing::info!(
-                                "[compte] déconnecté — jeton effacé, retour à la fenêtre de connexion."
-                            );
-                            // **Les données locales à tiers partent avec le compte** (2026-09-18,
-                            // constat C5 de `docs/analyse-rgpd.md`) : combats en cours, récap
-                            // de session, gabarits de tour, et le contenu des journaux. APRÈS la
-                            // commande ci-dessus, jamais avant : le moteur oublie sa session sur
-                            // `EngineCommand::Disconnect` (`forget_session`) — purger d'abord le
-                            // laisserait réécrire ce qu'il tient encore en mémoire. Le récap, lui,
-                            // appartient à l'hôte, qui l'efface en voyant le statut changer
-                            // (`recap_session::RecapSession::purge`).
-                            let _ = crate::local_data::purge(crate::local_data::Scope::OnDisconnect);
-                        }
-                        Ok(_) => continue, // commande sans effet dans l'état courant — ignorée
-                        Err(_) => return,  // App fermée (canal fermé avec l'émetteur) — rien à faire.
-                    }
-                }
-            }
-        })
-        .expect("échec de création du thread Auth");
+/// **Une session d'une version antérieure attend-elle dans le trousseau ?** — un jeton natif y
+/// est resté (les versions d'avant le 2026-11-29 gardaient la connexion). Lu par l'hôte au
+/// démarrage pour savoir si l'ingestion doit attendre la recopie des réglages du compte
+/// (`engine_thread::EngineHandles::await_account_settings`).
+pub fn legacy_session_pending() -> bool {
+    overlay_sync::token_store::load_token().is_some()
 }
 
-/// Comment une tentative de connexion s'est terminée sans compte lié — voir `attempt_connect`.
-enum AttemptEnd {
-    /// Rien à reprocher à personne : pas de jeton et pas de « Se connecter » encore, jeton refusé
-    /// par le serveur (session révoquée), ou appairage annulé. La fenêtre de connexion montre son
-    /// écran d'accueil.
-    Idle,
-    /// La tentative a échoué pour une raison à montrer (serveur injoignable, appairage expiré…).
-    Failed(AuthFailure),
-}
-
-/// Titre court + détail technique d'un échec, pour la fenêtre de connexion — `step` dit ce que
-/// l'overlay faisait (« la validation de la session », « l'appairage »…). Jamais le jeton dans le
-/// détail (§10 du plan) : `SyncError` ne le porte pas.
-fn auth_failure(err: &overlay_sync::SyncError, step: &str) -> AuthFailure {
-    use overlay_sync::SyncError;
-    let headline = match err {
-        SyncError::Network(_) => "Serveur injoignable",
-        SyncError::Http { .. } => "Réponse inattendue du serveur",
-        SyncError::Json(_) => "Réponse illisible du serveur",
-        SyncError::PairingExpired => "Appairage expiré",
-        SyncError::PairingCancelled => "Appairage annulé",
-        SyncError::TokenStore(_) => "Stockage de la session impossible",
+/// **Termine la session d'une version antérieure** (2026-11-29, `docs/plan-historique-local.md`
+/// §9.2) — thread jetable lancé au démarrage, qui ne fait rien sans jeton dans le trousseau
+/// (installation neuve, ou session déjà terminée).
+///
+/// Avec un jeton, dans l'ordre :
+///
+/// 1. `GET /api/v1/auth/me` — l'identifiant du compte. Un refus (401/403 : session révoquée ou
+///    expirée) efface le jeton, il n'y a plus rien à finir ; une panne le garde pour le prochain
+///    lancement.
+/// 2. La recopie unique des réglages du compte si `local-settings.json` n'existe pas
+///    ([`import_account_settings`]), confiée au thread Engine — toujours, même en échec, pour
+///    libérer l'ingestion qui l'attend.
+/// 3. L'import de l'historique en ligne s'il n'est pas fait, puis `POST /api/v1/history/imported`
+///    ([`run_history_import`]).
+/// 4. Tout a réussi : `DELETE /api/v1/auth/native/session` et le jeton quitte le trousseau
+///    ([`forget_stored_session`]). Sinon le jeton reste, et le prochain lancement reprend là où
+///    celui-ci s'est arrêté (rien n'est doublé).
+///
+/// Rien ici ne bloque l'affichage : les fenêtres de l'overlay s'ouvrent sans attendre ce thread.
+pub fn spawn_legacy_session_thread(settings_tx: mpsc::Sender<EngineCommand>) {
+    let Some(token) = overlay_sync::token_store::load_token() else {
+        return;
     };
-    AuthFailure {
-        headline: headline.to_string(),
-        detail: format!("{step} — {err}"),
+    let spawned = thread::Builder::new()
+        .name("overlay-legacy-session".into())
+        .spawn({
+            let settings_tx = settings_tx.clone();
+            move || finish_legacy_session(&token, &settings_tx)
+        });
+    if spawned.is_err() {
+        // Sans thread, l'ingestion ne doit pas attendre son échéance pour rien.
+        let _ = settings_tx.send(EngineCommand::AccountSettings(
+            AccountSettingsImport::Failed,
+        ));
     }
 }
 
-/// Âge au-delà duquel un jeton natif stocké est **renouvelé au démarrage** (voir
-/// [`rotate_token_if_due`]) — 7 jours, contre 30 de validité glissante : un jeton copié n'ouvre
-/// donc plus rien une semaine plus tard, sans que l'utilisateur ait rien à faire, et un poste
-/// lancé chaque jour n'appelle la route qu'une fois par semaine.
-const TOKEN_ROTATION_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
-
-/// **Renouvelle le jeton s'il a plus de [`TOKEN_ROTATION_AGE`]** — ou si son âge est inconnu
-/// (sauvegardé avant que la date ne soit tenue, 2026-09-19) — et rend le jeton à utiliser pour la
-/// suite de la session (`POST /api/v1/auth/native/session`, constat C5 de `docs/analyse-rgpd.md`
-/// §3.5 ; côté serveur, `server/auth/pairing.ts::rotateNativeSession`).
-///
-/// Appelé **entre** la validation du jeton stocké (`GET /api/v1/auth/me` réussi) et la recopie
-/// des réglages et l'import, qui reçoivent ainsi le nouveau d'emblée ; tout le reste
-/// (`local_data`) relit le trousseau à chaque appel. La grâce de 5 min laissée à l'ancien jeton
-/// n'a donc rien à couvrir ici que d'éventuelles requêtes déjà parties.
-///
-/// **Le nouveau jeton est persisté AVANT d'être utilisé**, et un échec n'est jamais une
-/// déconnexion : la route absente (déploiement pas encore à jour), un 401 ou une panne réseau
-/// laissent l'ancien jeton en place, qui vient d'être accepté — ce n'est pas lui qui est en cause.
-/// Si le serveur a répondu mais que la sauvegarde échoue, le nouveau jeton sert quand même pour
-/// cette session (l'ancien meurt dans 5 min) ; il sera redemandé au prochain lancement, comme
-/// après n'importe quel échec de `save_token`.
-fn rotate_token_if_due(token: String) -> String {
-    match overlay_sync::token_store::token_age() {
-        Some(age) if age < TOKEN_ROTATION_AGE => {
-            tracing::debug!(
-                age_days = age.as_secs() / 86_400,
-                "[compte] jeton natif récent, pas de rotation"
-            );
-            return token;
-        }
-        Some(age) => tracing::info!(
-            age_days = age.as_secs() / 86_400,
-            "[compte] jeton natif de plus de 7 jours — renouvellement."
-        ),
-        None => {
-            tracing::info!("[compte] date d'émission du jeton natif inconnue — renouvellement.")
-        }
-    }
-    match overlay_sync::client::rotate_native_session(&token) {
-        Ok(rotated) => {
-            if let Err(err) = overlay_sync::token_store::save_token(&rotated.token) {
-                tracing::warn!(
-                    "[compte] nouveau jeton natif non sauvegardé ({err}) — utilisé pour cette session, sera redemandé au prochain lancement."
-                );
-            }
-            tracing::info!(
-                expires_at = %rotated.expires_at,
-                previous_valid_until = %rotated.previous_token_valid_until,
-                "[compte] jeton natif renouvelé — l'ancien n'est plus accepté que quelques minutes."
-            );
-            rotated.token
+fn finish_legacy_session(token: &str, settings_tx: &mpsc::Sender<EngineCommand>) {
+    tracing::info!(
+        "[compte] session d'une version antérieure trouvée — import puis fin de session."
+    );
+    let uid = match overlay_sync::client::fetch_account_id(token) {
+        Ok(uid) => uid,
+        Err(overlay_sync::SyncError::Http {
+            status: 401 | 403, ..
+        }) => {
+            tracing::info!("[compte] session déjà révoquée ou expirée — jeton effacé.");
+            overlay_sync::token_store::clear_token();
+            let _ = settings_tx.send(EngineCommand::AccountSettings(
+                AccountSettingsImport::Failed,
+            ));
+            return;
         }
         Err(err) => {
             tracing::warn!(
-                "[compte] renouvellement du jeton natif impossible ({err}) — jeton actuel conservé, prochaine tentative au prochain lancement."
+                "[compte] serveur injoignable ({err}) — import et fin de session au prochain lancement."
             );
-            token
-        }
-    }
-}
-
-/// Une tentative complète de connexion au compte : jeton déjà stocké et encore valide, sinon —
-/// et seulement si `pair_if_needed` — nouvel appairage. `Ok(())` si le compte a répondu
-/// (`GET /api/v1/auth/me`) ; sinon `AttemptEnd` dit si c'est un échec à afficher ou un simple état
-/// neutre (voir sa doc).
-///
-/// **Le jeton se valide par `GET /api/v1/auth/me` depuis le 2026-11-29** — c'était
-/// `GET /api/v1/settings`, qui disparaît avec la synchronisation des réglages : un overlay qui en
-/// dépendrait ne pourrait plus se connecter une fois la route retirée du site.
-///
-/// **Le jeton n'est effacé que sur refus du serveur** (401/403) : un serveur injoignable garde la
-/// session pour la prochaine tentative (« Réessayer », ou le prochain lancement). `status`/`proxy`
-/// servent uniquement à publier `AuthStatus::PairingStarted` dès que le code est connu ;
-/// `spawn_auth_thread` publie lui-même `Connecting`/`Connected`/`Disconnected` autour de l'appel.
-fn attempt_connect(
-    pair_if_needed: bool,
-    settings_tx: &mpsc::Sender<EngineCommand>,
-    status: &Arc<ArcSwap<AuthStatus>>,
-    command_rx: &mpsc::Receiver<AuthCommand>,
-    proxy: &EventLoopProxy<UserEvent>,
-) -> Result<(), AttemptEnd> {
-    use overlay_sync::SyncError;
-
-    if let Some(token) = overlay_sync::token_store::load_token() {
-        match overlay_sync::client::fetch_account_id(&token) {
-            Ok(uid) => {
-                tracing::info!("[compte] connecté avec le jeton natif déjà connu.");
-                // Jeton validé : le moment de le renouveler (voir `rotate_token_if_due`) — la
-                // suite reçoit celui qui vaut pour la session.
-                let token = rotate_token_if_due(token);
-                account_ready(&uid, &token, settings_tx);
-                return Ok(());
-            }
-            Err(SyncError::Http {
-                status: 401 | 403, ..
-            }) => {
-                tracing::warn!(
-                    "[compte] jeton natif refusé par le serveur — session révoquée ou expirée, nouvel appairage nécessaire."
-                );
-                overlay_sync::token_store::clear_token();
-                if !pair_if_needed {
-                    return Err(AttemptEnd::Idle);
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "[compte] validation du jeton natif impossible ({err}) — jeton conservé, nouvelle tentative sur « Réessayer »."
-                );
-                return Err(AttemptEnd::Failed(auth_failure(
-                    &err,
-                    "GET /api/v1/auth/me",
-                )));
-            }
-        }
-    } else if !pair_if_needed {
-        tracing::info!(
-            "[compte] aucun jeton natif stocké — en attente de « Se connecter » dans la fenêtre de connexion."
-        );
-        return Err(AttemptEnd::Idle);
-    }
-
-    let should_cancel = || {
-        matches!(
-            command_rx.try_recv(),
-            Ok(AuthCommand::CancelPairing | AuthCommand::Disconnect)
-        )
-    };
-    let token = match overlay_sync::pair_and_wait(
-        |handle| {
-            tracing::info!("=== Connexion du compte ===");
-            // **Le code d'appairage n'est PAS journalisé** (constat C6 de `docs/analyse-rgpd.md`) :
-            // c'est un secret à usage unique, exploitable par quiconque lit le fichier pendant sa
-            // fenêtre de validité. Il s'affiche dans la fenêtre de connexion
-            // (`AuthStatus::PairingStarted`, juste en dessous) ; l'URL de vérification, sans
-            // paramètre, suffit au diagnostic.
-            tracing::info!(
-                "Confirme l'appairage sur {} — le code est affiché dans la fenêtre de connexion.",
-                handle.verification_url
-            );
-            status.store(Arc::new(AuthStatus::PairingStarted {
-                pairing_code: handle.pairing_code.clone(),
-                verification_url: handle.verification_url.clone(),
-                expires_at: handle.expires_at,
-            }));
-            let _ = proxy.send_event(UserEvent::AuthStatusChanged);
-        },
-        should_cancel,
-    ) {
-        Ok(token) => token,
-        Err(SyncError::PairingCancelled) => {
-            tracing::info!("[compte] appairage annulé — retour à la fenêtre de connexion.");
-            return Err(AttemptEnd::Idle);
-        }
-        Err(err) => {
-            // Le détail précise la ROUTE en cause : « pair » a échoué avant même qu'un code
-            // n'existe (aucun navigateur ne s'est ouvert), ou « poll » après coup.
-            tracing::warn!("[compte] appairage non complété ({err}).");
-            let step = if matches!(err, SyncError::PairingExpired) {
-                "POST /api/v1/auth/native/poll"
-            } else {
-                "POST /api/v1/auth/native/pair"
-            };
-            return Err(AttemptEnd::Failed(auth_failure(&err, step)));
+            let _ = settings_tx.send(EngineCommand::AccountSettings(
+                AccountSettingsImport::Failed,
+            ));
+            return;
         }
     };
-
-    if let Err(err) = overlay_sync::token_store::save_token(&token) {
-        // `warn!` : un jeton non sauvegardé fait silencieusement recommencer l'appairage à chaque
-        // lancement, ça DOIT être vu — jamais le jeton lui-même dans ce message (§10 du plan).
-        tracing::warn!(
-            "[compte] échec de sauvegarde du jeton natif ({err}) — sera redemandé au prochain lancement."
-        );
-    }
-    match overlay_sync::client::fetch_account_id(&token) {
-        Ok(uid) => {
-            tracing::info!("[compte] connecté.");
-            account_ready(&uid, &token, settings_tx);
-            Ok(())
-        }
-        Err(err) => {
-            tracing::warn!("[compte] identifiant du compte introuvable après appairage ({err}).");
-            Err(AttemptEnd::Failed(auth_failure(
-                &err,
-                "GET /api/v1/auth/me après appairage",
-            )))
-        }
-    }
-}
-
-/// Après CHAQUE connexion réussie (`attempt_connect`) : recopie les réglages du compte en local
-/// s'ils ne le sont pas encore ([`import_account_settings`]), prévient le thread Engine
-/// (`EngineCommand::AccountReady`, qui libère l'ingestion de `wakfu.log`), puis lance l'import de
-/// l'historique en ligne ([`spawn_history_import`]).
-fn account_ready(uid: &str, token: &str, settings_tx: &mpsc::Sender<EngineCommand>) {
     let import = import_account_settings(token);
-    let _ = settings_tx.send(EngineCommand::AccountReady(import));
-    spawn_history_import(uid.to_string(), token.to_string());
+    let settings_ok = import != AccountSettingsImport::Failed;
+    let _ = settings_tx.send(EngineCommand::AccountSettings(import));
+    let history_ok = run_history_import(&uid, token);
+    if settings_ok && history_ok {
+        forget_stored_session(token);
+    } else {
+        tracing::info!("[compte] session gardée — import repris au prochain lancement.");
+    }
+}
+
+/// **Efface la session côté serveur, puis le jeton du trousseau** — la fin de toute connexion
+/// depuis le 2026-11-29 : aucune session ne persiste. Le jeton n'est effacé que si le serveur a
+/// répondu (session effacée, ou déjà inconnue) : hors ligne, il reste pour qu'un prochain essai
+/// puisse encore nommer la session à effacer.
+fn forget_stored_session(token: &str) {
+    match overlay_sync::client::delete_native_session(token) {
+        Ok(_) => {
+            overlay_sync::token_store::clear_token();
+            tracing::info!("[compte] session effacée côté serveur — jeton effacé du trousseau.");
+        }
+        Err(overlay_sync::SyncError::Http {
+            status: 401 | 403 | 404,
+            ..
+        }) => {
+            overlay_sync::token_store::clear_token();
+            tracing::info!("[compte] session déjà inconnue du serveur — jeton effacé du trousseau.");
+        }
+        Err(err) => tracing::warn!(
+            "[compte] session non effacée côté serveur ({err}) — nouvel essai au prochain lancement."
+        ),
+    }
+}
+
+/// [`forget_stored_session`] pour le jeton du trousseau, s'il y en a un — appelé par
+/// `history_recovery` à la fin d'une récupération : une session d'une version antérieure n'a plus
+/// de raison d'être une fois l'historique recopié.
+pub(crate) fn forget_stored_session_if_any() {
+    if let Some(token) = overlay_sync::token_store::load_token() {
+        forget_stored_session(&token);
+    }
 }
 
 /// **Recopie unique des réglages du compte** (2026-11-29, `docs/plan-historique-local.md` §9) :
@@ -479,7 +268,7 @@ fn account_ready(uid: &str, token: &str, settings_tx: &mpsc::Sender<EngineComman
 ///
 /// Un 404 (route retirée du site) donne les réglages par défaut, enregistrés aussi pour ne plus
 /// demander ; une autre erreur ne laisse rien derrière elle, la prochaine connexion réessaie.
-fn import_account_settings(token: &str) -> AccountSettingsImport {
+pub(crate) fn import_account_settings(token: &str) -> AccountSettingsImport {
     if overlay_engine::local_settings::default_path().exists() {
         return AccountSettingsImport::AlreadyLocal;
     }
@@ -500,49 +289,48 @@ fn import_account_settings(token: &str) -> AccountSettingsImport {
     }
 }
 
-/// Un seul import à la fois : une reconnexion pendant un import en cours n'en relance pas un second.
+/// Un seul import à la fois : le bouton de récupération est refusé pendant un import de fin de
+/// session, et inversement.
 static HISTORY_IMPORT_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Essais par page avant d'abandonner l'import (le suivant reprendra à la prochaine connexion).
+/// Essais par page avant d'abandonner l'import (le suivant reprendra au prochain lancement).
 const HISTORY_IMPORT_ATTEMPTS: u32 = 3;
 
-/// Import de l'historique en ligne (2026-11-27, `docs/plan-historique-local.md` §8) : dès que le
-/// compte est connu, tout ce que le site a reçu (`GET /api/v1/history/*`) est recopié dans la base
-/// locale, **une fois par compte** — l'historique doit survivre à l'arrêt du serveur. Tourne tant
-/// que la connexion persistante existe (période d'import, jusqu'en janvier 2027).
+/// Import de l'historique en ligne pour une session d'une version antérieure (2026-11-27,
+/// `docs/plan-historique-local.md` §8) : tout ce que le site a reçu (`GET /api/v1/history/*`) est
+/// recopié dans la base locale, **une fois par compte** — l'historique doit survivre à l'arrêt du
+/// serveur. Rend `true` quand l'import est complet ET noté par le site : la session peut alors
+/// être effacée.
 ///
 /// 1. `set_account_uid` d'abord : les lignes déjà écrites depuis le log reçoivent leur clé du site,
 ///    l'import les reconnaît au lieu de les doubler (`overlay_history::account`).
 /// 2. Les quatre historiques, page par page ; la base n'est ouverte que le temps d'écrire une page
 ///    (même règle que [`spawn_history_thread`]), et le thread Historique peut écrire entre deux.
 /// 3. Import complet : noté dans la base (`mark_import_done`), jamais refait pour ce compte. Un
-///    échec (réseau, serveur) n'est pas noté : la prochaine connexion recommence, sans doublon.
+///    échec (réseau, serveur) n'est pas noté : le prochain lancement recommence, sans doublon.
 ///
-/// Thread jetable, best-effort comme ses voisins : journalisé, jamais bloquant.
-fn spawn_history_import(uid: String, token: String) {
+/// Best-effort comme ses voisins : journalisé, jamais bloquant.
+fn run_history_import(uid: &str, token: &str) -> bool {
     use std::sync::atomic::Ordering;
     if HISTORY_IMPORT_RUNNING.swap(true, Ordering::AcqRel) {
-        return;
+        tracing::info!(
+            "[import] récupération déjà en cours — fin de session au prochain lancement."
+        );
+        return false;
     }
-    let spawned = thread::Builder::new()
-        .name("overlay-history-import".into())
-        .spawn(move || {
-            run_history_import(&uid, &token);
-            HISTORY_IMPORT_RUNNING.store(false, Ordering::Release);
-        });
-    if spawned.is_err() {
-        HISTORY_IMPORT_RUNNING.store(false, Ordering::Release);
-    }
+    let done = run_history_import_inner(uid, token);
+    HISTORY_IMPORT_RUNNING.store(false, Ordering::Release);
+    done
 }
 
-fn run_history_import(uid: &str, token: &str) {
+fn run_history_import_inner(uid: &str, token: &str) -> bool {
     use overlay_history::HistoryStore;
     let path = match HistoryStore::default_path() {
         Ok(path) => path,
         Err(err) => {
             tracing::warn!(%err, "[import] historique local indisponible");
-            return;
+            return false;
         }
     };
     let prepared = HistoryStore::open(&path).and_then(|mut store| {
@@ -558,8 +346,7 @@ fn run_history_import(uid: &str, token: &str) {
             );
             // Importé avant que le site ne sache le noter (2026-11-28) : le compte rendu part
             // quand même, une fois.
-            report_if_needed(&path, uid, token);
-            return;
+            return report_if_needed(&path, uid, token);
         }
         Ok((account, false)) => {
             tracing::info!(
@@ -570,18 +357,21 @@ fn run_history_import(uid: &str, token: &str) {
         }
         Err(err) => {
             tracing::warn!(%err, "[import] base d'historique inaccessible");
-            return;
+            return false;
         }
     }
     match import_pages(&path, uid, token, |_| {}) {
         Ok(_) => report_if_needed(&path, uid, token),
-        Err(err) => tracing::warn!("[import] interrompu — repris à la prochaine connexion : {err}"),
+        Err(err) => {
+            tracing::warn!("[import] interrompu — repris au prochain lancement : {err}");
+            false
+        }
     }
 }
 
 /// **Import demandé par le bouton « Récupérer mon historique en ligne »**
-/// (`history_recovery`, 2026-11-28) : même import que la connexion, mais refait même si ce compte
-/// est déjà noté importé (rien n'est doublé), et refusé si un import automatique tourne déjà.
+/// (`history_recovery`, 2026-11-28) : même import que la fin de session, mais refait même si ce
+/// compte est déjà noté importé (rien n'est doublé), et refusé si un autre import tourne déjà.
 /// `on_page` reçoit le nombre de pages écrites.
 pub(crate) fn import_history(
     uid: &str,
@@ -687,7 +477,7 @@ fn now_ms() -> i64 {
 /// **Dit au site que ce compte a récupéré son historique** (`POST /api/v1/history/imported`,
 /// colonne `users.history_imported`, 2026-11-28) : le mainteneur sait ainsi qui prévenir avant
 /// l'arrêt du serveur. Appelé seulement après un import complet sans erreur ; noté dans la base
-/// locale pour ne pas le refaire à chaque connexion.
+/// locale pour ne pas le refaire.
 pub(crate) fn report_history_imported(uid: &str, token: &str) -> Result<(), String> {
     use overlay_history::HistoryStore;
     overlay_sync::client::mark_history_imported(token).map_err(|err| err.to_string())?;
@@ -702,17 +492,22 @@ pub(crate) fn report_history_imported(uid: &str, token: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// [`report_history_imported`] après un import automatique, s'il n'a pas déjà été fait. Un échec
-/// est seulement journalisé : la prochaine connexion réessaiera.
-fn report_if_needed(path: &std::path::Path, uid: &str, token: &str) {
+/// [`report_history_imported`] après un import de fin de session, s'il n'a pas déjà été fait. Rend
+/// `true` si le site sait (déjà, ou à l'instant) ; un échec est journalisé et le prochain
+/// lancement réessaiera.
+fn report_if_needed(path: &std::path::Path, uid: &str, token: &str) -> bool {
     let reported = overlay_history::HistoryStore::open(path)
         .and_then(|store| store.import_reported(uid))
         .unwrap_or(false);
     if reported {
-        return;
+        return true;
     }
-    if let Err(err) = report_history_imported(uid, token) {
-        tracing::warn!("[import] récupération non notée par le site (réessai à la prochaine connexion) : {err}");
+    match report_history_imported(uid, token) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("[import] récupération non notée par le site (réessai au prochain lancement) : {err}");
+            false
+        }
     }
 }
 

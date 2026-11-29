@@ -174,8 +174,8 @@ fn class_index(class_name: &str) -> Option<usize> {
 // -------------------------------------------------------------------------------------------
 
 /// Le brouillon est-il là ? Mêmes cas que `ChatAvailability`, pour la même raison : le roster
-/// descend du compte. Pas de variante « sans compte » — l'overlay ne s'utilise pas déconnecté
-/// (décision du 2026-09-13), et la maquette a retiré cet état le 2026-09-16.
+/// est publié par le thread Engine depuis les réglages locaux. Pas de variante « sans compte »
+/// (retirée de la maquette le 2026-09-16) : depuis le 2026-11-29 l'overlay n'en a plus.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum PersonnagesAvailability {
     #[default]

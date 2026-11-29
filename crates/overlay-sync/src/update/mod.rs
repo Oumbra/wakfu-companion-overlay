@@ -167,8 +167,8 @@ pub fn updates_dir() -> PathBuf {
 }
 
 /// Ce que le reste de l'overlay voit du mécanisme — publié par le thread de fond via
-/// `Arc<ArcSwap<UpdateStatus>>` (même motif qu'`AuthStatus`), lu par la fenêtre de connexion et la
-/// fenêtre Options. Un seul état à la fois ; les transitions sont celles du §7 du plan.
+/// `Arc<ArcSwap<UpdateStatus>>`, lu par la Carte (`overlay_ui::panels::login`) et la fenêtre
+/// Options. Un seul état à la fois ; les transitions sont celles du §7 du plan.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum UpdateStatus {
     /// Rien demandé encore.

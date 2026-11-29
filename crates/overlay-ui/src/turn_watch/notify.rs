@@ -153,7 +153,7 @@ pub fn register_identity(dir: &std::path::Path, icon_png: &[u8]) {
 /// chemin de l'icône) et celui du protocole d'activation (`Software\\Classes\\wakfu-companion`, la
 /// ligne de commande de l'exécutable — donc souvent le nom d'utilisateur OS dans son chemin).
 ///
-/// Appelé par `crate::local_data` sur [`crate::local_data::Scope::Everything`] : l'effacement
+/// Appelé par `crate::local_data` sur [`crate::local_data::purge`] : l'effacement
 /// complet promet l'état d'une installation neuve, et l'icône déposée à côté des gabarits part
 /// avec le dossier de données. Best-effort comme l'enregistrement : une clé absente (identité
 /// jamais posée parce que les notifications de tour n'ont jamais servi) est le résultat attendu,

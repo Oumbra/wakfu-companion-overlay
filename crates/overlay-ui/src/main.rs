@@ -15,17 +15,19 @@
 //! `OverlayWindow` et le commentaire sur `Arc<Window>` (remplace la fuite `'static` d'origine,
 //! plus tenable dès que des fenêtres doivent pouvoir être détruites).
 //!
-//! **Fenêtre de connexion et compte obligatoire (2026-09-14, §9.1 undecies du plan)** : l'overlay
-//! n'a plus de mode invité. Tant que le thread Auth n'a pas publié `AuthStatus::Connected`, la
-//! seule fenêtre à l'écran est la fenêtre de connexion (`OverlayKind::Login`, `panels::login`) —
-//! une fenêtre logicielle classique, centrée sur l'écran principal, présente dans la barre des
-//! tâches, jamais ancrée sur le jeu. Les overlays Combat/Suivi ne naissent qu'une fois le compte
-//! lié (`App::sync_windows` s'y refuse sinon) et sont TOUS fermés à la déconnexion, qui ramène
-//! à cette fenêtre (`App::sync_session_windows`). Le logo du site est l'icône de fenêtre et
-//! l'icône de zone de notification, dont le menu — Options / Mise à jour / Déconnecter /
-//! Quitter — est le seul accès à l'overlay quand aucune fenêtre de jeu n'est ouverte
-//! (`App::install_tray`). « Mise à jour » rouvre cette même fenêtre sur son écran de mise à jour,
-//! seul cas où elle coexiste avec les overlays de jeu (`App::open_manual_update_window`).
+//! **La Carte (2026-09-14, §9.1 undecies du plan), sans compte depuis le 2026-11-29** : une
+//! fenêtre logicielle classique (`OverlayKind::Login`, `panels::login`), centrée sur l'écran
+//! principal, présente dans la barre des tâches, jamais ancrée sur le jeu. Elle couvre le
+//! démarrage (chargements, vérification et téléchargement d'une mise à jour) ; les overlays
+//! Combat/Suivi naissent dès qu'il est fini (`App::sync_session_windows`). Elle revient ensuite
+//! pour l'écran de mise à jour demandé depuis la zone de notification
+//! (`App::open_manual_update_window`) et pour ses volets « Paramètres » et « À propos ».
+//! L'overlay ne demande aucun compte et n'en garde aucun : la seule connexion est le bouton
+//! « Récupérer mon historique en ligne » (`overlay_ui::history_recovery`), et une session laissée
+//! par une version antérieure est terminée en arrière-plan au démarrage
+//! (`background::spawn_legacy_session_thread`). Le logo du site est l'icône de fenêtre et
+//! l'icône de zone de notification, dont le menu est le seul accès à l'overlay quand aucune
+//! fenêtre de jeu n'est ouverte (`App::install_tray`).
 //!
 //! Pas de thème configurable ni de disposition repositionnable/persistée par écran, ni d'indicateur
 //! d'état de synchro — décisions du mainteneur (§9 du plan, 2026-09-02 et 2026-09-18) : un overlay
@@ -70,8 +72,8 @@ use overlay_sync::update::{apply as update_apply, UpdateStatus};
 use overlay_ui::alert_sound;
 use overlay_ui::avatars::AvatarAtlas;
 use overlay_ui::background::{
-    spawn_auth_thread, spawn_history_thread, spawn_referentiel_thread, spawn_update_thread,
-    UpdateCommand,
+    spawn_history_thread, spawn_legacy_session_thread, spawn_referentiel_thread,
+    spawn_update_thread, UpdateCommand,
 };
 use overlay_ui::build_info;
 use overlay_ui::chat_command::{self, ChatCommand};
@@ -105,9 +107,7 @@ use overlay_ui::recap_placement;
 use overlay_ui::recap_session::{self, RecapSession};
 use overlay_ui::remote_icons::{RemoteIconStore, RemoteIconTextures};
 use overlay_ui::render_content;
-use overlay_ui::render_content::{
-    AuthCommand, AuthStatus, OverlayKind, RenderContent, ResetTarget, UserEvent,
-};
+use overlay_ui::render_content::{OverlayKind, RenderContent, ResetTarget, UserEvent};
 use overlay_ui::shortcuts::{ShortcutAction, ShortcutBindings, ShortcutRegistry};
 use overlay_ui::startup::StartupProgress;
 use overlay_ui::turn_watch;
@@ -258,7 +258,7 @@ const WINDOW_SIZE: (f64, f64) = (420.0, 480.0 + render_content::COMBAT_TOP_MARGI
 // `GAME_RECAP_TOP_MARGIN_PX`/`GAME_RECAP_EDGE_MARGIN_PX` qui vivaient ici sont devenues ce
 // `DEFAULT_OFFSET`, relevé sur capture d'écran annotée — toute leur histoire y est.
 
-// `OverlayKind`/`UserEvent`/`AuthStatus`/`AuthCommand`/`CLICK_THROUGH_OPACITY` ont migré vers
+// `OverlayKind`/`UserEvent`/`CLICK_THROUGH_OPACITY` ont migré vers
 // `overlay_ui::render_content` (2026-09-03, §17.1 du plan) — voir leur doc là-bas, importés en
 // tête de ce fichier. Rien ne change à leur usage ici, seul leur PROPRIÉTAIRE change : la
 // construction d'UI (`render_content::build_ui`) doit pouvoir être appelée par un futur harnais
@@ -666,8 +666,8 @@ struct App {
     hotkey_events: &'static global_hotkey::GlobalHotKeyEventReceiver,
     interactive: bool,
     snapshot: Arc<ArcSwap<SessionSnapshot>>,
-    /// Publié par le thread Engine à chaque lot ingéré (et une fois de plus dès la réception des
-    /// entrées suivies par le thread Auth, voir `spawn_engine_thread`) — état COMPLET du Suivi
+    /// Publié par le thread Engine à chaque lot ingéré (voir `spawn_engine_thread`) — état
+    /// COMPLET du Suivi
     /// (définitions + compteurs), déjà fusionné avec les compteurs locaux persistés (voir
     /// `overlay_engine::watchlist`). Global comme `snapshot`, pas par fenêtre : le suivi est un
     /// suivi de compte, pas d'un personnage précis.
@@ -741,17 +741,9 @@ struct App {
     /// uploadées (`OverlayWindow::remote_icon_textures`), mais ne retélécharge jamais une icône
     /// qu'une AUTRE fenêtre a déjà demandée.
     remote_icons: RemoteIconStore,
-    /// Publié par le thread Auth (voir `spawn_auth_thread`) — pilote la fenêtre de connexion et
-    /// l'existence même des overlays de jeu (voir `sync_session_windows`).
-    auth_status: Arc<ArcSwap<AuthStatus>>,
-    /// Signale au thread Auth une commande (`AuthCommand`) : `Retry`/`CancelPairing` depuis la
-    /// fenêtre de connexion (`panels::login`), `Disconnect` depuis le bouton « Déconnecter » de
-    /// la fenêtre Options (voir `disconnect_account`) ou le menu de l'icône de zone de
-    /// notification.
-    auth_command_tx: mpsc::Sender<AuthCommand>,
     /// Avancement des chargements initiaux (catalogue, donjons, rattrapage du log — voir
-    /// `overlay_ui::startup`) : tant qu'il n'est pas complet, la fenêtre de connexion montre son
-    /// écran de chargement et rien d'autre n'existe (voir `sync_session_windows`).
+    /// `overlay_ui::startup`) : tant qu'il n'est pas complet, la Carte montre son écran de
+    /// chargement et rien d'autre n'existe (voir `sync_session_windows`).
     startup: Arc<StartupProgress>,
     /// État de la mise à jour automatique, publié par le thread de mise à jour
     /// (`background::spawn_update_thread`, 2026-09-15, `docs/plan-mise-a-jour.md` §7) — lu à
@@ -844,17 +836,6 @@ struct App {
     /// (`panels::recap::RecapView`). Elle remplace `started_at`, l'instant de lancement du
     /// processus dont la durée était dérivée le premier jour.
     recap_session: RecapSession,
-    /// **Le compte était-il lié au tick précédent ?** (2026-09-18, constat C5 de
-    /// `docs/analyse-rgpd.md` §3.5) — le seul rôle de ce drapeau est de reconnaître la TRANSITION
-    /// « connecté -> plus connecté », quelle qu'en soit l'origine : bouton de la section « Compte »,
-    /// entrée de la zone de notification, ou jeton refusé par le serveur. Le thread
-    /// d'authentification purge alors les données locales à tiers
-    /// (`local_data::Scope::OnDisconnect`), mais le récap de session appartient à cet hôte : sans ce
-    /// drapeau, l'objet en mémoire réécrirait `recap-session.json` trente secondes plus tard.
-    ///
-    /// Faux au démarrage : un lancement sans compte lié n'a rien à purger, et l'état de chargement
-    /// (`AuthStatus::Connecting`) ne compte pour aucune des deux valeurs.
-    account_was_connected: bool,
     /// **Où l'utilisateur a posé la bande Récap** (2026-09-17) — décalage du bloc depuis le coin
     /// de la zone cliente du jeu, `None` tant qu'il ne l'a pas déplacée (voir
     /// `overlay_ui::recap_placement` et `config::OverlayConfig::recap_position`).
@@ -923,28 +904,13 @@ struct App {
     menu_events: &'static tray_icon::menu::MenuEventReceiver,
     /// **Écran de mise à jour ouvert à la demande** (2026-09-18) — posé par l'entrée « Mise à
     /// jour » du menu de la zone de notification (voir `open_manual_update_window`), retiré par
-    /// « Fermer ». Tant qu'il vaut `true`, `sync_session_windows` garde la fenêtre de connexion
-    /// ouverte **même compte lié**, en mode mise à jour (`LoginState::manual_update`) : c'est le
-    /// seul endroit où cette fenêtre coexiste avec les overlays de jeu.
+    /// « Fermer ». Tant qu'il vaut `true`, `sync_session_windows` garde la Carte ouverte en mode
+    /// mise à jour (`LoginState::manual_update`), à côté des overlays de jeu.
     manual_update: bool,
-    /// **La Carte a été refermée par son bouton « Fermer »** (2026-09-22) — sans quoi
-    /// `sync_session_windows` la rouvrirait au tick suivant. L'overlay reste dans la zone de
-    /// notification, d'où l'entrée « Se connecter » le ramène.
-    login_dismissed: bool,
-    /// **La Carte est ouverte sur son écran de compte**, compte lié — l'entrée « Déconnecter » du
-    /// menu de la zone de notification, qui pose sa question par-dessus (2026-09-22). Même rôle
-    /// que [`Self::manual_update`] pour l'écran de mise à jour.
-    account_card: bool,
-    /// **Un appairage a été lancé depuis le dernier compte lié** (2026-09-27, demande
-    /// utilisateur) — posé dès que le compte passe par `AuthStatus::PairingStarted`, consommé
-    /// quand il aboutit. `sync_session_windows` pose alors [`Self::account_card`] : la Carte
-    /// reste ouverte sur l'écran « Connecté » au lieu de disparaître d'elle-même, et c'est
-    /// l'utilisateur qui la referme (« Fermer ») ou se déconnecte. Une fenêtre qui s'évanouit
-    /// à la validation du code ne dit ni que la connexion a réussi, ni où elle est passée.
-    ///
-    /// Un démarrage sur un jeton déjà enregistré ne passe jamais par l'appairage : la Carte y
-    /// cède toujours la place aux overlays sans rien demander.
-    pairing_seen: bool,
+    /// **La Carte est ouverte sur un volet** (« Paramètres » ou « À propos », ouverts depuis la
+    /// zone de notification) — même rôle que [`Self::manual_update`] pour l'écran de mise à jour.
+    /// Retiré par le « Retour » du volet (`close_card`).
+    card_open: bool,
     /// La fenêtre d'historique ouverte (`panels::history`) : son état et la base. `None` tant
     /// qu'elle est fermée — la base n'est ouverte que le temps de la fenêtre.
     history: Option<panels::history::HistoryHost>,
@@ -1073,8 +1039,6 @@ struct AppState {
     catalog: Arc<ArcSwap<CatalogIndex>>,
     dungeons: Arc<ArcSwap<DungeonIndex>>,
     remote_icons: RemoteIconStore,
-    auth_status: Arc<ArcSwap<AuthStatus>>,
-    auth_command_tx: mpsc::Sender<AuthCommand>,
     /// Voir `App::startup`.
     startup: Arc<StartupProgress>,
     /// Voir `App::update_status`, `App::update_command_tx`, `App::auto_update`.
@@ -1083,8 +1047,7 @@ struct AppState {
     auto_update: bool,
     /// Voir `App::verbose_log`.
     verbose_log: bool,
-    /// Conservé (pas seulement transmis au thread Auth) pour permettre à `force_refresh` de
-    /// redemander les réglages de compte à la volée — voir sa doc.
+    /// Le canal du thread Engine — les validations des Options et les rafraîchissements y passent.
     settings_tx: mpsc::Sender<EngineCommand>,
 }
 
@@ -1127,8 +1090,6 @@ impl App {
             catalog,
             dungeons,
             remote_icons,
-            auth_status,
-            auth_command_tx,
             startup,
             update_status,
             update_command_tx,
@@ -1174,8 +1135,6 @@ impl App {
             catalog,
             dungeons,
             remote_icons,
-            auth_status,
-            auth_command_tx,
             startup,
             update_status,
             update_command_tx,
@@ -1198,7 +1157,6 @@ impl App {
             turn_watch_last_tick: None,
             game_window: GameWindowTracker::new(),
             game_was_present: false,
-            account_was_connected: false,
             recap_session,
             recap_position,
             click_through_position,
@@ -1215,9 +1173,7 @@ impl App {
             tray: None,
             menu_events: MenuEvent::receiver(),
             manual_update: false,
-            login_dismissed: false,
-            account_card: false,
-            pairing_seen: false,
+            card_open: false,
             history: None,
             history_on_start: None,
             autotest: None,
@@ -1226,117 +1182,44 @@ impl App {
     }
 
     /// L'overlay est-il prêt à montrer ses panneaux de jeu ? — chargements initiaux terminés
-    /// (`startup`) ET compte lié. Tant que ce n'est pas le cas, seule la fenêtre de connexion
-    /// existe (voir `sync_session_windows`) ; `sync_windows` et `open_options_modal` s'y refusent.
+    /// (`startup`), mise à jour comprise. Tant que ce n'est pas le cas, seule la Carte existe (voir
+    /// `sync_session_windows`) ; `sync_windows` et `open_options_modal` s'y refusent. Aucun compte
+    /// n'entre en ligne de compte depuis le 2026-11-29.
     fn session_ready(&self) -> bool {
-        self.startup.is_complete() && self.auth_status.load().is_connected()
+        self.startup.is_complete()
     }
 
-    /// Fait converger les fenêtres sur l'état du démarrage et du compte (2026-09-14, §9.1 undecies
-    /// du plan) — trois situations, dans cet ordre :
+    /// Fait converger la Carte sur l'état du démarrage (2026-09-14, §9.1 undecies du plan ; sans
+    /// compte depuis le 2026-11-29) :
     ///
-    /// 1. **chargement** (un chargement initial pas fini, ou compte en cours de validation) : la
-    ///    fenêtre de connexion, seule, sur son écran de chargement — rouage centré, rien d'autre.
-    ///    Elle masque tout le démarrage : catalogue, référentiels, rattrapage de `wakfu.log`,
-    ///    vérification du jeton et récupération des réglages du compte ;
-    /// 2. **compte lié** (et tout chargé) : pas de fenêtre de connexion, `sync_windows` crée
-    ///    enfin les overlays de jeu, sauf juste après un appairage : la Carte
-    ///    reste alors sur l'écran « Connecté » jusqu'à « Fermer » (voir `pairing_seen`) ;
-    /// 3. **compte non lié** : la fenêtre de connexion, seule, sur son écran « Vous n'êtes pas
-    ///    connecté » (ou appairage, ou erreur).
+    /// 1. **chargement** (un chargement initial pas fini, ou une mise à jour qui bloque le
+    ///    démarrage) : la Carte, seule, sur son écran de chargement. Elle masque tout le
+    ///    démarrage : référentiel, rattrapage de `wakfu.log`, vérification et téléchargement
+    ///    d'une mise à jour ;
+    /// 2. **démarrage fini** : la Carte se retire et `sync_windows` crée les overlays de jeu —
+    ///    sauf si l'écran de mise à jour (`manual_update`) ou un volet (`card_open`) la retient.
     ///
-    /// Appelée à chaque tick d'`about_to_wait`, AVANT `sync_windows`. À la déconnexion, la fenêtre
-    /// Options tombe avec les overlays — sans passer par `close_options_modal`, d'où la reprise
-    /// explicite des raccourcis qu'elle avait suspendus. Ce qu'elle contenait appartient au compte
-    /// qu'on vient de quitter (c'est ce que sa confirmation annonce).
+    /// Appelée à chaque tick d'`about_to_wait`, AVANT `sync_windows`.
     fn sync_session_windows(&mut self, event_loop: &ActiveEventLoop) {
-        let auth = self.auth_status.load();
-        let loading = !self.startup.is_complete() || matches!(**auth, AuthStatus::Connecting);
-        let connected = !loading && auth.is_connected();
+        let loading = !self.startup.is_complete();
+        let wanted = loading || self.manual_update || self.card_open;
         let has_login = self.windows.values().any(|w| w.kind == OverlayKind::Login);
-        if matches!(**auth, AuthStatus::PairingStarted { .. }) {
-            self.pairing_seen = true;
-        }
-        // **Appairage abouti** : la Carte reste sur l'écran « Connecté » jusqu'à ce que
-        // l'utilisateur la ferme — voir `pairing_seen`.
-        let just_paired = connected && std::mem::take(&mut self.pairing_seen);
-        if just_paired {
-            self.account_card = true;
-            self.login_dismissed = false;
+        if wanted && !has_login {
+            self.create_login_window(event_loop);
+        } else if !wanted && has_login {
+            self.windows.retain(|_, w| w.kind != OverlayKind::Login);
             tracing::info!(
-                "[connexion] appairage abouti — la Carte reste ouverte sur l'écran du compte."
+                "[démarrage] chargements terminés — Carte fermée, overlays de jeu activés."
             );
         }
-        if connected {
-            // Seule exception à « compte lié = pas de fenêtre de connexion » : l'écran de mise à
-            // jour demandé depuis le menu de la zone de notification, qui vit alors à côté des
-            // overlays de jeu jusqu'à « Fermer » (voir `open_manual_update_window`).
-            if self.manual_update || self.account_card {
-                if !has_login {
-                    self.create_login_window(event_loop);
-                }
-            } else if has_login {
-                self.windows.retain(|_, w| w.kind != OverlayKind::Login);
-                tracing::info!(
-                    "[connexion] compte lié et chargements terminés — fenêtre de connexion fermée, overlays de jeu activés."
-                );
-            }
-            self.account_was_connected = true;
-            // L'utilisateur vient de valider le code dans son navigateur : la Carte repasse
-            // au premier plan, pour qu'il voie que c'est fait.
-            if just_paired {
-                if let Some(overlay) = self.windows.values().find(|w| w.kind == OverlayKind::Login)
-                {
-                    overlay.window.focus_window();
-                }
-            }
-        } else {
-            // **Transition « connecté -> plus connecté »** (voir `account_was_connected`) : le récap
-            // de session part avec le compte, sinon il serait réécrit juste après la purge du thread
-            // d'authentification (`local_data::Scope::OnDisconnect`).
-            if self.account_was_connected && !loading {
-                let snapshot = self.snapshot.load();
-                self.recap_session
-                    .purge(&snapshot.totals, std::time::SystemTime::now());
-            }
-            let had_options = self
-                .windows
-                .values()
-                .any(|w| w.kind == OverlayKind::Options);
-            let before = self.windows.len();
-            // La fenêtre d'historique ne dépend pas du compte : elle reste.
-            self.windows
-                .retain(|_, w| matches!(w.kind, OverlayKind::Login | OverlayKind::History));
-            if self.windows.len() != before {
-                if had_options {
-                    let _ = self.hotkeys.resume();
-                }
-                tracing::info!(
-                    "[connexion] aucun compte lié — {} fenêtre(s) de jeu fermée(s), retour à la fenêtre de connexion.",
-                    before - self.windows.len()
-                );
-            }
-            if !has_login && !self.login_dismissed {
-                self.create_login_window(event_loop);
-            }
-            // Le compte quitté est acté — mais jamais pendant le chargement, où `connected`
-            // est faux sans que personne ne se soit déconnecté (voir le champ).
-            if !loading {
-                self.account_was_connected = false;
-            }
-        }
-        // L'écran de chargement tombe (ou revient, sur « Se connecter »), l'écran de mise à jour
-        // s'ouvre ou se referme : la carte doit se redessiner tout de suite, pas au prochain
-        // événement venu d'ailleurs.
+        // L'écran de chargement tombe, l'écran de mise à jour s'ouvre ou se referme : la carte
+        // doit se redessiner tout de suite, pas au prochain événement venu d'ailleurs.
         let manual_update = self.manual_update;
         for overlay in self.windows.values_mut() {
             if let Some(state) = overlay.login_state.as_mut() {
                 if state.loading != loading {
                     state.loading = loading;
                     overlay.next_redraw_at = Some(std::time::Instant::now());
-                    if !loading {
-                        tracing::info!("[connexion] chargements terminés — écran de connexion.");
-                    }
                 }
                 if state.manual_update != manual_update {
                     state.manual_update = manual_update;
@@ -1563,10 +1446,9 @@ impl App {
             }
         } else {
             tracing::info!(">>> À propos (zone de notification) — fenêtre de l'overlay.");
-            self.login_dismissed = false;
-            self.account_card = true;
+            self.card_open = true;
             self.sync_session_windows(event_loop);
-            self.focus_card(panels::login::CardPanel::About, None);
+            self.focus_card(panels::login::CardPanel::About);
         }
     }
 
@@ -1917,7 +1799,6 @@ impl App {
             install_if_available: false,
         });
         // Sans attendre le prochain tick : la fenêtre doit apparaître au clic.
-        self.login_dismissed = false;
         self.sync_session_windows(event_loop);
         let floor = std::time::Instant::now() + panels::login::UPDATE_CHECK_FLOOR;
         if let Some(overlay) = self
@@ -1936,22 +1817,16 @@ impl App {
 
     /// **Entrée « Paramètres » du menu de la zone de notification** (2026-09-22) — elle ouvrait la
     /// fenêtre Options sur son onglet ; elle ouvre désormais la Carte sur son volet des
-    /// paramètres, et elle est **toujours active** : cinq de ses neuf sections se règlent sans
-    /// compte lié.
+    /// paramètres, et elle est **toujours active**.
     fn open_settings_card(&mut self, event_loop: &ActiveEventLoop) {
         tracing::info!(">>> Paramètres (zone de notification).");
-        self.login_dismissed = false;
-        self.account_card = true;
+        self.card_open = true;
         self.sync_session_windows(event_loop);
-        self.focus_card(panels::login::CardPanel::Settings, None);
+        self.focus_card(panels::login::CardPanel::Settings);
     }
 
-    /// Pose la Carte sur l'écran demandé et la met au premier plan.
-    fn focus_card(
-        &mut self,
-        panel: panels::login::CardPanel,
-        confirm: Option<panels::login::CardConfirm>,
-    ) {
+    /// Pose la Carte sur le volet demandé et la met au premier plan.
+    fn focus_card(&mut self, panel: panels::login::CardPanel) {
         if let Some(overlay) = self
             .windows
             .values_mut()
@@ -1960,23 +1835,24 @@ impl App {
             if let Some(state) = overlay.login_state.as_mut() {
                 state.panel = panel;
                 state.settings_inputs = None;
-                state.confirm = confirm;
             }
             overlay.window.focus_window();
         }
     }
 
-    /// « Fermer » d'un écran de compte de la Carte — voir [`Self::login_dismissed`].
-    fn close_login_window(&mut self) {
-        self.windows.retain(|_, w| w.kind != OverlayKind::Login);
-        self.manual_update = false;
-        self.account_card = false;
-        self.login_dismissed = true;
+    /// « Retour » d'un volet de la Carte : elle se referme, sauf si elle montre encore le
+    /// démarrage ou l'écran de mise à jour — elle revient alors à cet écran (voir
+    /// `sync_session_windows`).
+    fn close_card(&mut self) {
+        self.card_open = false;
+        if self.startup.is_complete() && !self.manual_update {
+            self.windows.retain(|_, w| w.kind != OverlayKind::Login);
+        }
     }
 
     /// « Fermer » / « Plus tard » de l'écran de mise à jour manuelle : on sort du mode manuel.
-    /// `sync_session_windows` referme alors la fenêtre si un compte est lié, ou la ramène à
-    /// l'écran de connexion sinon.
+    /// `sync_session_windows` referme alors la Carte, sauf si le démarrage ou un volet la
+    /// retient.
     fn close_manual_update_window(&mut self, event_loop: &ActiveEventLoop) {
         if !self.manual_update {
             return;
@@ -1986,9 +1862,7 @@ impl App {
         self.sync_session_windows(event_loop);
     }
 
-    /// Clics sur le menu de l'icône de zone de notification — voir `TrayMenu`. « Déconnecter »
-    /// agit tout de suite, sans la confirmation de la fenêtre Options : un menu contextuel ne
-    /// peut pas en ouvrir, et l'entrée est explicite.
+    /// Clics sur le menu de l'icône de zone de notification — voir `TrayMenu`.
     fn handle_tray_menu(&mut self, event_loop: &ActiveEventLoop) {
         while let Ok(event) = self.menu_events.try_recv() {
             let Some(tray) = &self.tray else {
@@ -2015,9 +1889,9 @@ impl App {
     /// tick d'`about_to_wait` (comme l'ancien `track_game_window` mono-fenêtre) — idempotent,
     /// rappelable sans risque.
     ///
-    /// **Compte non lié ⇒ aucun overlay de jeu** (2026-09-14) : cette méthode ne fait rien tant
-    /// qu'`auth_status` n'est pas `Connected` — la fenêtre de connexion est alors la seule
-    /// interface (voir `sync_session_windows`), et ne participe jamais à cette convergence.
+    /// **Démarrage pas fini ⇒ aucun overlay de jeu** (2026-09-14) : cette méthode ne fait rien
+    /// tant que [`Self::session_ready`] est faux — la Carte est alors la seule interface (voir
+    /// `sync_session_windows`), et ne participe jamais à cette convergence.
     fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
         if !self.session_ready() {
             return;
@@ -2970,33 +2844,9 @@ impl App {
         );
     }
 
-    /// Déconnexion volontaire du compte lié (lot L4, §7.2/§14 point 3 du plan) — jusqu'à son
-    /// introduction, la seule façon de révoquer une session native depuis l'overlay était d'aller
-    /// effacer le jeton à la main sur disque/dans le trousseau.
-    ///
-    /// **Déclenchée par le bouton « Déconnecter » de l'onglet « Paramètres »** (section « Compte »,
-    /// `OptionsModalAction::Disconnect`) depuis le 2026-09-13 ; c'était jusque-là un raccourci
-    /// global (`Ctrl+Alt+D`), retiré à la demande de l'utilisateur — voir `overlay_ui::shortcuts`.
-    /// Purement une commande envoyée au thread Auth (voir `spawn_auth_thread`)
-    /// : c'est LUI qui efface le jeton (trousseau + repli fichier) et notifie le thread Engine
-    /// (`EngineCommand::Disconnect`, roster et Suivi vidés) — jamais depuis ce thread (winit)
-    /// directement, même raison que `force_refresh` (l'accès trousseau/fichier ne doit jamais
-    /// bloquer le rendu). L'hôte voit ensuite `AuthStatus::Disconnected` et ferme tous les
-    /// overlays pour ne laisser que la fenêtre de connexion (`sync_session_windows`, 2026-09-14).
-    /// Sans effet si aucun compte n'est actuellement lié (voir `AuthCommand::Disconnect`, ignoré
-    /// par le thread Auth hors de l'état `Connected`) ; pendant un appairage en cours, vaut
-    /// annulation (voir `attempt_connect`). Pendant la validation d'un jeton (`Connecting`), le
-    /// thread Auth est occupé dans `attempt_connect` ; la déconnexion redeviendra
-    /// effective au prochain appui une fois cette tentative résolue.
-    fn disconnect_account(&mut self) {
-        let _ = self.auth_command_tx.send(AuthCommand::Disconnect);
-        tracing::info!(">>> Déconnexion du compte demandée (fenêtre Options).");
-    }
-
     /// **« Supprimer les données locales », confirmé** (2026-09-18, constat C5 de
     /// `docs/analyse-rgpd.md` §3.5) — depuis « Vos données » de l'onglet « À propos » de la
-    /// fenêtre Options (`OptionsModalAction::PurgeLocalData`) ou depuis la fenêtre de connexion
-    /// (`RenderOutcome::purge_local_data`, le seul chemin quand aucun compte n'est lié).
+    /// fenêtre Options (`OptionsModalAction::PurgeLocalData`).
     ///
     /// Efface tout ce que l'overlay a écrit sur cette machine, puis **arrête le programme** par le
     /// même chemin que « Fermer l'overlay » : c'est la seule façon de garantir qu'aucun thread ne
@@ -3547,13 +3397,10 @@ impl App {
         {
             return;
         }
-        // Compte non lié : la fenêtre de connexion est la seule interface (2026-09-14). Le
-        // raccourci global reste enregistré à ce moment-là, d'où cette garde — l'entrée de
-        // l'icône de zone de notification, elle, est déjà grisée (voir `sync_tray_menu`).
+        // Démarrage pas fini : la Carte est la seule interface (2026-09-14). Le raccourci global
+        // est déjà enregistré à ce moment-là, d'où cette garde.
         if !self.session_ready() {
-            tracing::info!(
-                "[options] aucun compte lié — la fenêtre Options n'est accessible qu'une fois connecté."
-            );
+            tracing::info!("[options] démarrage en cours — fenêtre Options pas encore accessible.");
             return;
         }
         // Sans ancre explicite (raccourci global, icône de zone de notification), la fenêtre de
@@ -3639,16 +3486,11 @@ impl App {
         overlay.window.focus_window();
         // **Le brouillon d'alertes est une COPIE du profil du compte**, prise à l'ouverture : les
         // gestes de l'onglet la modifient librement, et seul « Valider » la renvoie (§5.1 du plan).
-        // Sans compte lié, il n'y a ni liste à charger ni endroit où l'écrire — l'onglet le dit.
+        // Tant que le thread Engine ne l'a pas publié, l'onglet montre son rouage.
         let alerts_snapshot = self.alert_profile.load();
         let (alerts_draft, alerts_availability) = match alerts_snapshot.as_ref() {
             Some(profile) => (Some(profile.clone()), alerts_tab::AlertsAvailability::Ready),
-            None if matches!(**self.auth_status.load(), AuthStatus::Connected) => {
-                // Compte lié mais réglages pas encore revenus : c'est le seul cas où un rouage dit
-                // la vérité.
-                (None, alerts_tab::AlertsAvailability::Loading)
-            }
-            None => (None, alerts_tab::AlertsAvailability::NoAccount),
+            None => (None, alerts_tab::AlertsAvailability::Loading),
         };
         // **Le brouillon de chat**, même principe : une copie des recherches du compte, plus les
         // réglages locaux de la carte.
@@ -3661,29 +3503,18 @@ impl App {
                 }),
                 chat_tab::ChatAvailability::Ready,
             ),
-            None if matches!(**self.auth_status.load(), AuthStatus::Connected) => {
-                (None, chat_tab::ChatAvailability::Loading)
-            }
-            None => (None, chat_tab::ChatAvailability::NoAccount),
+            None => (None, chat_tab::ChatAvailability::Loading),
         };
         // **Le brouillon de suivi**, même principe que celui des alertes : une copie des entrées
         // du compte, prise ici, modifiée librement, et renvoyée seulement à « Valider ». Les
         // compteurs qu'elle porte sont indicatifs — la validation les recalcule depuis l'état
         // vivant du moteur (voir `WatchlistState::apply_definitions`).
+        // La liste est locale (`config.toml`) depuis le 2026-11-29 : rien à attendre.
         let suivi_snapshot = self.watchlist.load();
-        let (suivi_draft, suivi_availability) = if suivi_snapshot.is_empty()
-            && !matches!(**self.auth_status.load(), AuthStatus::Connected)
-        {
-            // Compte pas encore lié et rien en mémoire : les réglages sont en route. L'overlay ne
-            // s'adresse qu'à des utilisateurs connectés (décision du 2026-09-13), il n'y a donc pas
-            // d'état « sans compte » à peindre — seulement une attente.
-            (None, suivi_tab::SuiviAvailability::Loading)
-        } else {
-            (
-                Some(suivi_snapshot.as_ref().clone()),
-                suivi_tab::SuiviAvailability::Ready,
-            )
-        };
+        let (suivi_draft, suivi_availability) = (
+            Some(suivi_snapshot.as_ref().clone()),
+            suivi_tab::SuiviAvailability::Ready,
+        );
 
         // **Les groupes d'éléments suivis** (2026-09-30) — voir `suivi_groups::open_draft`.
         let (suivi_groups, suivi_groups_initial) = suivi_groups::open_draft(
@@ -3731,14 +3562,8 @@ impl App {
             // Même règle pour les raccourcis : le brouillon part des combinaisons ACTIVES.
             shortcuts: self.hotkeys.bindings().clone(),
             raccourcis: Default::default(),
-            // Le bouton « Déconnecter » de la section « Compte » n'a de sens que sur un compte
-            // lié — l'hôte est seul à connaître `AuthStatus` (voir `spawn_auth_thread`).
-            account_connected: matches!(**self.auth_status.load(), AuthStatus::Connected),
-            // L'avis « session conservée en clair » de la section « Compte » (constat C7).
-            token_on_disk: overlay_sync::token_store::token_file_in_use(),
-            pending_disconnect: false,
-            // « Supprimer les données locales » : jamais en cours à l'ouverture, comme les cinq
-            // autres confirmations de cette fenêtre.
+            // « Supprimer les données locales » : jamais en cours à l'ouverture, comme les autres
+            // confirmations de cette fenêtre.
             pending_purge: false,
             personnages: PersonnagesTabState {
                 // Le compte affiché à l'ouverture est le principal, celui que tout roster a.
@@ -4871,9 +4696,6 @@ enum PostRedraw {
     /// Ce que « Valider » emporte de l'onglet « Paramètres » — voir
     /// `options_modal::OptionsCommit`.
     ValidateOptions(options_modal::OptionsCommit),
-    /// Bouton « Déconnecter » de la section « Compte », **après confirmation** (voir
-    /// `panels::options_modal`) — efface la session et referme la fenêtre.
-    DisconnectAccount,
     /// Résoudre les ingrédients de cet objet pour la fenêtre de recette de l'onglet « Suivi ».
     ResolveRecipe(i64),
     /// « Recherche de mise à jour » (section « Mise à jour » de l'onglet « Paramètres ») :
@@ -4895,10 +4717,8 @@ enum PostRedraw {
     ApplyCardSettings(Box<panels::login::CardSettings>),
     /// Un bouton d'essai du son du volet « Paramètres » de la Carte.
     TestCardSound(panels::login::CardSound),
-    /// « Fermer » d'un écran de compte de la Carte : la fenêtre se referme sans rien engager.
+    /// « Retour » d'un volet de la Carte — voir `App::close_card`.
     CloseCard,
-    /// « Déconnecter » **confirmé** dans la boîte de la Carte.
-    DisconnectFromCard,
     /// « Réessayer » de l'écran « Mise à jour requise » de la fenêtre de connexion : nouvelle
     /// vérification, avec installation.
     RetryUpdate,
@@ -5088,7 +4908,6 @@ impl App {
         }
         let catalog = self.catalog.load();
         let game_servers = self.game_servers.load();
-        let auth_status = self.auth_status.load();
         // La modale Options force sa propre interactivité (voir `App::
         // open_options_modal`) — jamais assujettie à `self.interactive` (mode
         // clic-traversant global de Combat/Suivi), sans quoi elle deviendrait elle-même
@@ -5219,8 +5038,6 @@ impl App {
                 catalog: &catalog,
                 remote_icons: &self.remote_icons,
                 remote_icon_textures: &mut overlay.remote_icon_textures,
-                auth_status: &auth_status,
-                auth_command_tx: &self.auth_command_tx,
                 interactive,
                 shortcuts: self.hotkeys.bindings(),
                 now,
@@ -5647,9 +5464,6 @@ impl App {
             if outcome.close_update {
                 post_redraw = PostRedraw::CloseManualUpdate;
             }
-            if outcome.purge_local_data {
-                post_redraw = PostRedraw::PurgeLocalData;
-            }
             // **Le volet « Paramètres » de la Carte** (2026-09-22) — il n'y a rien à valider :
             // chaque geste arrive ici et part directement dans la configuration.
             if outcome.settings_changed {
@@ -5665,9 +5479,6 @@ impl App {
             }
             if outcome.close_login_window {
                 post_redraw = PostRedraw::CloseCard;
-            }
-            if outcome.disconnect_account {
-                post_redraw = PostRedraw::DisconnectFromCard;
             }
         }
         // Fermeture au clic (carte ou croix, voir `panels::watchlist::toast_card`) — seul
@@ -5813,7 +5624,6 @@ impl App {
             OptionsModalAction::TestTurnSound(volume) => {
                 alert_sound::play(alert_sound::Sound::Turn, volume)
             }
-            OptionsModalAction::Disconnect => post_redraw = PostRedraw::DisconnectAccount,
             OptionsModalAction::Validate(commit) => {
                 post_redraw = PostRedraw::ValidateOptions(commit)
             }
@@ -5869,14 +5679,6 @@ impl App {
             PostRedraw::ToggleCombatCollapsed => self.toggle_combat_collapsed(),
             PostRedraw::ToggleInteractive => self.toggle_interactive(),
             PostRedraw::Whisper(author) => self.whisper_from_toast(&author),
-            // La déconnexion referme la fenêtre : l'overlay revient à son écran de connexion, et
-            // ce qu'on y réglait (liste suivie, alertes) appartient au compte qu'on vient de
-            // quitter. Ce qui n'a pas été validé est donc abandonné — c'est ce que la confirmation
-            // annonce avant le clic.
-            PostRedraw::DisconnectAccount => {
-                self.disconnect_account();
-                self.close_options_modal(id, "Déconnexion");
-            }
             PostRedraw::BrowseOptions => self.start_file_dialog(),
             PostRedraw::ValidateOptions(commit) => self.validate_and_commit_options(id, commit),
             PostRedraw::ResolveRecipe(item_id) => self.start_recipe_resolution(id, item_id),
@@ -5942,12 +5744,8 @@ impl App {
                 panels::login::CardSound::Chat => alert_sound::play_chat_alert(),
             },
             PostRedraw::CloseCard => {
-                tracing::info!(">>> Carte fermée par son bouton « Fermer ».");
-                self.close_login_window();
-            }
-            PostRedraw::DisconnectFromCard => {
-                tracing::info!(">>> Déconnexion du compte demandée (Carte).");
-                self.disconnect_account();
+                tracing::info!(">>> Volet de la Carte refermé par « Retour ».");
+                self.close_card();
             }
         }
     }
@@ -5987,12 +5785,9 @@ impl ApplicationHandler<UserEvent> for App {
                 "{} pour basculer interactif / clic-traversant. \
                  {} pour forcer un rafraîchissement (overlay bloqué/mal \
                  positionné, ou Suivi resté vide). {} pour la fenêtre Options — \
-                 son onglet « Raccourcis » personnalise tout ceci, sa \
-                 section « Compte » déconnecte le compte lié, et son bouton \
-                 « Fermer l'overlay » quitte (comme la zone de notification, \
-                 ou Ctrl+C dans ce terminal). Un compte est obligatoire : la \
-                 fenêtre de connexion reste seule à l'écran tant qu'aucun \
-                 n'est lié.",
+                 son onglet « Raccourcis » personnalise tout ceci, et son \
+                 bouton « Fermer l'overlay » quitte (comme la zone de \
+                 notification, ou Ctrl+C dans ce terminal).",
                 bindings.label(ShortcutAction::Toggle),
                 bindings.label(ShortcutAction::Refresh),
                 bindings.label(ShortcutAction::Options),
@@ -6003,14 +5798,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            // Les deux variantes ont le même effet ici : un nouvel état est disponible (snapshot
-            // de combat, ou statut de connexion au compte), toutes les fenêtres doivent redessiner
-            // pour le refléter (le statut de connexion pilote la fenêtre de connexion — et, au
-            // prochain tick, quelles fenêtres existent, voir `sync_session_windows`).
-            UserEvent::NewSnapshot
-            | UserEvent::AuthStatusChanged
-            | UserEvent::StartupProgress
-            | UserEvent::UpdateProgress => {
+            // Ces variantes ont le même effet ici : un nouvel état est disponible (snapshot de
+            // combat, avancement du démarrage ou de la mise à jour), toutes les fenêtres doivent
+            // redessiner pour le refléter.
+            UserEvent::NewSnapshot | UserEvent::StartupProgress | UserEvent::UpdateProgress => {
                 for overlay in self.windows.values_mut() {
                     overlay.next_redraw_at = Some(std::time::Instant::now());
                 }
@@ -6489,10 +6280,6 @@ fn resolve_path(config: &config::OverlayConfig, cli_arg: Option<PathBuf>) -> Pat
 }
 
 fn main() {
-    // Avant TOUTE écriture sur le disque : `local_data::has_user_data` compare la date de
-    // `config.toml` à cet instant pour distinguer une installation déjà utilisée d'une première
-    // ouverture, et ce fichier est écrit par le démarrage en cours.
-    build_info::mark_process_start();
     // En tout premier, avant la moindre ligne de journal : sans console propre (sous-système
     // `windows`, voir l'attribut en tête de fichier), les couches console de `logging` n'ont un
     // destinataire que si le terminal qui nous a lancés nous prête le sien.
@@ -6619,7 +6406,6 @@ fn main() {
     let roster: overlay_ui::engine_thread::SharedRoster = Arc::new(ArcSwap::from_pointee(None));
     let catalog = Arc::new(ArcSwap::from_pointee(CatalogIndex::default()));
     let dungeons = Arc::new(ArcSwap::from_pointee(DungeonIndex::default()));
-    let auth_status = Arc::new(ArcSwap::from_pointee(AuthStatus::Connecting));
     let startup = Arc::new(StartupProgress::new());
     let update_status = Arc::new(ArcSwap::from_pointee(UpdateStatus::Idle));
 
@@ -6628,17 +6414,18 @@ fn main() {
         .expect("création de l'event loop");
     let proxy = event_loop.create_proxy();
     let (settings_tx, settings_rx) = mpsc::channel();
-    let (auth_command_tx, auth_command_rx) = mpsc::channel();
-    // Essai automatique : ni compte, ni mise à jour, ni moteur — seul le
+    // Essai automatique : ni session, ni mise à jour, ni moteur — seul le
     // référentiel (les noms d'objets de l'historique) démarre.
     let full_session = !standalone;
+    // **Une session d'une version antérieure** (2026-11-29) : l'ingestion attend la recopie des
+    // réglages du compte si `local-settings.json` n'existe pas encore — voir
+    // `EngineHandles::await_account_settings`. Lu AVANT de lancer le thread qui finit la session.
+    let await_account_settings = full_session
+        && !overlay_engine::local_settings::default_path().exists()
+        && overlay_ui::background::legacy_session_pending();
     if full_session {
-        spawn_auth_thread(
-            settings_tx.clone(),
-            Arc::clone(&auth_status),
-            auth_command_rx,
-            proxy.clone(),
-        );
+        overlay_ui::history_recovery::connect_engine(settings_tx.clone());
+        spawn_legacy_session_thread(settings_tx.clone());
     }
     spawn_referentiel_thread(
         Arc::clone(&catalog),
@@ -6693,6 +6480,7 @@ fn main() {
                 dungeons: Arc::clone(&dungeons),
                 startup: Arc::clone(&startup),
                 history: spawn_history_thread(Arc::clone(&catalog), Arc::clone(&dungeons)),
+                await_account_settings,
             },
             proxy,
             settings_rx,
@@ -6762,8 +6550,6 @@ fn main() {
         catalog,
         dungeons,
         remote_icons,
-        auth_status,
-        auth_command_tx,
         startup,
         update_status,
         update_command_tx,
