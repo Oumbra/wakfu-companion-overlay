@@ -16,6 +16,9 @@ pub mod log_time;
 pub mod model;
 pub mod monster_family;
 pub mod profile;
+pub mod quest_lines;
+pub mod quest_progress;
+pub mod quests;
 pub mod quickjs_engine;
 pub mod recipe;
 pub mod referentiel;
@@ -35,11 +38,11 @@ pub use chat_alert::{
 };
 pub use dungeon::{DungeonEntry, DungeonIndex, WakfuDungeonType};
 pub use history::{
-    fight_signature, pact_extraction_signature, purchase_signature, trade_signature,
-    FightLootPayload, FightParticipantPayload, FightPayload, FightSide, FightSpellPayload,
-    HistoryEventKind, HistoryPayload, PactExtractionItemPayload, PactExtractionPayload,
-    PurchasePayload, SyncEvent, TradeDirection, TradeItemPayload, TradePayload,
-    HDV_KAMAS_SALE_ITEM,
+    fight_signature, pact_extraction_signature, purchase_signature, quest_event, quest_signature,
+    trade_signature, FightLootPayload, FightParticipantPayload, FightPayload, FightSide,
+    FightSpellPayload, HistoryEventKind, HistoryPayload, PactExtractionItemPayload,
+    PactExtractionPayload, PurchasePayload, QuestPayload, SyncEvent, TradeDirection,
+    TradeItemPayload, TradePayload, HDV_KAMAS_SALE_ITEM,
 };
 pub use model::{
     ChatChannel, ClientLifecycleEvent, DamageElement, FightResult, LogEntry, TradeItem, TradeSide,
@@ -50,6 +53,12 @@ pub use profile::{
     DEFAULT_ALERT_DURATION_SECONDS, DEFAULT_SOUND_ITEM_NAMES, MAX_ALERT_DURATION_SECONDS,
     MIN_ALERT_DURATION_SECONDS,
 };
+pub use quest_lines::QuestBurst;
+pub use quest_progress::{
+    attribute as attribute_quest_success, period_start as quest_period_start, Attribution,
+    PendingSuccess, QuestReset, QuestTracking, TrackedQuest,
+};
+pub use quests::{QuestEntry, QuestIcon, QuestIndex, QuestKind};
 pub use quickjs_engine::{EngineError, LogParserEngine};
 pub use recipe::{flatten_for_tracking, resolve_recipe, RecipeIngredient};
 pub use roster::{Gender, Roster, RosterAccount, RosterCharacter, RosterIndex};

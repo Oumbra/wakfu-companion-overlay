@@ -328,35 +328,46 @@ fn strip_white_outline(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
-/// Niveau de réduction le plus fin à garder pour afficher `size` (px) dans `target` (px), image
-/// contenue : chaque niveau divise par deux, le GPU (bilinéaire, sans mipmaps chez egui-wgpu)
-/// ne réduit plus ensuite que d'un facteur inférieur à deux.
-fn reduction_level(size: [u32; 2], target: egui::Vec2) -> u32 {
-    if target.x <= 0.0 || target.y <= 0.0 {
-        return 0;
+/// Taille, en pixels, à laquelle réduire une image de `size` px pour l'afficher contenue dans
+/// `target` px — `None` quand elle est déjà assez proche (ou plus petite) pour que le GPU s'en
+/// charge sans créneler.
+///
+/// **Taille exacte, en une passe** (2026-11-30) : jusque-là l'image était réduite par moitiés
+/// (`2^n`), puis le GPU — bilinéaire, sans mipmaps chez egui-wgpu — finissait d'un facteur
+/// inférieur à deux, ce qui laissait encore un léger crénelage. Réduite directement à la taille
+/// où elle est peinte, elle n'est plus du tout rééchantillonnée par le GPU.
+pub(crate) fn fit_size(size: [u32; 2], target: egui::Vec2) -> Option<[u32; 2]> {
+    if target.x <= 0.0 || target.y <= 0.0 || size[0] == 0 || size[1] == 0 {
+        return None;
     }
-    let ratio = (size[0] as f32 / target.x).max(size[1] as f32 / target.y);
-    if ratio < 2.0 {
-        0
-    } else {
-        (ratio.log2().floor() as u32).min(6)
+    let scale = (target.x / size[0] as f32).min(target.y / size[1] as f32);
+    // Moins de 15 % de réduction : l'échantillonnage bilinéaire reste propre.
+    if scale > 0.87 {
+        return None;
     }
+    Some([
+        ((size[0] as f32 * scale).round() as u32).max(1),
+        ((size[1] as f32 * scale).round() as u32).max(1),
+    ])
 }
 
-/// L'image réduite de `2^level`, filtrée (Catmull-Rom) en alpha prémultiplié — sans quoi les
-/// pixels transparents déteindraient en halo sur les bords.
-fn downscaled(decoded: &DecodedIcon, level: u32) -> egui::ColorImage {
-    let (w, h) = (
-        (decoded.width >> level).max(1),
-        (decoded.height >> level).max(1),
-    );
-    let mut source = image::Rgba32FImage::new(decoded.width, decoded.height);
-    for (pixel, rgba) in source.pixels_mut().zip(decoded.rgba.as_chunks::<4>().0) {
+/// `rgba` (non prémultiplié, `width` × `height`) réduit à `to`, filtré (Lanczos) en alpha
+/// prémultiplié — sans quoi les pixels transparents déteindraient en halo sur les bords.
+/// Partagé avec les portraits de classe (`crate::portraits`).
+pub(crate) fn resize_premultiplied(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    to: [u32; 2],
+) -> egui::ColorImage {
+    let [w, h] = to;
+    let mut source = image::Rgba32FImage::new(width, height);
+    for (pixel, rgba) in source.pixels_mut().zip(rgba.as_chunks::<4>().0) {
         let alpha = f32::from(rgba[3]) / 255.0;
         let channel = |c: u8| f32::from(c) / 255.0 * alpha;
         *pixel = image::Rgba([channel(rgba[0]), channel(rgba[1]), channel(rgba[2]), alpha]);
     }
-    let small = image::imageops::resize(&source, w, h, image::imageops::FilterType::CatmullRom);
+    let small = image::imageops::resize(&source, w, h, image::imageops::FilterType::Lanczos3);
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for pixel in small.pixels() {
         let alpha = pixel[3].clamp(0.0, 1.0);
@@ -366,13 +377,17 @@ fn downscaled(decoded: &DecodedIcon, level: u32) -> egui::ColorImage {
     egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &out)
 }
 
+fn downscaled(decoded: &DecodedIcon, to: [u32; 2]) -> egui::ColorImage {
+    resize_premultiplied(&decoded.rgba, decoded.width, decoded.height, to)
+}
+
 /// Cache PAR FENÊTRE des textures déjà uploadées — voir la doc de module. Un champ de plus sur
 /// `OverlayWindow`, comme `portraits`/`icons`.
 #[derive(Default)]
 pub struct RemoteIconTextures {
     uploaded: HashMap<IconKey, egui::TextureHandle>,
-    /// Les versions réduites (niveau ≥ 1) — voir [`Self::resolve_fit`].
-    reduced: HashMap<(IconKey, u32), egui::TextureHandle>,
+    /// Les versions réduites, par taille en pixels — voir [`Self::resolve_fit`].
+    reduced: HashMap<(IconKey, [u32; 2]), egui::TextureHandle>,
 }
 
 impl RemoteIconTextures {
@@ -418,19 +433,21 @@ impl RemoteIconTextures {
     ) -> Option<egui::TextureHandle> {
         let key = key_of(icon);
         let decoded = store.decoded_or_request(icon, ctx.cumulative_pass_nr())?;
-        let level = reduction_level([decoded.width, decoded.height], target);
-        if level == 0 {
+        let Some(size) = fit_size([decoded.width, decoded.height], target) else {
             return self.resolve(ctx, store, icon);
-        }
-        if let Some(handle) = self.reduced.get(&(key.clone(), level)) {
+        };
+        if let Some(handle) = self.reduced.get(&(key.clone(), size)) {
             return Some(handle.clone());
         }
         let handle = ctx.load_texture(
-            format!("remote-icon-{:?}-{}-{level}", icon.kind, icon.gfx_id),
-            downscaled(&decoded, level),
+            format!(
+                "remote-icon-{:?}-{}-{}x{}",
+                icon.kind, icon.gfx_id, size[0], size[1]
+            ),
+            downscaled(&decoded, size),
             egui::TextureOptions::LINEAR,
         );
-        self.reduced.insert((key, level), handle.clone());
+        self.reduced.insert((key, size), handle.clone());
         Some(handle)
     }
 }
@@ -440,12 +457,15 @@ mod quality_tests {
     use super::*;
 
     #[test]
-    fn niveau_de_reduction() {
-        // 391 × 194 dans 72 × 36 : rapport 5,4 -> deux réductions (97 × 48), puis le GPU.
-        assert_eq!(reduction_level([391, 194], egui::vec2(72.0, 36.0)), 2);
-        assert_eq!(reduction_level([200, 200], egui::vec2(36.0, 36.0)), 2);
-        assert_eq!(reduction_level([32, 32], egui::vec2(36.0, 36.0)), 0);
-        assert_eq!(reduction_level([391, 194], egui::vec2(300.0, 150.0)), 0);
+    fn taille_de_reduction() {
+        // Réduite à la taille exacte où elle est peinte, proportions gardées.
+        assert_eq!(fit_size([391, 194], egui::vec2(72.0, 36.0)), Some([72, 36]));
+        assert_eq!(fit_size([200, 200], egui::vec2(28.0, 28.0)), Some([28, 28]));
+        assert_eq!(fit_size([48, 48], egui::vec2(28.0, 28.0)), Some([28, 28]));
+        // Déjà à sa taille, plus petite, ou presque : le GPU s'en charge.
+        assert_eq!(fit_size([32, 32], egui::vec2(36.0, 36.0)), None);
+        assert_eq!(fit_size([30, 30], egui::vec2(28.0, 28.0)), None);
+        assert_eq!(fit_size([391, 194], egui::vec2(400.0, 200.0)), None);
     }
 
     /// Le trait blanc du bord part, le blanc au cœur de l'image reste.
@@ -497,7 +517,7 @@ mod quality_tests {
                 height: 8,
                 rgba,
             },
-            1,
+            [4, 4],
         );
         assert_eq!(image.size, [4, 4]);
         for pixel in &image.pixels {

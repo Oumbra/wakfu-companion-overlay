@@ -175,6 +175,7 @@ fn harness_scaled(hote: Rc<Hote>, on_right: bool, scale: i64) -> Harness<'static
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
         hote.metric.set(combat_metric);

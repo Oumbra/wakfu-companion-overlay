@@ -148,6 +148,7 @@ fn harness_for(fight: FightSnapshot) -> Harness<'static> {
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     })

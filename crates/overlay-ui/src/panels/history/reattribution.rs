@@ -464,14 +464,21 @@ fn candidate_list<'a>(
                     egui::pos2(row.left() + 9.0 + 11.0, row.center().y),
                     egui::vec2(22.0, 22.0),
                 );
-                let portrait = candidate
-                    .class_name
-                    .as_deref()
-                    .filter(|_| candidate.is_ally)
-                    .zip(ctx.portraits)
-                    .and_then(|(class, atlas)| atlas.texture(class, candidate.gender, false));
-                if let Some(texture) = portrait {
-                    painter.image(texture.id(), icon, full_uv(), Color32::WHITE);
+                let class = if candidate.is_ally {
+                    super::ally_class(
+                        ctx,
+                        &candidate.name,
+                        candidate.class_name.as_deref(),
+                        candidate.gender,
+                    )
+                } else {
+                    None
+                };
+                let painted = class.is_some_and(|class| {
+                    super::paint_portrait(ui, &painter, icon, class, false, ctx)
+                });
+                if painted {
+                    // Portrait de classe peint.
                 } else if let Some(monster) = ctx
                     .catalog
                     .find_monster_icon(&candidate.name, candidate.monster_id)

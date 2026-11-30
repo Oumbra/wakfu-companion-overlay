@@ -474,6 +474,9 @@ pub struct EngineHandles {
     /// Vers le thread Historique (`background::spawn_history_thread`) : chaque lot d'événements
     /// d'historique y part — sans condition de compte, l'historique local est celui du poste.
     pub history: mpsc::Sender<Vec<overlay_engine::SyncEvent>>,
+    /// Les rafales de réussites de quêtes (2026-11-30) — l'hôte les attribue
+    /// (`quest_host::QuestHost::apply_burst`), sondé à chaque tick comme `completions`.
+    pub quests: mpsc::Sender<overlay_engine::QuestBurst>,
     /// **L'ingestion attend la recopie des réglages du compte** — vrai seulement au premier
     /// lancement d'une version sans connexion persistante sur un poste qui avait un compte lié :
     /// une session est restée dans le trousseau et `local-settings.json` n'existe pas encore
@@ -540,6 +543,7 @@ pub fn spawn_engine_thread(
         roster: roster_out,
         roster_draft: roster_draft_out,
         history: history_tx,
+        quests: quests_tx,
         await_account_settings,
     } = handles;
     thread::Builder::new()
@@ -1052,6 +1056,9 @@ pub fn spawn_engine_thread(
                 let sync_events = engine.drain_sync_events();
                 if !sync_events.is_empty() {
                     let _ = history_tx.send(sync_events);
+                }
+                for burst in engine.drain_quest_bursts() {
+                    let _ = quests_tx.send(burst);
                 }
                 // **Toujours drainé, même Suivi coupé** : laisser les alertes
                 // s'accumuler dans le moteur les ferait toutes sortir d'un coup à la

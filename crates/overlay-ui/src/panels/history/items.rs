@@ -111,7 +111,8 @@ pub fn list_header(
     order: &mut SortOrder,
     placeholder: &str,
     log_name: &str,
-) {
+    any_open: Option<bool>,
+) -> bool {
     let sort = super::switch(order)
         .slot(SortOrder::Newest, "Plus récent en premier")
         .icon(DsIcon::ArrowUp)
@@ -119,16 +120,46 @@ pub fn list_header(
         .icon(DsIcon::ArrowDown)
         .log_name(format!("{log_name}.tri"));
     let sort_width = sort.desired_size().x;
+    let mut clicked = false;
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
+        let toggle_width = if any_open.is_some() {
+            super::CONTROL_HEIGHT + gap
+        } else {
+            0.0
+        };
         ui.add(
             super::search_field(query, placeholder)
-                .width(zones.inner.width() - sort_width - gap)
+                .width(zones.inner.width() - sort_width - gap - toggle_width)
                 .log_name(format!("{log_name}.recherche")),
         );
         ui.add(sort);
+        if let Some(any_open) = any_open {
+            clicked = toggle_all_button(ui, any_open, &format!("{log_name}.tout"));
+        }
     });
     ui.add_space(8.0);
+    clicked
+}
+
+/// Le bouton « Tout replier » / « Tout déplier » aux deux chevrons (`fight-group-controls` du
+/// site), partagé par les onglets Combats, Achats, Échanges et Pactes. Rend `true` au clic.
+pub(crate) fn toggle_all_button(ui: &mut Ui, any_open: bool, log_name: &str) -> bool {
+    ui.add(
+        design::icon_button(if any_open {
+            DsIcon::ChevronsCollapse
+        } else {
+            DsIcon::ChevronsExpand
+        })
+        .size(super::CONTROL_HEIGHT)
+        .tooltip(if any_open {
+            "Tout replier"
+        } else {
+            "Tout déplier"
+        })
+        .log_name(log_name),
+    )
+    .clicked()
 }
 
 /// Ce qu'un en-tête de jour montre à droite.
@@ -144,6 +175,19 @@ pub enum DayTail<'a> {
 /// En-tête de jour cliquable : date à gauche, total ou nombre et chevron à droite. Rend `true`
 /// au clic.
 pub fn day_header(ui: &mut Ui, width: f32, day: &str, tail: DayTail<'_>, open: bool) -> bool {
+    noted_day_header(ui, width, day, "", tail, open)
+}
+
+/// [`day_header`] avec une note grisée juste après le libellé (« 4 personnage(s) »), dans le
+/// style du nombre d'un en-tête de section du Récap.
+pub fn noted_day_header(
+    ui: &mut Ui,
+    width: f32,
+    day: &str,
+    note: &str,
+    tail: DayTail<'_>,
+    open: bool,
+) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, DAY_HEADER_HEIGHT), Sense::click());
     let painter = ui.painter_at(rect);
@@ -154,13 +198,22 @@ pub fn day_header(ui: &mut Ui, width: f32, day: &str, tail: DayTail<'_>, open: b
     };
     painter.rect_filled(rect, 4.0, fill);
     let font = text::label_strong_font(ui.ctx(), FONT_SIZE + 1.0);
-    painter.text(
+    let label = painter.text(
         rect.left_center() + egui::vec2(10.0, 0.0),
         Align2::LEFT_CENTER,
         day,
         font.clone(),
         tokens::TEXT_GOLD,
     );
+    if !note.is_empty() {
+        painter.text(
+            egui::pos2(label.right() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            note,
+            text::label_font(ui.ctx(), 13.0),
+            tokens::OVERLAY_TEXT_MUTED,
+        );
+    }
     let tail_right = egui::pos2(rect.right() - 34.0, rect.center().y);
     match tail {
         DayTail::Kamas(total) => {

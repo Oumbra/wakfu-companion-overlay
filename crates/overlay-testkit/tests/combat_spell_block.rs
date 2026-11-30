@@ -346,6 +346,7 @@ fn bloc_de_sorts_selection_par_le_cadre() {
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     });
@@ -531,6 +532,7 @@ fn bloc_de_sorts_coupe_par_les_options() {
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     });

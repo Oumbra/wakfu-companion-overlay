@@ -81,6 +81,8 @@ jobs:
   regenerer:
     # Épinglé, comme tous les jobs de `ci.yml` : voir la doc de `runs-on` là-bas.
     runs-on: ubuntu-24.04
+    # ~6 min d'habitude : un job bloqué échoue au bout de 45 min, pas 6 h.
+    timeout-minutes: 45
 
     # **MÊME image, MÊME digest que le job `test-linux` de `.github/workflows/ci.yml`.** C'est la
     # condition de tout : régénérer sous une autre image produirait des références que le gate
@@ -134,8 +136,33 @@ jobs:
       - name: dépôt de confiance (conteneur)
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      # Index et `.deb` de l'instantané Ubuntu, gardés en cache : l'instantané est daté donc
+      # immuable, et `snapshot.ubuntu.com` en panne (503, puis débit si lent que l'étape dépassait
+      # 15 min) a bloqué CI et release le 2026-11-30. Clé = hash du script, qui porte la date de
+      # l'instantané : changer d'instantané invalide le cache. Restauration et sauvegarde séparées :
+      # le cache est sauvé dès l'installation réussie, même si un test échoue plus loin.
+      - name: cache des paquets de l'instantané Ubuntu (restauration)
+        id: apt-snapshot
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/wakfu-apt-snapshot
+          key: apt-snapshot-${{ hashFiles('scripts/setup-render-env.sh') }}
       - name: environnement de rendu épinglé (Mesa/lavapipe, instantané daté — voir le script)
+        # 30 s d'habitude. Le 2026-11-30, `snapshot.ubuntu.com` en panne (503) a tenu cette étape
+        # plus de 20 min, réessais APT compris : au-delà de 30 min, échouer vite plutôt que bloquer
+        # un runner jusqu'au délai par défaut de GitHub (6 h).
+        # Cache vide uniquement : avec le cache, l'installation se fait hors ligne en quelques
+        # secondes.
+        timeout-minutes: 30
+        env:
+          WAKFU_APT_CACHE_DIR: /var/cache/wakfu-apt-snapshot
         run: bash scripts/setup-render-env.sh
+      - name: cache des paquets de l'instantané Ubuntu (sauvegarde)
+        if: steps.apt-snapshot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/wakfu-apt-snapshot
+          key: ${{ steps.apt-snapshot.outputs.cache-primary-key }}
 
       - name: Toolchain Rust (version épinglée par rust-toolchain.toml)
         run: |

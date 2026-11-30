@@ -25,6 +25,8 @@ pub mod login;
 pub mod notifications;
 pub mod options_modal;
 pub mod personnages_tab;
+pub mod quest_overlay;
+pub mod quetes_tab;
 pub mod raccourcis_tab;
 pub mod recap;
 pub mod recipe_dialog;

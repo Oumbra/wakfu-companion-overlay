@@ -5,8 +5,9 @@
 //!
 //! **Un jeton par déploiement** (2026-09-21). Un jeton natif n'est valable que pour le
 //! déploiement qui l'a émis (sa ligne de session vit dans SA base) ; un poste peut faire tourner un
-//! exe de release (prod) et un exe de preview (dev) — voir `build.rs`. Jusque-là ils partageaient
-//! le même emplacement et s'écrasaient mutuellement, d'où le 401 en boucle décrit dans `build.rs`.
+//! exe de release (prod) et un exe de preview (dev, jusqu'au 2026-11-29 — tous les profils visent
+//! la prod depuis, voir `client::DEFAULT_BASE_URL`). Jusque-là ils partageaient
+//! le même emplacement et s'écrasaient mutuellement, d'où un 401 en boucle.
 //! L'emplacement est désormais dérivé de `client::base_url()` ([`slot`]) : la prod garde les noms
 //! historiques (`native-session`, aucune migration pour les sessions existantes), tout autre
 //! déploiement suffixe l'hôte (`native-session@claude-dev.wakfu-companion.com`). C'est aussi ce
@@ -282,7 +283,8 @@ pub fn clear_token() {
 /// trousseau posée par un autre exe (preview contre dev, release contre prod) survivrait à
 /// [`clear_token`], qui ne vise que l'emplacement de l'exe qui l'appelle.
 ///
-/// Les emplacements visés : la prod et le déploiement dev (les deux seuls que `build.rs` fige),
+/// Les emplacements visés : la prod et l'ancien déploiement dev (les deux origines figées un temps
+/// à la compilation),
 /// celui de l'exe courant (une surcharge `WAKFU_COMPANION_API_URL`), et tout emplacement dont un
 /// fichier `<slot>.token` ou `<slot>.issued-at` subsiste dans le dossier de données — `save_token`
 /// date chaque émission sur disque, trousseau ou pas, donc un déploiement appairé depuis le
@@ -307,8 +309,8 @@ pub fn clear_all_tokens() {
     }
 }
 
-/// Hôtes des déploiements figés par `build.rs` — les seuls qu'un exe livré ou de preview vise
-/// sans surcharge à l'exécution.
+/// Hôtes figés à la compilation : la prod, et l'ancien déploiement dev (retiré le 2026-11-29),
+/// gardé pour que la purge efface un jeton qu'un exe de preview y aurait laissé.
 const KNOWN_HOSTS: &[&str] = &["wakfu-companion.com", "claude-dev.wakfu-companion.com"];
 
 /// L'emplacement dont `name` est un fichier (`<slot>.token`, `<slot>.issued-at`) — `None` pour

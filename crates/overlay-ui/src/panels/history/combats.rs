@@ -454,6 +454,111 @@ pub struct DetailState {
     pub collapsed_xp: HashSet<i64>,
     /// Recherche et tri du butin, partagés par tous les combats dépliés.
     pub loot: LootFilter,
+    /// L'état des trois sections appliqué à un combat qu'on déplie : le dernier choisi.
+    pub section_defaults: SectionDefaults,
+    /// Vrai : [`Self::section_defaults`] est relu et enregistré sur le disque (fenêtre réelle ;
+    /// faux dans le harnais de rendu, qui doit rester reproductible).
+    pub persist_section_defaults: bool,
+}
+
+/// Une section repliable du détail d'un combat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Info,
+    Loot,
+    Xp,
+}
+
+/// **Les sections repliées par défaut** (2026-11-30, demande utilisateur) : replier ou déplier
+/// « Informations de combat », « Butin » ou « Expérience » d'un combat devient l'état de cette
+/// section pour les **prochains** combats dépliés — ceux déjà ouverts ne bougent pas. Retrouvé
+/// d'une ouverture de la fenêtre à l'autre (`historique-sections.json`, à côté du placement de
+/// la fenêtre, pour la même raison : un processus à part).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SectionDefaults {
+    pub info_collapsed: bool,
+    pub loot_collapsed: bool,
+    pub xp_collapsed: bool,
+}
+
+impl SectionDefaults {
+    fn path() -> Option<std::path::PathBuf> {
+        crate::config::project_dirs().map(|dirs| dirs.config_dir().join("historique-sections.json"))
+    }
+
+    /// Les derniers états enregistrés ; tout déplié sans fichier lisible.
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Best-effort : un échec est journalisé, rien de plus.
+    fn save(&self) {
+        let Some(path) = Self::path() else {
+            return;
+        };
+        let result = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                let text = serde_json::to_string(self).map_err(std::io::Error::other)?;
+                std::fs::write(&path, text)
+            });
+        if let Err(err) = result {
+            tracing::warn!(%err, "historique : état des sections non enregistré");
+        }
+    }
+}
+
+impl DetailState {
+    fn collapsed_set(&mut self, section: Section) -> &mut HashSet<i64> {
+        match section {
+            Section::Info => &mut self.collapsed_info,
+            Section::Loot => &mut self.collapsed_loot,
+            Section::Xp => &mut self.collapsed_xp,
+        }
+    }
+
+    /// Replie ou déplie `section` du combat `fight_id`, et en fait l'état par défaut des
+    /// prochains combats dépliés.
+    fn toggle_section(&mut self, section: Section, fight_id: i64) {
+        let set = self.collapsed_set(section);
+        let collapsed = if set.remove(&fight_id) {
+            false
+        } else {
+            set.insert(fight_id);
+            true
+        };
+        let defaults = &mut self.section_defaults;
+        match section {
+            Section::Info => defaults.info_collapsed = collapsed,
+            Section::Loot => defaults.loot_collapsed = collapsed,
+            Section::Xp => defaults.xp_collapsed = collapsed,
+        }
+        if self.persist_section_defaults {
+            self.section_defaults.save();
+        }
+    }
+
+    /// Un combat qu'on déplie prend l'état par défaut de chaque section.
+    fn apply_section_defaults(&mut self, fight_id: i64) {
+        let defaults = self.section_defaults;
+        for (section, collapsed) in [
+            (Section::Info, defaults.info_collapsed),
+            (Section::Loot, defaults.loot_collapsed),
+            (Section::Xp, defaults.xp_collapsed),
+        ] {
+            let set = self.collapsed_set(section);
+            if collapsed {
+                set.insert(fight_id);
+            } else {
+                set.remove(&fight_id);
+            }
+        }
+    }
 }
 
 /// Recherche et tri d'une liste d'objets (`lootSearch`, `lootSort`, `lootSortReverse` du site).
@@ -547,8 +652,89 @@ const SUMMARY_HEIGHT: f32 = 44.0;
 /// Le switch de tri du butin (`.loot-sort-switch` du site : 78 × 32, libellés 0,62 rem).
 const LOOT_SWITCH_WIDTH: f32 = 96.0;
 const LOOT_SWITCH_TEXT: f32 = 11.0;
-/// Retrait d'un combat sous son run de donjon — le détail déplié le garde aussi.
-const RUN_INDENT: f32 = 24.0;
+/// Groupe déplié (2026-11-30, variante « B retouchée » validée sur maquette) : la ligne de tête
+/// teintée, et un liseré en haut et sur les deux côtés — épais à gauche, sans bord du bas. Or pour
+/// un run de donjon (la couleur de son nom), bleu acier pour un combat seul. Les combats d'un run
+/// ne sont plus décalés vers la droite : le liseré dit à quoi ils appartiennent.
+const RUN_FRAME: Color32 = Color32::from_rgb(0xE9, 0xC4, 0x6F);
+const SOLO_FRAME: Color32 = Color32::from_rgb(0x7D, 0xB4, 0xE8);
+/// Épaisseur du liseré gauche.
+const FRAME_LEFT: f32 = 3.0;
+/// Le filet entre deux combats d'un run déplié — gris : le bleu jurait avec l'or.
+const RUN_SEPARATOR: Color32 = Color32::from_rgb(0x7A, 0x80, 0x88);
+/// Rayon des coins du haut du liseré.
+const FRAME_RADIUS: u8 = 6;
+
+/// Le cadre d'un groupe déplié, peint autour de ce qui est dessiné entre [`GroupFrame::begin`] et
+/// [`GroupFrame::end`] : les fonds sont réservés avant le contenu (dessous), le liseré peint après.
+struct GroupFrame {
+    top: f32,
+    background: egui::layers::ShapeIdx,
+    header: egui::layers::ShapeIdx,
+}
+
+impl GroupFrame {
+    fn begin(ui: &mut Ui) -> Self {
+        ui.add_space(4.0);
+        Self {
+            top: ui.cursor().top(),
+            background: ui.painter().add(egui::Shape::Noop),
+            header: ui.painter().add(egui::Shape::Noop),
+        }
+    }
+
+    fn end(self, ui: &mut Ui, width: f32, color: Color32) {
+        let left = ui.max_rect().left();
+        let rect = Rect::from_min_max(
+            egui::pos2(left, self.top),
+            egui::pos2(left + width, ui.cursor().top()),
+        );
+        let top_radius = egui::CornerRadius {
+            nw: FRAME_RADIUS,
+            ne: FRAME_RADIUS,
+            sw: 0,
+            se: 0,
+        };
+        let painter = ui.painter();
+        painter.set(
+            self.background,
+            egui::Shape::rect_filled(rect, top_radius, color.gamma_multiply(0.03)),
+        );
+        let header = Rect::from_min_size(rect.min, egui::vec2(width, SUMMARY_HEIGHT));
+        painter.set(
+            self.header,
+            egui::Shape::rect_filled(header, top_radius, color.gamma_multiply(0.17)),
+        );
+        // Le liseré : haut et côtés, coins du haut arrondis, rien en bas.
+        let r = f32::from(FRAME_RADIUS);
+        let (x0, x1) = (rect.left() + 0.5, rect.right() - 0.5);
+        let (y0, y1) = (rect.top() + 0.5, rect.bottom());
+        let mut points = vec![egui::pos2(x0, y1)];
+        let mut arc = |center: egui::Pos2, from: f32, to: f32| {
+            for step in 0..=6 {
+                let angle = from + (to - from) * step as f32 / 6.0;
+                points.push(center + r * egui::vec2(angle.cos(), angle.sin()));
+            }
+        };
+        use std::f32::consts::{FRAC_PI_2, PI};
+        arc(egui::pos2(x0 + r, y0 + r), PI, PI + FRAC_PI_2);
+        arc(egui::pos2(x1 - r, y0 + r), -FRAC_PI_2, 0.0);
+        points.push(egui::pos2(x1, y1));
+        painter.add(egui::Shape::line(
+            points,
+            egui::Stroke::new(1.0, color.gamma_multiply(0.75)),
+        ));
+        painter.rect_filled(
+            Rect::from_min_max(
+                egui::pos2(rect.left(), rect.top() + r),
+                egui::pos2(rect.left() + FRAME_LEFT, rect.bottom()),
+            ),
+            0.0,
+            color,
+        );
+        ui.add_space(4.0);
+    }
+}
 /// La vignette d'une ligne de groupe (`.fight-group-image`, 18 px sur le site) : élargie au format
 /// des illustrations de donjon (2 : 1), trop petites à 18 px dans la fenêtre (2026-11-28).
 const GROUP_IMAGE: egui::Vec2 = egui::vec2(48.0, 24.0);
@@ -572,8 +758,8 @@ const VIEW_SWITCH_WIDTH: f32 = 150.0;
 const TURN_GAP: f32 = 12.0;
 /// Hauteur de l'en-tête « Informations de combat » (il porte les switches).
 const INFO_HEADER_HEIGHT: f32 = 40.0;
-/// Hauteur des en-têtes Butin et Expérience.
-const SECTION_HEADER_HEIGHT: f32 = 30.0;
+/// L'air sous une section ouverte du détail, avant la section suivante.
+const SECTION_GAP: f32 = 8.0;
 /// Côté des médaillons d'en-tête.
 const SECTION_ICON: f32 = 20.0;
 
@@ -651,7 +837,11 @@ const DETAIL_FILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 70);
 const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 const ALLY_BAR: Color32 = Color32::from_rgb(0x3E, 0x9B, 0xD6);
 const ENEMY_BAR: Color32 = Color32::from_rgb(0xC9, 0x52, 0x4A);
-const PARTICIPANT_ROW: f32 = 28.0;
+/// Pas d'une ligne de combattant (la ligne peinte fait 4 px de moins). 28 jusqu'au 2026-11-30,
+/// relevé avec les icônes, trop petites à 20 px pour distinguer classes et monstres.
+const PARTICIPANT_ROW: f32 = 34.0;
+/// Côté du portrait ou de l'icône d'un combattant (colonnes et section Expérience).
+const PARTICIPANT_ICON: f32 = 28.0;
 /// Une ligne de sort sous un combattant déplié.
 const SPELL_ROW: f32 = 22.0;
 /// Côté de l'icône d'un sort.
@@ -739,24 +929,7 @@ pub fn show(
         let any_open = groups
             .iter()
             .any(|group| !collapsed_groups.contains(&group.key));
-        if !groups.is_empty()
-            && ui
-                .add(
-                    design::icon_button(if any_open {
-                        design::DsIcon::ChevronsCollapse
-                    } else {
-                        design::DsIcon::ChevronsExpand
-                    })
-                    .size(TOGGLE_ALL_SIZE)
-                    .tooltip(if any_open {
-                        "Tout replier"
-                    } else {
-                        "Tout déplier"
-                    })
-                    .log_name("historique.combats.tout"),
-                )
-                .clicked()
-        {
+        if !groups.is_empty() && items::toggle_all_button(ui, any_open, "historique.combats.tout") {
             if any_open {
                 // Replier referme aussi les combats et les runs dépliés (`toggleAllGroups` du
                 // site) ; déplier ne rouvre que les groupes.
@@ -801,11 +974,19 @@ pub fn show(
             for entry in &group.entries {
                 match entry {
                     Entry::Single(fight) => {
+                        let frame = detail
+                            .expanded
+                            .contains(&fight.id)
+                            .then(|| GroupFrame::begin(ui));
                         fight_block(ui, width, fight, false, detail, ctx, textures);
+                        if let Some(frame) = frame {
+                            frame.end(ui, width, SOLO_FRAME);
+                        }
                     }
                     Entry::Run { dungeon_id, fights } => {
                         let key = entry.key();
                         let open = expanded_runs.contains(&key);
+                        let frame = open.then(|| GroupFrame::begin(ui));
                         if run_summary(ui, width, *dungeon_id, fights, open, ctx, textures) {
                             if open {
                                 expanded_runs.remove(&key);
@@ -814,9 +995,23 @@ pub fn show(
                             }
                         }
                         if open {
-                            for fight in fights {
+                            for (index, fight) in fights.iter().enumerate() {
+                                // Un filet gris au-dessus de chaque combat après le premier : ils
+                                // se séparent sans un cadre chacun (2026-11-30).
+                                if index > 0 {
+                                    let y = ui.cursor().top() + 0.5;
+                                    let left = ui.max_rect().left();
+                                    ui.painter().hline(
+                                        left + FRAME_LEFT..=left + width - 1.0,
+                                        y,
+                                        egui::Stroke::new(1.0, RUN_SEPARATOR),
+                                    );
+                                }
                                 fight_block(ui, width, fight, true, detail, ctx, textures);
                             }
+                        }
+                        if let Some(frame) = frame {
+                            frame.end(ui, width, RUN_FRAME);
                         }
                     }
                 }
@@ -938,21 +1133,11 @@ fn fight_block(
             detail.expanded.remove(&fight.id);
         } else {
             detail.expanded.insert(fight.id);
+            detail.apply_section_defaults(fight.id);
         }
     }
     if open {
-        if in_run {
-            // Le détail garde le retrait du combat sous son run : on voit à quoi il appartient.
-            let rect = Rect::from_min_size(
-                ui.cursor().min + egui::vec2(RUN_INDENT, 0.0),
-                egui::vec2(width - RUN_INDENT, f32::INFINITY),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                fight_detail(ui, width - RUN_INDENT, fight, detail, ctx, textures);
-            });
-        } else {
-            fight_detail(ui, width, fight, detail, ctx, textures);
-        }
+        fight_detail(ui, width, fight, detail, ctx, textures);
     }
 }
 
@@ -1084,7 +1269,7 @@ fn fight_summary(
     let (rect, image_right, response) = summary_frame(
         ui,
         width,
-        if in_run { RUN_INDENT } else { 0.0 },
+        0.0,
         fight.started_at,
         icon,
         stone,
@@ -1223,7 +1408,9 @@ fn fight_detail(
     let inner_width = width - 24.0;
     let frame_top = ui.cursor().top();
     let shape = ui.painter().add(egui::Shape::Noop);
-    ui.add_space(4.0);
+    // Les trois sections se suivent sans écart, collées à la ligne du combat (2026-11-30) : seule
+    // une section OUVERTE se termine par un peu d'air (`SECTION_GAP`), qui la sépare de la
+    // suivante.
     // « Informations de combat » (`combat-info-toggle` du site) : replie ensemble les switches et
     // les deux colonnes. La vue au centre, la grandeur à droite, avant le chevron.
     let info_open = !detail.collapsed_info.contains(&fight.id);
@@ -1236,33 +1423,24 @@ fn fight_detail(
         info_open,
     );
     if clicked {
-        toggle(&mut detail.collapsed_info, fight.id);
+        detail.toggle_section(Section::Info, fight.id);
     }
     if info_open {
         header_switches(ui, header, fight, detail);
-    }
-    ui.add_space(6.0);
-    if info_open {
+        ui.add_space(2.0);
         combat_columns(ui, width, inner_width, fight, detail, ctx, textures);
+        ui.add_space(SECTION_GAP);
     }
     if fight.won {
         loot_section(ui, width, inner_width, fight, detail, ctx, textures);
     }
     xp_section(ui, width, fight, detail, ctx);
-    ui.add_space(10.0);
     let frame = Rect::from_min_max(
         egui::pos2(ui.max_rect().left(), frame_top),
         egui::pos2(ui.max_rect().left() + width, ui.cursor().top()),
     );
     ui.painter()
         .set(shape, egui::Shape::rect_filled(frame, 0.0, DETAIL_FILL));
-}
-
-/// Ajoute ou retire `id` de `set`.
-fn toggle(set: &mut HashSet<i64>, id: i64) {
-    if !set.remove(&id) {
-        set.insert(id);
-    }
 }
 
 /// Les switches de l'en-tête « Informations de combat », posés sur sa ligne : « Cumulé » /
@@ -1433,7 +1611,32 @@ fn collapsible_header(
     let (row, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let painter = ui.painter_at(row);
-    if response.hovered() {
+    // Repliée, la section se voit repliée (2026-11-30, retour utilisateur : « très dur
+    // visuellement de se rendre compte qu'il est collapse ») : une bande dorée — dégradé, filet
+    // épais à gauche, contour —, un titre éclairci, « Afficher » et le chevron sur pastille.
+    // Ouverte, la ligne reste sobre et son chevron s'efface un peu : le contraste vient de la
+    // ligne repliée.
+    if !open {
+        // Pleine hauteur, sans marge : deux sections repliées se touchent, séparées par le
+        // seul filet du bas (2026-11-30, « aucun écart lorsqu'ils sont fermés »).
+        let strength = if response.hovered() { 1.3 } else { 1.0 };
+        paint_horizontal_gradient(
+            &painter,
+            row,
+            FOLD_GOLD.gamma_multiply(0.30 * strength),
+            FOLD_GOLD.gamma_multiply(0.06 * strength),
+        );
+        painter.hline(
+            row.x_range(),
+            row.bottom() - 0.5,
+            egui::Stroke::new(1.0, FOLD_GOLD.gamma_multiply(0.35)),
+        );
+        painter.rect_filled(
+            Rect::from_min_size(row.min, egui::vec2(4.0, row.height())),
+            0.0,
+            FOLD_GOLD,
+        );
+    } else if response.hovered() {
         painter.rect_filled(row, 4.0, Color32::from_white_alpha(8));
     }
     super::paint_icon(
@@ -1449,15 +1652,22 @@ fn collapsible_header(
         Align2::LEFT_CENTER,
         title,
         text::label_strong_font(ui.ctx(), 13.0),
-        tokens::TEXT_GOLD,
+        if open { tokens::TEXT_GOLD } else { FOLD_TITLE },
     );
-    super::paint_caret(
-        ui,
-        &painter,
-        egui::pos2(row.right() - 16.0, row.center().y),
-        open,
-        tokens::TEXT_GOLD,
-    );
+    let caret = egui::pos2(row.right() - 18.0, row.center().y);
+    if open {
+        super::paint_caret(ui, &painter, caret, true, FOLD_CARET_OPEN);
+    } else {
+        painter.circle_filled(caret, 10.0, FOLD_GOLD);
+        super::paint_caret(ui, &painter, caret, false, FOLD_INK);
+        painter.text(
+            egui::pos2(caret.x - 18.0, row.center().y),
+            Align2::RIGHT_CENTER,
+            "Afficher",
+            text::label_strong_font(ui.ctx(), 12.5),
+            tokens::TEXT_GOLD,
+        );
+    }
     if response.clicked() {
         tracing::info!(
             ">>> clic historique.combats.section {title} ({})",
@@ -1465,6 +1675,31 @@ fn collapsible_header(
         );
     }
     (row, title_rect.right(), response.clicked())
+}
+
+/// L'or d'une section repliée (bande, filet, pastille du chevron).
+const FOLD_GOLD: Color32 = Color32::from_rgb(0xE9, 0xC4, 0x6F);
+/// Le titre d'une section repliée, éclairci sur la bande.
+const FOLD_TITLE: Color32 = Color32::from_rgb(0xFF, 0xE7, 0xB0);
+/// Le chevron sombre posé sur la pastille dorée.
+const FOLD_INK: Color32 = Color32::from_rgb(0x17, 0x14, 0x0C);
+/// Le chevron d'une section ouverte, plus discret que l'or du titre.
+const FOLD_CARET_OPEN: Color32 = Color32::from_rgb(0x9C, 0x8A, 0x64);
+
+/// Remplit `rect` d'un dégradé horizontal de `left` à `right` (couleurs prémultipliées).
+fn paint_horizontal_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (pos, color) in [
+        (rect.left_top(), left),
+        (rect.right_top(), right),
+        (rect.right_bottom(), right),
+        (rect.left_bottom(), left),
+    ] {
+        mesh.colored_vertex(pos, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Les colonnes Alliés / Ennemis d'un combat, dans la grandeur et la vue choisies.
@@ -1629,18 +1864,17 @@ fn loot_section(
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
 ) {
-    ui.add_space(6.0);
     let open = !detail.collapsed_loot.contains(&fight.id);
     let (row, title_right, clicked) = collapsible_header(
         ui,
         width,
-        SECTION_HEADER_HEIGHT,
+        INFO_HEADER_HEIGHT,
         design::DsIcon::HeaderLoot,
         "Butin",
         open,
     );
     if clicked {
-        toggle(&mut detail.collapsed_loot, fight.id);
+        detail.toggle_section(Section::Loot, fight.id);
     }
     let painter = ui.painter_at(row);
     let mut x = title_right + 10.0;
@@ -1668,6 +1902,7 @@ fn loot_section(
     }
     if fight.loot.is_empty() {
         empty_line(ui, "Aucun butin ramassé.");
+        ui.add_space(SECTION_GAP);
         return;
     }
     if fight.loot.len() > 1 {
@@ -1730,6 +1965,7 @@ fn loot_section(
             );
         }
     }
+    ui.add_space(SECTION_GAP);
 }
 
 /// Un message grisé, aligné sous un titre de section.
@@ -1761,25 +1997,25 @@ fn xp_section(
     if xp.is_empty() {
         return;
     }
-    ui.add_space(6.0);
     let open = !detail.collapsed_xp.contains(&fight.id);
     let (_, _, clicked) = collapsible_header(
         ui,
         width,
-        SECTION_HEADER_HEIGHT,
+        INFO_HEADER_HEIGHT,
         design::DsIcon::HeaderXp,
         "Expérience",
         open,
     );
     if clicked {
-        toggle(&mut detail.collapsed_xp, fight.id);
+        detail.toggle_section(Section::Xp, fight.id);
     }
     if !open {
         return;
     }
     for participant in xp {
         // Clic droit : choisir la classe du personnage (`onXpContextMenu` du site).
-        let (row, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
+        let (row, response) =
+            ui.allocate_exact_size(egui::vec2(width, PARTICIPANT_ROW), Sense::click());
         if response.secondary_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 reattribution::open(
@@ -1792,25 +2028,20 @@ fn xp_section(
             }
         }
         let painter = ui.painter_at(row);
-        let icon = Rect::from_center_size(
-            egui::pos2(row.left() + 12.0 + SECTION_ICON / 2.0, row.center().y),
-            egui::vec2(20.0, 20.0),
+        let icon = Rect::from_min_size(
+            egui::pos2(row.left() + 12.0, row.center().y - PARTICIPANT_ICON / 2.0),
+            egui::vec2(PARTICIPANT_ICON, PARTICIPANT_ICON),
         );
-        if let Some(texture) = participant
-            .class_name
-            .as_deref()
-            .zip(ctx.portraits)
-            .and_then(|(class, atlas)| atlas.texture(class, participant.gender, false))
-        {
-            painter.image(
-                texture.id(),
-                icon,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+        if let Some(class) = super::ally_class(
+            ctx,
+            &participant.name,
+            participant.class_name.as_deref(),
+            participant.gender,
+        ) {
+            super::paint_portrait(ui, &painter, icon, class, false, ctx);
         }
         painter.text(
-            egui::pos2(row.left() + 18.0 + SECTION_ICON, row.center().y),
+            egui::pos2(icon.right() + 8.0, row.center().y),
             Align2::LEFT_CENTER,
             &participant.name,
             text::label_font(ui.ctx(), 13.0),
@@ -1824,6 +2055,7 @@ fn xp_section(
             WON,
         );
     }
+    ui.add_space(SECTION_GAP);
 }
 
 /// Recherche et tri du butin (`loot-controls-row` du site) : le champ prend toute la largeur
@@ -2071,30 +2303,41 @@ fn participants_column(
             left = glyph.right() + 2.0;
         }
         let icon_rect = Rect::from_center_size(
-            egui::pos2(left + 10.0, row.center().y),
-            egui::vec2(20.0, 20.0),
+            egui::pos2(left + PARTICIPANT_ICON / 2.0, row.center().y),
+            egui::vec2(PARTICIPANT_ICON, PARTICIPANT_ICON),
         );
-        // Un allié : le portrait de sa classe (grisé s'il est KO) ; un ennemi, ou un allié sans
-        // classe connue : l'icône du monstre.
-        let portrait = participant
-            .class_name
-            .as_deref()
-            .zip(ctx.portraits)
-            .and_then(|(class, atlas)| {
-                atlas.texture(class, participant.gender, participant.defeated)
-            });
-        if let Some(texture) = portrait {
-            painter.image(
-                texture.id(),
-                icon_rect,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else if let Some(icon) = ctx
-            .catalog
-            .find_monster_icon(&participant.name, participant.monster_id)
-        {
-            super::paint_remote_icon(ui, &painter, icon_rect, &icon, ctx.remote_icons, textures);
+        // Un allié : le portrait de sa classe (grisé s'il est KO), d'après « Personnages » s'il y
+        // figure ; un ennemi, ou un allié sans classe connue : l'icône du monstre.
+        let class = if participant.is_ally {
+            super::ally_class(
+                ctx,
+                &participant.name,
+                participant.class_name.as_deref(),
+                participant.gender,
+            )
+        } else {
+            participant
+                .class_name
+                .as_deref()
+                .map(|class| (class, participant.gender))
+        };
+        let painted = class.is_some_and(|class| {
+            super::paint_portrait(ui, &painter, icon_rect, class, participant.defeated, ctx)
+        });
+        if !painted {
+            if let Some(icon) = ctx
+                .catalog
+                .find_monster_icon(&participant.name, participant.monster_id)
+            {
+                super::paint_remote_icon(
+                    ui,
+                    &painter,
+                    icon_rect,
+                    &icon,
+                    ctx.remote_icons,
+                    textures,
+                );
+            }
         }
         let value_rect = painter.text(
             egui::pos2(row.right() - 6.0, row.center().y),
