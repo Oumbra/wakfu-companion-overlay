@@ -248,6 +248,7 @@ fn planche_options(store: &RemoteIconStore, tab: OptionsTab, nom: &str) {
     };
     state.suivi.suivi_mode = overlay_ui::panels::suivi_tab::SuiviMode::Quests;
     state.suivi.quetes.search = "frigost".to_string();
+    state.suivi.quetes.preview_open = true;
     state.suivi.quetes.expanded = Some(LARMES);
     state.suivi_draft = Some(Vec::new());
 
@@ -319,7 +320,9 @@ fn planche_options(store: &RemoteIconStore, tab: OptionsTab, nom: &str) {
     println!("{}", out.display());
 }
 
-fn planche_recap(store_icons: &RemoteIconStore) {
+/// Le Récap, ses personnages répartis sur `accounts` comptes : deux côte à côte, trois en groupes
+/// repliables (section Expérience, 2026-11-30).
+fn planche_recap(store_icons: &RemoteIconStore, accounts: usize, nom: &str) {
     let path = std::env::temp_dir().join(format!("quetes-planches-{}.sqlite3", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let mut store = overlay_history::HistoryStore::open(&path).expect("base temporaire");
@@ -362,20 +365,50 @@ fn planche_recap(store_icons: &RemoteIconStore) {
             },
         )
         .expect("écriture des réussites");
+    // Un combat fictif : les douze personnages y gagnent chacun une part d'XP différente.
+    let mut sql = format!(
+        "INSERT INTO fights (id, signature, started_at, won, xp_gained, fight_type)
+         VALUES (900001, 'planche-xp', {}, 1, 0, 'FAMILY_NONE');",
+        now - 700_000
+    );
+    for (index, (name, class, _)) in COMPTE.iter().enumerate() {
+        sql.push_str(&format!(
+            "INSERT INTO fight_participants (fight_id, name, instance_index, side, class_name, xp_gained)
+             VALUES (900001, '{name}', {index}, 'ally', '{class}', {});",
+            1_250_000 - index as i64 * 97_000
+        ));
+    }
+    sql.push_str(
+        "INSERT INTO fight_participants (fight_id, name, instance_index, side)
+         VALUES (900001, 'Bouftou', 50, 'enemy');",
+    );
+    store
+        .connection()
+        .execute_batch(&sql)
+        .expect("écriture du combat fictif");
 
     let mut state = HistoryWindowState::new(HistoryTab::Recap);
     let mut textures = RemoteIconTextures::default();
-    let mut account = overlay_engine::RosterAccount::new("", None);
-    account.characters = COMPTE
-        .iter()
-        .map(|(name, class, gender)| overlay_engine::RosterCharacter {
-            name: name.to_string(),
-            class_name: class.to_string(),
-            gender: *gender,
-        })
-        .collect();
+    let per_account = COMPTE.len().div_ceil(accounts);
+    let labels = ["", "Secondaire", "Mules"];
     let roster_value = overlay_engine::Roster {
-        accounts: vec![account],
+        accounts: COMPTE
+            .chunks(per_account)
+            .zip(labels)
+            .map(|(chunk, label)| {
+                let mut account = overlay_engine::RosterAccount::new(label, None);
+                account.is_default = label.is_empty();
+                account.characters = chunk
+                    .iter()
+                    .map(|(name, class, gender)| overlay_engine::RosterCharacter {
+                        name: name.to_string(),
+                        class_name: class.to_string(),
+                        gender: *gender,
+                    })
+                    .collect();
+                account
+            })
+            .collect(),
     }
     .settings_value();
     let roster = overlay_engine::RosterIndex::from_settings_json(
@@ -384,7 +417,7 @@ fn planche_recap(store_icons: &RemoteIconStore) {
     let today = chrono::Local::now().date_naive();
     let mut portraits: Option<PortraitAtlas> = None;
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(1100.0, 1300.0))
+        .with_size(egui::vec2(1100.0, 1700.0))
         .build_ui(|ui| {
             overlay_ui::style::apply(ui.ctx());
             let p = portraits.get_or_insert_with(|| PortraitAtlas::load(ui.ctx()));
@@ -402,7 +435,7 @@ fn planche_recap(store_icons: &RemoteIconStore) {
         });
     harness.run();
     let image = harness.render().expect("rendu du Récap");
-    let out = dossier_sortie().join("quetes-recap.png");
+    let out = dossier_sortie().join(format!("quetes-recap-{nom}.png"));
     image.save(&out).expect("écriture du PNG");
     println!("{}", out.display());
     drop(harness);
@@ -444,5 +477,6 @@ fn main() {
     planche_panneau(&store, "choix", 2, locked, Some(&pending));
     planche_options(&store, OptionsTab::Suivi, "suivi");
     planche_options(&store, OptionsTab::Parametres, "parametres");
-    planche_recap(&store);
+    planche_recap(&store, 2, "2-comptes");
+    planche_recap(&store, 3, "3-comptes");
 }
