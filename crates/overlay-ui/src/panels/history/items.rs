@@ -467,6 +467,8 @@ pub fn entry_clock(ui: &Ui, center: egui::Pos2, occurred_at: i64, id: egui::Id) 
         15.0,
         tokens::OVERLAY_TEXT_MUTED,
     );
-    ui.interact(rect, id, Sense::hover())
-        .on_hover_text(format::date_time(occurred_at));
+    // Infobulle au-dessus de l'horloge (demande utilisateur, 2026-12-01) : `on_hover_text` la
+    // place en dessous et masque l'entrée suivante.
+    let response = ui.interact(rect, id, Sense::hover());
+    design::tooltip(&response).text(format::date_time(occurred_at));
 }

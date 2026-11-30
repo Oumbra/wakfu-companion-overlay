@@ -410,6 +410,14 @@ interface FightParseState {
   /** Monstres de CE combat : jointure `isControlledByAI=true` qui n'est pas une invocation (voir
    * parseFighterJoin) — exposé aux règles de `combat-mechanics/` (`isMonster`). */
   monsterNames: Set<string>;
+  /** Personnages joueurs de CE combat : jointure `isControlledByAI=false` qui n'est pas une
+   * invocation (voir parseFighterJoin). Avec `koPlayers`, sert à conclure à une défaite quand le
+   * log ne porte aucune ligne « Lancement de l'occupation » (bug réel du 2026-11-30 : combat contre
+   * El Pochito, trois joueurs KO, affiché « Victoire »). */
+  playerNames: Set<string>;
+  /** Joueurs actuellement KO (`est KO !` / `est hors-combat !`), retirés dès qu'ils agissent de
+   * nouveau (relevés). Tous les joueurs KO à la fin du combat = défaite. */
+  koPlayers: Set<string>;
 }
 
 function createFightParseState(): FightParseState {
@@ -424,6 +432,8 @@ function createFightParseState(): FightParseState {
     lastActionMs: -1,
     activeMechanics: [],
     monsterNames: new Set(),
+    playerNames: new Set(),
+    koPlayers: new Set(),
   };
 }
 
@@ -541,7 +551,12 @@ export class LogParser {
     const fightEnd = FIGHT_END_RE.exec(content);
     if (fightEnd) {
       const fightId = Number(fightEnd[1]);
-      const lost = this.fightLostFlags.get(fightId) ?? false;
+      const state = this.fightStates.get(fightId);
+      const allPlayersKo =
+        state !== undefined &&
+        state.playerNames.size > 0 &&
+        [...state.playerNames].every((n) => state.koPlayers.has(n));
+      const lost = (this.fightLostFlags.get(fightId) ?? false) || allPlayersKo;
       this.forgetFight(fightId);
       return { kind: 'combat-end', time, fightId, result: lost ? 'lost' : 'won' };
     }
@@ -725,6 +740,7 @@ export class LogParser {
     }
 
     if (isControlledByAI && !summonedBy) state.monsterNames.add(name);
+    if (!isControlledByAI && !summonedBy) state.playerNames.add(name);
 
     let fightIds = this.nameToFightIds.get(name);
     if (!fightIds) {
@@ -949,16 +965,13 @@ export class LogParser {
       };
     }
 
-    const ko = KO_RE.exec(content);
+    const ko = KO_RE.exec(content) ?? HORS_COMBAT_RE.exec(content);
     if (ko) {
       const name = ko[1].trim();
-      return { kind: 'enemy-defeated', time, name, fightId: this.resolveFightIdForName(name) };
-    }
-
-    const horsCombat = HORS_COMBAT_RE.exec(content);
-    if (horsCombat) {
-      const name = horsCombat[1].trim();
-      return { kind: 'enemy-defeated', time, name, fightId: this.resolveFightIdForName(name) };
+      const fightId = this.resolveFightIdForName(name);
+      const state = this.fightStates.get(fightId);
+      if (state?.playerNames.has(name)) state.koPlayers.add(name);
+      return { kind: 'enemy-defeated', time, name, fightId };
     }
 
     const disappear = DISAPPEAR_RE.exec(content);
@@ -1007,6 +1020,8 @@ export class LogParser {
       }
       const fightId = this.resolveFightIdForName(caster);
       const state = this.getFightState(fightId);
+      // Un joueur qui agit n'est plus KO (relevé par un allié).
+      state.koPlayers.delete(caster);
       state.lastCast = { caster, spell };
       state.lastActionMs = this.timeToMs(time);
       state.spellCasters.set(spell.toLowerCase(), caster);

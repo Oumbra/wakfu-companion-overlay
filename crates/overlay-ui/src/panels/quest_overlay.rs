@@ -150,7 +150,9 @@ pub fn show(
     let origin = ui.max_rect().min;
     let menu_id = ui.id().with("quest-menu");
     let choice_id = ui.id().with("quest-choice");
-    let mut menu_open = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+    // Une seule quête suivie : ni pagination, ni liste déroulante (2026-12-01).
+    let multi = view.quests.len() > 1;
+    let mut menu_open = multi && ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
     let Some(current) = view.quests.get(view.current) else {
         return outcome;
     };
@@ -241,47 +243,12 @@ pub fn show(
         }
         right -= 24.0 + 6.0;
     }
-    // Pagination « ‹ n/N › ».
-    let next = Rect::from_center_size(
-        Pos2::new(right - 12.0, header.center().y),
-        Vec2::splat(24.0),
-    );
-    let page_text = format!("{}/{}", view.current + 1, view.quests.len());
-    let page_font = design::text::label_strong_font(ui.ctx(), 13.0);
-    let page_width = ui
-        .fonts_mut(|f| f.layout_no_wrap(page_text.clone(), page_font.clone(), TEXT))
-        .size()
-        .x
-        .max(26.0);
-    let page = Rect::from_center_size(
-        Pos2::new(next.left() - 6.0 - page_width / 2.0, header.center().y),
-        Vec2::new(page_width, 20.0),
-    );
-    let prev = Rect::from_center_size(
-        Pos2::new(page.left() - 6.0 - 12.0, header.center().y),
-        Vec2::splat(24.0),
-    );
-    if nav_button(ui, &painter, prev, true, "Quête précédente", "quest-prev") {
-        outcome.actions.push(QuestAction::Step(-1));
-    }
-    if nav_button(ui, &painter, next, false, "Quête suivante", "quest-next") {
-        outcome.actions.push(QuestAction::Step(1));
-    }
-    let galley = ui.fonts_mut(|f| {
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            &(view.current + 1).to_string(),
-            0.0,
-            egui::TextFormat::simple(page_font.clone(), GOLD_TEXT),
-        );
-        job.append(
-            &format!("/{}", view.quests.len()),
-            0.0,
-            egui::TextFormat::simple(page_font.clone(), TEXT),
-        );
-        f.layout_job(job)
-    });
-    painter.galley(page.center() - galley.size() / 2.0, galley, TEXT);
+    // Pagination « ‹ n/N › », seulement à partir de deux quêtes suivies.
+    let name_limit = if multi {
+        pagination(ui, &painter, view, header, right, &mut outcome)
+    } else {
+        right
+    };
 
     // Icône, nom, badge.
     let icon_rect = Rect::from_min_size(header.min, Vec2::splat(26.0));
@@ -295,14 +262,19 @@ pub fn show(
             if all_done { GREEN_TEXT } else { NAME },
         )
     });
-    let badge_width = 9.0 + badge_galley.size().x + 6.0 + 10.0 + 7.0;
+    // Sans liste à ouvrir, le badge n'a pas de chevron.
+    let badge_width = if multi {
+        9.0 + badge_galley.size().x + 6.0 + 10.0 + 7.0
+    } else {
+        9.0 + badge_galley.size().x + 9.0
+    };
     let dot_width = if view.pending.is_some() && view.pending_deferred {
         9.0 + GAP
     } else {
         0.0
     };
     let name_left = icon_rect.right() + GAP;
-    let name_max = (prev.left() - 16.0 - dot_width - badge_width - GAP - name_left).max(20.0);
+    let name_max = (name_limit - 16.0 - dot_width - badge_width - GAP - name_left).max(20.0);
     let name = current
         .entry
         .map(|e| e.name.as_str())
@@ -330,12 +302,28 @@ pub fn show(
         Pos2::new(name_rect.right() + GAP, header.center().y - 12.0),
         Vec2::new(badge_width, 24.0),
     );
-    let badge_response = ui
-        .interact(badge, ui.id().with("quest-badge"), Sense::click())
-        .on_hover_text(format!(
+    let badge_tip = if multi {
+        format!(
             "Réussie par {} personnage(s) sur {} — voir les quêtes suivies",
             current.done, current.total
-        ));
+        )
+    } else {
+        format!(
+            "Réussie par {} personnage(s) sur {}",
+            current.done, current.total
+        )
+    };
+    let badge_response = ui
+        .interact(
+            badge,
+            ui.id().with("quest-badge"),
+            if multi {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        )
+        .on_hover_text(badge_tip);
     let (fill, border) = if all_done {
         (GREEN_BG, GREEN_BORDER)
     } else {
@@ -347,7 +335,7 @@ pub fn show(
         fill,
         Stroke::new(
             1.0,
-            if menu_open || badge_response.hovered() {
+            if multi && (menu_open || badge_response.hovered()) {
                 GOLD_RING
             } else {
                 border
@@ -361,13 +349,15 @@ pub fn show(
     );
     let text_width = badge_galley.size().x;
     painter.galley(text_pos, badge_galley, NAME);
-    let chevron = Rect::from_center_size(
-        Pos2::new(text_pos.x + text_width + 6.0 + 5.0, badge.center().y),
-        Vec2::new(10.0, 6.0),
-    );
-    paint_chevron(&painter, &design, chevron, menu_open, false);
-    if badge_response.clicked() {
-        menu_open = !menu_open;
+    if multi {
+        let chevron = Rect::from_center_size(
+            Pos2::new(text_pos.x + text_width + 6.0 + 5.0, badge.center().y),
+            Vec2::new(10.0, 6.0),
+        );
+        paint_chevron(&painter, &design, chevron, menu_open, false);
+        if badge_response.clicked() {
+            menu_open = !menu_open;
+        }
     }
     if view.pending.is_some() && view.pending_deferred {
         let dot = Rect::from_center_size(
@@ -1064,4 +1054,56 @@ pub fn set_candidate_classes(classes: impl IntoIterator<Item = (String, String, 
             map.insert(name, (class_name, gender));
         }
     });
+}
+
+/// La pagination « ‹ n/N › » posée à gauche de `right` ; rend la gauche de la place occupée.
+fn pagination(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    view: &QuestView<'_>,
+    header: Rect,
+    right: f32,
+    outcome: &mut QuestOutcome,
+) -> f32 {
+    let next = Rect::from_center_size(
+        Pos2::new(right - 12.0, header.center().y),
+        Vec2::splat(24.0),
+    );
+    let page_text = format!("{}/{}", view.current + 1, view.quests.len());
+    let page_font = design::text::label_strong_font(ui.ctx(), 13.0);
+    let page_width = ui
+        .fonts_mut(|f| f.layout_no_wrap(page_text.clone(), page_font.clone(), TEXT))
+        .size()
+        .x
+        .max(26.0);
+    let page = Rect::from_center_size(
+        Pos2::new(next.left() - 6.0 - page_width / 2.0, header.center().y),
+        Vec2::new(page_width, 20.0),
+    );
+    let prev = Rect::from_center_size(
+        Pos2::new(page.left() - 6.0 - 12.0, header.center().y),
+        Vec2::splat(24.0),
+    );
+    if nav_button(ui, painter, prev, true, "Quête précédente", "quest-prev") {
+        outcome.actions.push(QuestAction::Step(-1));
+    }
+    if nav_button(ui, painter, next, false, "Quête suivante", "quest-next") {
+        outcome.actions.push(QuestAction::Step(1));
+    }
+    let galley = ui.fonts_mut(|f| {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &(view.current + 1).to_string(),
+            0.0,
+            egui::TextFormat::simple(page_font.clone(), GOLD_TEXT),
+        );
+        job.append(
+            &format!("/{}", view.quests.len()),
+            0.0,
+            egui::TextFormat::simple(page_font.clone(), TEXT),
+        );
+        f.layout_job(job)
+    });
+    painter.galley(page.center() - galley.size() / 2.0, galley, TEXT);
+    prev.left()
 }

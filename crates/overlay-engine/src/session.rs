@@ -3024,13 +3024,24 @@ impl Engine {
     fn collect_quest_lines(&mut self, lines: &[String], is_initial_load: bool) {
         let now_ms = crate::log_time::now_ms();
         let mut closed = Vec::new();
+        let mut announced = std::collections::HashSet::new();
+        let mut last_quest = None;
         for line in lines {
             if let Some(achievement) = crate::quest_lines::parse_line(line) {
+                last_quest = Some(achievement.quest_id);
                 closed.extend(self.quest_collector.push(achievement, now_ms));
+            } else if crate::quest_lines::is_quest_success_message(line) {
+                announced.extend(last_quest);
             }
         }
         closed.extend(self.quest_collector.flush());
+        let index = crate::quests::QuestIndex::embedded();
         for (quest_id, at_ms, count) in closed {
+            // Succès caché ou interne (ex. 3713, débloqué en quittant un donjon) : absent du
+            // référentiel et sans message « Vous avez réussi la quête » — ce n'est pas une quête.
+            if index.get(quest_id).is_none() && !announced.contains(&quest_id) {
+                continue;
+            }
             let played = self.played_characters.clone();
             // Autant de personnages joués que de lignes : ce sont eux. Sinon l'historique garde
             // la réussite sans nom ; l'interface la complète si le joueur tranche.

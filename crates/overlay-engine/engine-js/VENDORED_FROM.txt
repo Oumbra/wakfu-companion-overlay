@@ -54,6 +54,11 @@ L'IDENTIQUE du commit b37f79e de `claude/dev` — la copie d'un 2ᵉ client, lue
 (fichier partagé, voir docs/plan-architecture.md §5.2), peut porter une heure antérieure. Pas une
 divergence : le web porte le même code.
 
+2026-12-01 log-parser.ts : DIVERGENCE LOCALE — défaite déduite quand tous les joueurs du combat
+(`isControlledByAI=false`, hors invocations) sont KO ou hors combat à `[FIGHT] End fight`. Le log
+n'écrit aucun drapeau de défaite dans ce cas (combat contre El Pochito du 2026-11-30, marqué
+« Victoire »). Un joueur KO qui relance un sort est relevé. Tests : tests/defaite_tous_ko.rs.
+
 `src/entry.ts` n'est pas vendu : c'est la façade QuickJS propre à l'overlay. Toute méthode
 publique de `LogParser` qu'elle expose (`parseLine`, `flush`, `reset`, `closeFight`) doit y être
 republiée sur `globalThis.wakfuEngine`, sans quoi l'hôte Rust ne peut pas l'appeler.
