@@ -215,14 +215,22 @@ fn add_field(
     let mut filters = vec![design::AutocompleteFilter::all("Tout", all)];
     if !quests.is_empty() {
         filters.push(
-            design::AutocompleteFilter::category(QUEST_FILTER, "Quêtes", glyph(DsIcon::Book))
-                .tinted(QUEST_TINT, QUEST_TINT_ON_HIGHLIGHT),
+            design::AutocompleteFilter::category(
+                QUEST_FILTER,
+                "Quêtes",
+                glyph(DsIcon::BookOutlined),
+            )
+            .tinted(QUEST_TINT, QUEST_TINT_ON_HIGHLIGHT),
         );
     }
     if !exploits.is_empty() {
         filters.push(
-            design::AutocompleteFilter::category(EXPLOIT_FILTER, "Exploits", glyph(DsIcon::Trophy))
-                .tinted(EXPLOIT_TINT, EXPLOIT_TINT_ON_HIGHLIGHT),
+            design::AutocompleteFilter::category(
+                EXPLOIT_FILTER,
+                "Exploits",
+                glyph(DsIcon::TrophyOutlined),
+            )
+            .tinted(EXPLOIT_TINT, EXPLOIT_TINT_ON_HIGHLIGHT),
         );
     }
     let found: Vec<&QuestEntry> = quests.iter().chain(&exploits).copied().collect();

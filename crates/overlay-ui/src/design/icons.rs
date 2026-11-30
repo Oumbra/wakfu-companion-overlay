@@ -274,6 +274,12 @@ ds_icons! {
         /// [`DsIcon::BagIn`] (pas encore d'appelant).
         Book => "icon-book", libre;
 
+        /// [`DsIcon::Book`] cerné d'un liseré noir de 1 px (`icons/icon-book-outlined.png`,
+        /// 24 × 20), généré par dilatation de l'alpha. Le blanc se teinte, le noir reste noir :
+        /// l'icône se détache sur la rangée beige de l'autocomplétion comme les icônes du jeu
+        /// (filtre Quêtes de l'onglet Suivi, 2026-11-30).
+        BookOutlined => "icon-book-outlined", libre;
+
         /// Calendrier (`icons/icon-calendar.png`, 22 × 22) — grille à cases. Détouré SANS
         /// `--from-button`, sur socle sombre uni. Pas de `DsIcon::content_size`. Même statut que
         /// [`DsIcon::BagIn`].
@@ -398,6 +404,10 @@ ds_icons! {
         /// Coupe (`icons/icon-trophy.png`, 22 × 22) — trophée/haut fait. Détouré SANS `--from-button`,
         /// sur socle sombre uni. Pas de `DsIcon::content_size`. Même statut que [`DsIcon::BagIn`].
         Trophy => "icon-trophy", libre;
+
+        /// [`DsIcon::Trophy`] cerné d'un liseré noir de 1 px (`icons/icon-trophy-outlined.png`,
+        /// 24 × 24) — même recette et même usage que [`DsIcon::BookOutlined`] (filtre Exploits).
+        TrophyOutlined => "icon-trophy-outlined", libre;
 
         /// « Xp » barré d'une croix (`icons/icon-xp.png`, 16 × 11) — points d'expérience. Détouré SANS
         /// `--from-button`, sur socle sombre uni. Pas de `DsIcon::content_size`. Même statut que
