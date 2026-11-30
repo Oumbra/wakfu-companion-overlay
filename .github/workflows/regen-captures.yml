@@ -81,6 +81,8 @@ jobs:
   regenerer:
     # Épinglé, comme tous les jobs de `ci.yml` : voir la doc de `runs-on` là-bas.
     runs-on: ubuntu-24.04
+    # ~6 min d'habitude : un job bloqué échoue au bout de 45 min, pas 6 h.
+    timeout-minutes: 45
 
     # **MÊME image, MÊME digest que le job `test-linux` de `.github/workflows/ci.yml`.** C'est la
     # condition de tout : régénérer sous une autre image produirait des références que le gate
@@ -135,6 +137,10 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: environnement de rendu épinglé (Mesa/lavapipe, instantané daté — voir le script)
+        # 30 s d'habitude. Le 2026-11-30, `snapshot.ubuntu.com` en panne (503) a tenu cette étape
+        # plus de 20 min, réessais APT compris : au-delà de 15 min, échouer vite plutôt que bloquer
+        # un runner jusqu'au délai par défaut de GitHub (6 h).
+        timeout-minutes: 15
         run: bash scripts/setup-render-env.sh
 
       - name: Toolchain Rust (version épinglée par rust-toolchain.toml)
