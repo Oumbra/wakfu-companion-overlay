@@ -72,16 +72,14 @@ printf '\n\033[36m=== overlay-ui — prévisualisation (wakfu-companion-overlay-
 printf '\033[36mCtrl+Shift+W = bascule interactif / clic-traversant  |  Ctrl+Shift+Q ou Ctrl+C = quitter\033[0m\n'
 printf '\033[36mLes fenêtres overlay ne s’affichent qu’au-dessus d’une fenêtre de jeu Wakfu ouverte.\033[0m\n\n'
 
-# L'origine de l'API est figée par le PROFIL de compilation (`crates/overlay-sync/build.rs`) :
-# `preview`/debug → déploiement dev, `release` → prod, sans rien poser ici — un exe de preview
-# lancé hors de ce script parle donc aussi à dev. Une valeur déjà posée dans l'environnement (ex.
-# `wrangler pages dev` local) surcharge ce défaut, le binaire trace l'origine retenue au démarrage.
+# L'origine de l'API est la prod pour tous les profils (`overlay_sync::client::DEFAULT_BASE_URL`,
+# 2026-11-29 : le déploiement dev du site a été retiré). Une valeur déjà posée dans l'environnement
+# (ex. `wrangler pages dev` local, `http://localhost:8788`) la surcharge ; le binaire trace
+# l'origine retenue au démarrage.
 if [ -n "${WAKFU_COMPANION_API_URL:-}" ]; then
   printf '\033[90mAPI : %s (surcharge WAKFU_COMPANION_API_URL)\033[0m\n\n' "$WAKFU_COMPANION_API_URL"
-elif [ "$PROFILE" = "release" ]; then
-  printf '\033[90mAPI : prod (profil release)\033[0m\n\n'
 else
-  printf '\033[90mAPI : déploiement dev (profil %s)\033[0m\n\n' "$PROFILE"
+  printf '\033[90mAPI : prod (wakfu-companion.com)\033[0m\n\n'
 fi
 
 CARGO_ARGS=(run -p overlay-ui --bin wakfu-companion-overlay-x11 --profile "$PROFILE")

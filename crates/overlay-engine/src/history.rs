@@ -41,6 +41,8 @@ pub enum HistoryEventKind {
     Purchase,
     Trade,
     Pact,
+    /// Une quête ou un exploit réussi par un personnage (2026-11-30) — table `quest_completions`.
+    Quest,
 }
 
 impl HistoryEventKind {
@@ -50,6 +52,7 @@ impl HistoryEventKind {
             HistoryEventKind::Purchase => "purchase",
             HistoryEventKind::Trade => "trade",
             HistoryEventKind::Pact => "pact",
+            HistoryEventKind::Quest => "quest",
         }
     }
 
@@ -59,6 +62,7 @@ impl HistoryEventKind {
             "purchase" => Some(HistoryEventKind::Purchase),
             "trade" => Some(HistoryEventKind::Trade),
             "pact" => Some(HistoryEventKind::Pact),
+            "quest" => Some(HistoryEventKind::Quest),
             _ => None,
         }
     }
@@ -245,6 +249,20 @@ pub struct PactExtractionPayload {
     pub items: Vec<PactExtractionItemPayload>,
 }
 
+/// Une réussite de quête ou d'exploit : **une par personnage**, comme le jeu écrit une ligne
+/// `! Achievement unlocked ! : <id>` par personnage. Propre à l'overlay (le site n'en avait pas).
+///
+/// `character` reste `None` tant que l'overlay ne sait pas qui a réussi ; le même événement
+/// renvoyé plus tard avec le nom (même signature) le complète — voir
+/// [`quest_signature`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestPayload {
+    pub quest_id: i64,
+    pub occurred_at: String,
+    pub character: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum HistoryPayload {
@@ -252,6 +270,7 @@ pub enum HistoryPayload {
     Purchase(PurchasePayload),
     Trade(TradePayload),
     PactExtraction(PactExtractionPayload),
+    Quest(QuestPayload),
 }
 
 /// Un événement d'historique prêt à être enregistré par le thread Historique
@@ -331,6 +350,30 @@ pub fn trade_signature(
         normalize(self_name),
         parts.join(",")
     )
+}
+
+/// Signature d'une réussite de quête : la quête, l'instant (heure serveur du jeu) de la rafale et
+/// le rang de la ligne dans la rafale — stable d'une relecture du log à l'autre.
+pub fn quest_signature(quest_id: i64, occurred_at_ms: i64, ordinal: u32) -> String {
+    format!("{quest_id}|{occurred_at_ms}|{ordinal}")
+}
+
+/// L'événement d'historique d'une réussite de quête.
+pub fn quest_event(
+    quest_id: i64,
+    occurred_at_ms: i64,
+    ordinal: u32,
+    character: Option<String>,
+) -> SyncEvent {
+    SyncEvent {
+        kind: HistoryEventKind::Quest,
+        signature: quest_signature(quest_id, occurred_at_ms, ordinal),
+        payload: HistoryPayload::Quest(QuestPayload {
+            quest_id,
+            occurred_at: crate::log_time::format_iso_utc(occurred_at_ms),
+            character,
+        }),
+    }
 }
 
 #[cfg(test)]

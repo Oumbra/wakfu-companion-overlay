@@ -19,6 +19,7 @@
 //! sans désaturer, il assombrit un portrait coloré sans jamais le rendre gris (essayé, rejeté).
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use overlay_engine::{class_breed::CLASS_PORTRAIT_ORDER, Gender};
 
@@ -86,11 +87,18 @@ impl GenderPair {
     }
 }
 
+/// (classe, sexe, grisé, côté en pixels) — clé d'un portrait réduit.
+type FitKey = (&'static str, Gender, bool, u32);
+
 pub struct PortraitAtlas {
     color: HashMap<&'static str, GenderPair>,
     /// Version grisée précalculée de chaque portrait — voir la doc de module pour pourquoi ce
     /// n'est pas un simple `tint()` à l'affichage.
     grey: HashMap<&'static str, GenderPair>,
+    /// Portraits réduits à la taille exacte où ils sont peints — voir [`Self::texture_fit`].
+    /// Clé : (classe, sexe, grisé, côté en pixels). `Mutex` : l'atlas est partagé en lecture
+    /// seule par les panneaux, ce cache est la seule chose qu'il remplit après son chargement.
+    fitted: Mutex<HashMap<FitKey, egui::TextureHandle>>,
 }
 
 impl PortraitAtlas {
@@ -119,7 +127,64 @@ impl PortraitAtlas {
                 },
             );
         }
-        Self { color, grey }
+        Self {
+            color,
+            grey,
+            fitted: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Comme [`Self::texture`], pour un portrait peint **plus petit** que ses 48 px natifs dans un
+    /// carré de `side_px` pixels physiques : une version réduite sur le CPU (Lanczos, alpha
+    /// prémultiplié), à la taille exacte. Sans elle, le GPU — bilinéaire, sans mipmaps chez
+    /// egui-wgpu — rééchantillonne 48 px en 20 ou 28 et le portrait crénelle (2026-11-30, même
+    /// remède que les illustrations de donjon, voir `remote_icons::fit_size`). Repli sur la
+    /// texture native quand la réduction est négligeable.
+    pub fn texture_fit(
+        &self,
+        ctx: &egui::Context,
+        class_name: &str,
+        gender: Gender,
+        ko: bool,
+        side_px: f32,
+    ) -> Option<egui::TextureHandle> {
+        let (class, f_bytes, m_bytes) = CLASS_PROFILE_ASSETS
+            .iter()
+            .find(|(name, ..)| *name == class_name)?;
+        let native = NATIVE_PORTRAIT_SIZE as u32;
+        let Some([side, _]) =
+            crate::remote_icons::fit_size([native, native], egui::vec2(side_px, side_px))
+        else {
+            return self.texture(class_name, gender, ko).cloned();
+        };
+        let key = (*class, gender, ko, side);
+        let mut fitted = self.fitted.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(handle) = fitted.get(&key) {
+            return Some(handle.clone());
+        }
+        let bytes = match gender {
+            Gender::F => f_bytes,
+            Gender::M => m_bytes,
+        };
+        let mut decoded = image::load_from_memory(bytes)
+            .expect("portrait de classe embarqué invalide — asset corrompu au build")
+            .to_rgba8();
+        if ko {
+            decoded = to_grayscale(&decoded);
+        }
+        let (width, height) = decoded.dimensions();
+        let handle = ctx.load_texture(
+            format!("class-portrait-{class}-{gender:?}-{ko}-{side}"),
+            crate::remote_icons::resize_premultiplied(
+                decoded.as_raw(),
+                width,
+                height,
+                [side, side],
+            ),
+            egui::TextureOptions::LINEAR,
+        );
+        fitted.insert(key, handle.clone());
+        Some(handle)
     }
 
     /// Texture brute pour la classe/sexe donnés (couleur, ou grisée si `ko`) — `None` si

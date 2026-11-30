@@ -291,6 +291,9 @@ pub struct RosterIndex {
     /// [`account_mates`]: RosterIndex::account_mates
     characters_by_account: Vec<Vec<String>>,
     account_by_normalized_name: HashMap<String, usize>,
+    /// Le nom affiché de chaque compte, aux rangs de `characters_by_account` — « Principal » pour
+    /// le compte principal sans nom (comme le site), « Compte n » pour un autre compte sans nom.
+    account_labels: Vec<String>,
 }
 
 impl RosterIndex {
@@ -308,7 +311,13 @@ impl RosterIndex {
         let mut game_server_by_normalized_name = HashMap::new();
         let mut characters_by_account = Vec::new();
         let mut account_by_normalized_name = HashMap::new();
+        let mut account_labels = Vec::new();
         for (account_index, account) in accounts.into_iter().enumerate() {
+            account_labels.push(match account.label.trim() {
+                "" if account.is_default || account_index == 0 => "Principal".to_string(),
+                "" => format!("Compte {}", account_index + 1),
+                label => label.to_string(),
+            });
             characters_by_account.push(
                 account
                     .characters
@@ -334,7 +343,26 @@ impl RosterIndex {
             game_server_by_normalized_name,
             characters_by_account,
             account_by_normalized_name,
+            account_labels,
         }
+    }
+
+    /// Le rang du compte de `name` (ordre de l'onglet « Personnages ») — `None` si `name` n'est
+    /// pas au roster.
+    pub fn account_of(&self, name: &str) -> Option<usize> {
+        self.account_by_normalized_name
+            .get(&normalize_wakfu_name(name))
+            .copied()
+    }
+
+    /// Le nom affiché du compte de rang `index` (« Principal » pour le compte principal sans nom).
+    pub fn account_label(&self, index: usize) -> Option<&str> {
+        self.account_labels.get(index).map(String::as_str)
+    }
+
+    /// Le nombre de comptes déclarés, vides compris.
+    pub fn account_count(&self) -> usize {
+        self.account_labels.len()
     }
 
     /// Les personnages du **même compte** que `name`, lui compris, tels que déclarés — vide si

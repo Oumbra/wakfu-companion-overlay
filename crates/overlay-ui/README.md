@@ -174,8 +174,8 @@ s'ouvrent. Deux chemins seulement parlent encore au compte web, le temps de la p
 Le roster, le profil d'alertes et les recherches de chat vivent dans `local-settings.json`
 (`overlay_engine::local_settings`). Plus rien n'est écrit au compte. Domaine de l'API configurable
 via `WAKFU_COMPANION_API_URL` (utile contre un `wrangler pages dev` local du dépôt
-`wakfu-companion`) ; repli par défaut sur `claude-dev.wakfu-companion.com`, **pas** la prod — voir
-`overlay-sync/README.md`.
+`wakfu-companion`) ; repli par défaut sur la prod, `wakfu-companion.com`, pour tous les profils —
+voir `overlay-sync/README.md`.
 
 ## Ancrage sur la fenêtre de jeu
 

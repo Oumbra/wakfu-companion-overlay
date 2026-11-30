@@ -198,6 +198,10 @@ pub enum OverlayKind {
     /// `panels::history`. Une fenêtre application comme `Login` (barre des tâches, focus, jamais
     /// ancrée sur le jeu), mais redimensionnable.
     History,
+    /// **Suivi des quêtes en jeu** (2026-11-30) — voir `panels::quest_overlay`. Créée par
+    /// `sync_windows` comme `Recap` (une par fenêtre de jeu), masquée quand le Suivi est coupé ou
+    /// qu'aucune quête n'est suivie. Déplaçable comme la Récap (`quest_placement`).
+    Quest,
 }
 
 impl OverlayKind {
@@ -248,6 +252,17 @@ pub enum ResetTarget {
     /// (`App::watchlist_counter_edit`) et le prête au rendu par
     /// [`RenderContent::watchlist_counter_edit`].
     WatchlistCounter,
+    /// La **position du suivi des quêtes** (2026-11-30) : il retourne en haut à droite du jeu et
+    /// la config oublie ses deux clés. L'onglet `Undo` au-dessus du bloc
+    /// (`panels::quest_overlay`), affiché seulement s'il a été déplacé.
+    QuestPosition,
+}
+
+/// Ce que le panneau des quêtes reçoit de l'hôte (`kind == Quest`) — voir
+/// `panels::quest_overlay`.
+pub struct QuestContent<'a> {
+    pub view: panels::quest_overlay::QuestView<'a>,
+    pub chrome: panels::quest_overlay::QuestChrome,
 }
 
 /// Regroupe les paramètres de `build_ui` au-delà de `ctx`/`raw_input` — sinon `too_many_arguments`
@@ -388,6 +403,9 @@ pub struct RenderContent<'a> {
     pub card_settings: Option<&'a mut panels::login::CardSettings>,
     /// La fenêtre d'historique (2026-11-27) — `Some` uniquement pour `kind == History`.
     pub history: Option<&'a mut panels::history::HistoryHost>,
+    /// Le suivi des quêtes (2026-11-30) — `Some` uniquement pour `kind == Quest` quand au moins
+    /// une quête est suivie.
+    pub quest: Option<QuestContent<'a>>,
 }
 
 /// Ce qu'une frame de rendu a produit, au-delà de l'affichage lui-même — étend l'ancien simple
@@ -534,6 +552,19 @@ pub struct RenderOutcome {
     pub browse_log_path: bool,
     /// Un bouton d'essai du son du volet vient d'être cliqué.
     pub test_sound: Option<panels::login::CardSound>,
+    /// Hauteur occupée par le panneau des quêtes (`kind == Quest`), réserve des onglets
+    /// comprise — même rôle que [`Self::recap_height`].
+    pub quest_height: Option<f32>,
+    /// Les gestes du joueur sur le panneau des quêtes, à appliquer par l'hôte
+    /// (`quest_host::QuestHost::apply_action`).
+    pub quest_actions: Vec<panels::quest_overlay::QuestAction>,
+    /// Le panneau des quêtes est saisi à la souris : même mécanique que [`Self::recap_drag`].
+    pub quest_drag: panels::drag::PanelDrag,
+    /// Le cadenas du panneau des quêtes vient d'être cliqué.
+    pub quest_toggle_lock: bool,
+    /// L'onglet de replacement du panneau des quêtes vient d'être cliqué : l'hôte ouvre
+    /// `OverlayKind::ResetConfirm(ResetTarget::QuestPosition)`.
+    pub quest_restore_requested: bool,
 }
 
 /// **Refonte 2026-09-01** (retour utilisateur, capture d'écran à l'appui) : le nom du personnage,
@@ -634,6 +665,16 @@ pub fn build_ui(
                 login: content.login.as_deref_mut(),
                 card_settings: content.card_settings.as_deref_mut(),
                 history: content.history.as_deref_mut(),
+                quest: content.quest.as_ref().map(|quest| QuestContent {
+                    view: panels::quest_overlay::QuestView {
+                        quests: quest.view.quests.clone(),
+                        current: quest.view.current,
+                        characters: quest.view.characters.clone(),
+                        pending: quest.view.pending,
+                        pending_deferred: quest.view.pending_deferred,
+                    },
+                    chrome: quest.chrome,
+                }),
             },
         );
         // Tout est peint, infobulles comprises : c'est le dernier moment où les couches sont
@@ -688,6 +729,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
         login,
         card_settings,
         history,
+        quest,
     } = content;
 
     let mut outcome = RenderOutcome::default();
@@ -761,6 +803,8 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
         OverlayKind::Login | OverlayKind::History => egui::Margin::ZERO,
         // Le bouton œil remplit sa fenêtre, taillée à sa mesure (`panels::click_through`).
         OverlayKind::ClickThrough => egui::Margin::ZERO,
+        // Le panneau des quêtes se place lui-même sous la réserve de ses onglets.
+        OverlayKind::Quest => egui::Margin::ZERO,
     };
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.inner_margin(inner_margin))
@@ -870,6 +914,25 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                 // rendu. Fenêtre de connexion (2026-09-14) — voir `panels::login`. `login` est
                 // `Some` uniquement pour ce `kind` (même règle et même repli silencieux que
                 // `options`).
+                OverlayKind::Quest => {
+                    if let Some(quest) = quest {
+                        let quest_outcome = panels::quest_overlay::show(
+                            ui,
+                            &quest.view,
+                            quest.chrome,
+                            &mut panels::quest_overlay::QuestDeps {
+                                portraits,
+                                remote_icons,
+                                remote_icon_textures,
+                            },
+                        );
+                        outcome.quest_height = Some(quest_outcome.height);
+                        outcome.quest_actions = quest_outcome.actions;
+                        outcome.quest_drag = quest_outcome.drag;
+                        outcome.quest_toggle_lock = quest_outcome.toggle_lock;
+                        outcome.quest_restore_requested = quest_outcome.restore_requested;
+                    }
+                }
                 OverlayKind::History => {
                     if let Some(host) = history {
                         host.refresh_if_changed();
@@ -886,6 +949,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                                 portraits: Some(portraits),
                                 avatars,
                                 remote_icons,
+                                roster: Some(&host.roster),
                                 today: chrono::Local::now().date_naive(),
                             },
                             remote_icon_textures,
@@ -952,6 +1016,10 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                         ResetTarget::CombatPosition => Some((
                             "Replacer le panneau de combat à sa hauteur d'origine ?",
                             "combat.replacement",
+                        )),
+                        ResetTarget::QuestPosition => Some((
+                            "Replacer le suivi des quêtes à son emplacement d'origine ?",
+                            "quetes.replacement",
                         )),
                         // Pas une question : la modale d'édition (2026-10-05).
                         ResetTarget::WatchlistCounter => None,

@@ -97,6 +97,7 @@ fn main() {
             portraits: None,
             avatars: None,
             remote_icons: &remote_icons,
+            roster: None,
             today,
         };
         let started = std::time::Instant::now();

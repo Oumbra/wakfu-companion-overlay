@@ -44,12 +44,53 @@ MARQUEUR="/etc/wakfu-render-pinned"
 # sudo sur un poste de dev.
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
 
+# `snapshot.ubuntu.com` répond parfois 503 sur un fichier d'index ou un paquet : le 2026-11-30, le
+# CI et la régénération des captures ont échoué trois fois de suite sur un seul index en 503, avant
+# toute compilation, alors que les autres index de la même suite répondaient. APT réessaie donc
+# chaque téléchargement (`Acquire::Retries`), et chaque commande APT entière est rejouée quelques
+# fois en espaçant les essais — une panne qui dure plus de quelques minutes échoue quand même,
+# explicitement.
+APT_OPTS=(-o Acquire::Retries=8 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+
+# **Cache des paquets de l'instantané** (facultatif, `WAKFU_APT_CACHE_DIR`). Incident du
+# 2026-11-30 : `snapshot.ubuntu.com` a répondu 503 puis a ralenti au point que cette installation
+# dépassait 15 min — cinq runs rouges d'affilée, release bloquée, sans une ligne de code en cause.
+# Un instantané daté ne change jamais : ses index et ses `.deb`, téléchargés une fois, restent
+# valides pour toujours. Le CI les garde donc en cache (`actions/cache`, clé = date de l'instantané
+# + hash de ce script) dans ce dossier, et l'installation suivante se fait SANS RÉSEAU
+# (`apt-get install --no-download`). Mêmes fichiers, mêmes versions : le rendu reste identique.
+# Dossiers dédiés plutôt que `/var/cache/apt/archives` : l'image Docker d'Ubuntu y efface chaque
+# `.deb` après installation (`/etc/apt/apt.conf.d/docker-clean`).
+CACHE_DIR="${WAKFU_APT_CACHE_DIR:-}"
+SNAP_OPTS=()
+if [ -n "$CACHE_DIR" ]; then
+  $SUDO mkdir -p "$CACHE_DIR/lists/partial" "$CACHE_DIR/archives/partial"
+  SNAP_OPTS=(-o "Dir::State::lists=$CACHE_DIR/lists" -o "Dir::Cache::archives=$CACHE_DIR/archives")
+fi
+apt_retry() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if $SUDO env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" "$@"; then
+      return 0
+    fi
+    if [ "$attempt" -lt 5 ]; then
+      echo "apt-get $* : échec (essai ${attempt}/5), nouvel essai dans $((attempt * 30)) s" >&2
+      sleep $((attempt * 30))
+    fi
+  done
+  echo "ERREUR : apt-get $* a échoué cinq fois (archive ou instantané indisponible)." >&2
+  return 1
+}
+
 # `snapshot.ubuntu.com` impose TLS (une source `http` est redirigée en 301). Une image Ubuntu nue
 # n'a pas `ca-certificates` : pointer APT vers l'instantané d'emblée échouerait sur un « certificate
 # issuer is unknown » avant d'avoir pu installer le paquet qui règle le problème. Ce paquet-là (et
 # lui seul) vient donc des sources par défaut. Il ne participe à aucun rendu.
-$SUDO apt-get update
-$SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates
+# Déjà présent dans le conteneur du CI (étape d'amorçage) : inutile de toucher au réseau.
+if ! dpkg -s ca-certificates > /dev/null 2>&1; then
+  apt_retry update
+  apt_retry install -y --no-install-recommends ca-certificates
+fi
 
 # Format deb822 d'Ubuntu 24.04, réécrit d'un bloc vers l'instantané. Les trois suites d'où viennent
 # Mesa et ses dépendances — dont `libllvm`, que lavapipe embarque et qui pèse autant que Mesa sur le
@@ -62,19 +103,21 @@ printf '%s\n' \
   'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
   | $SUDO tee /etc/apt/sources.list.d/ubuntu.sources > /dev/null
 
-$SUDO apt-get update
 # `patch`, `curl`, `xz-utils` : requis par `patches/setup-vendor.sh` (vendor wgpu-hal).
 # `libasound2-dev`/`pkg-config` : `rodio` → `alsa-sys` (voir §17.1 du plan).
 # `mesa-vulkan-drivers` : lavapipe, le rendu lui-même.
-$SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  build-essential \
-  curl \
-  git \
-  libasound2-dev \
-  mesa-vulkan-drivers \
-  patch \
-  pkg-config \
-  xz-utils
+PAQUETS=(build-essential curl git libasound2-dev mesa-vulkan-drivers patch pkg-config xz-utils)
+# Cache plein : installation hors ligne. Cache absent, incomplet ou corrompu : `--no-download`
+# échoue sans rien installer, et on retombe sur le réseau.
+if [ -n "$CACHE_DIR" ] && compgen -G "$CACHE_DIR/archives/*.deb" > /dev/null \
+  && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get "${SNAP_OPTS[@]}" \
+    install -y --no-install-recommends --no-download "${PAQUETS[@]}"; then
+  echo "Paquets de l'instantané installés depuis le cache (${CACHE_DIR}), sans réseau."
+else
+  # `${SNAP_OPTS[@]+...}` : un tableau vide sous `set -u` ferait échouer bash < 4.4.
+  apt_retry ${SNAP_OPTS[@]+"${SNAP_OPTS[@]}"} update
+  apt_retry ${SNAP_OPTS[@]+"${SNAP_OPTS[@]}"} install -y --no-install-recommends "${PAQUETS[@]}"
+fi
 
 MESA_INSTALLE="$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)"
 echo "mesa-vulkan-drivers=${MESA_INSTALLE} (instantané ${SNAPSHOT})"

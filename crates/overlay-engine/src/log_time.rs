@@ -160,6 +160,11 @@ impl LogDateTracker {
     }
 }
 
+/// L'heure du poste (ms UTC).
+pub fn now_ms() -> i64 {
+    system_now_ms()
+}
+
 fn system_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

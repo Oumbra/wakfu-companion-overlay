@@ -137,6 +137,21 @@ pub struct AutocompleteEntry {
     pub action: Option<DsIcon>,
     /// L'infobulle de [`AutocompleteEntry::action`] — sans elle, le glyphe reste une énigme.
     pub action_tooltip: Option<String>,
+    /// **Un texte secondaire**, grisé et aligné à droite (2026-11-30) : le type et le chemin d'une
+    /// quête, que son seul nom ne distingue pas toujours d'une homonyme. Coupé par « … » au-delà
+    /// de la moitié de la rangée ; le libellé, lui, s'arrête avant. Ni sur une entrée désactivée
+    /// (sa mention prend la place), ni avec une action.
+    pub detail: Option<String>,
+    /// **Une teinte propre à l'entrée** (2026-11-30), posée sur son libellé seul — jamais sur son
+    /// image, qui garde ses couleurs : le code couleur quêtes / exploits d'Options › Suivi ›
+    /// Quêtes. `None` (défaut) : libellé dans la couleur du jeu — aucun autre appelant ne change.
+    /// Ignorée sur une entrée désactivée, que le gris doit continuer de dire « déjà suivie ».
+    pub tint: Option<egui::Color32>,
+    /// **La teinte de l'entrée sur la rangée surlignée** (2026-11-30) : le beige du survol
+    /// (`SELECT_ROW_HIGHLIGHT`) est trop clair pour une teinte pâle — un bleu pâle y tombe sous
+    /// 2:1 de contraste. L'appelant fournit donc une variante foncée pour cette rangée. `None`
+    /// (défaut) : la rangée surlignée garde [`AutocompleteEntry::tint`].
+    pub tint_highlight: Option<egui::Color32>,
 }
 
 impl AutocompleteEntry {
@@ -151,6 +166,9 @@ impl AutocompleteEntry {
             mention: None,
             action: None,
             action_tooltip: None,
+            detail: None,
+            tint: None,
+            tint_highlight: None,
         }
     }
 }
@@ -166,6 +184,12 @@ pub struct AutocompleteFilter {
     pub icon: Option<SizedTexture>,
     /// Infobulle du bouton.
     pub tooltip: String,
+    /// Teinte de l'icône (2026-11-30) — la même que les entrées de la catégorie, pour que le
+    /// filtre et ses suggestions se reconnaissent. `None` (défaut) : icône blanche, comme avant.
+    pub tint: Option<egui::Color32>,
+    /// Teinte de l'icône sur la case surlignée (actif ou survol) — voir
+    /// [`AutocompleteEntry::tint_highlight`]. `None` (défaut) : [`AutocompleteFilter::tint`].
+    pub tint_highlight: Option<egui::Color32>,
 }
 
 impl AutocompleteFilter {
@@ -175,6 +199,8 @@ impl AutocompleteFilter {
             category: None,
             icon,
             tooltip: tooltip.into(),
+            tint: None,
+            tint_highlight: None,
         }
     }
 
@@ -184,7 +210,16 @@ impl AutocompleteFilter {
             category: Some(category),
             icon,
             tooltip: tooltip.into(),
+            tint: None,
+            tint_highlight: None,
         }
+    }
+
+    /// Teinte l'icône du filtre — voir [`AutocompleteFilter::tint`].
+    pub fn tinted(mut self, tint: egui::Color32, on_highlight: egui::Color32) -> Self {
+        self.tint = Some(tint);
+        self.tint_highlight = Some(on_highlight);
+        self
     }
 }
 
@@ -219,6 +254,7 @@ pub struct Autocomplete<'a> {
     max_visible_rows: usize,
     enabled: bool,
     search_icon: bool,
+    gem_column: bool,
     fill_on_select: bool,
     log_name: Option<String>,
     forced_open: Option<bool>,
@@ -242,6 +278,7 @@ impl<'a> Autocomplete<'a> {
             max_visible_rows: tokens::AUTOCOMPLETE_MAX_VISIBLE_ROWS,
             enabled: true,
             search_icon: true,
+            gem_column: true,
             fill_on_select: false,
             log_name: None,
             forced_open: None,
@@ -254,6 +291,15 @@ impl<'a> Autocomplete<'a> {
     /// rien (voir la doc de module).
     pub fn entries(mut self, entries: &'a [AutocompleteEntry]) -> Self {
         self.entries = entries;
+        self
+    }
+
+    /// Réserve (défaut) ou non la colonne de la gemme de rareté devant l'image. Une liste qui n'a
+    /// **jamais** de gemme (quêtes, exploits) la retire : sans quoi chaque rangée commence par
+    /// un blanc de 20 points. Choix de l'appelant et non déduit des entrées : une liste d'objets
+    /// dont seuls des monstres (sans gemme) répondent ne doit pas se décaler d'une frappe à l'autre.
+    pub fn gem_column(mut self, gem_column: bool) -> Self {
+        self.gem_column = gem_column;
         self
     }
 
@@ -861,10 +907,11 @@ impl<'a> Autocomplete<'a> {
                 );
             }
             if let Some(icon) = filtre.icon {
+                let base = filtre.tint.unwrap_or(egui::Color32::WHITE);
                 let teinte = if est_actif || response.hovered() {
-                    egui::Color32::WHITE
+                    filtre.tint_highlight.unwrap_or(base)
                 } else {
-                    egui::Color32::from_white_alpha(tokens::AUTOCOMPLETE_FILTER_IDLE_ALPHA)
+                    base.gamma_multiply_u8(tokens::AUTOCOMPLETE_FILTER_IDLE_ALPHA)
                 };
                 let boite = cell.shrink(tokens::AUTOCOMPLETE_FILTER_ICON_PAD);
                 let peint = fit::contain_rect(boite, icon.size);
@@ -923,10 +970,17 @@ impl<'a> Autocomplete<'a> {
 
         // **Aucune surbrillance sur une entrée désactivée**, même survolée : une ligne grisée qui
         // s'allume promet un clic qui n'arrivera pas.
-        if !entry.disabled && (rang == active || response.hovered()) {
+        let highlighted = !entry.disabled && (rang == active || response.hovered());
+        if highlighted {
             ui.painter()
                 .rect_filled(row, 0, tokens::SELECT_ROW_HIGHLIGHT);
         }
+        // La teinte propre à l'entrée, foncée sur la rangée surlignée si l'appelant en fournit une.
+        let tint = if highlighted {
+            entry.tint_highlight.or(entry.tint)
+        } else {
+            entry.tint
+        };
         if response.hovered() && !entry.disabled {
             outcome.hovered_row = Some(rang);
         }
@@ -951,8 +1005,14 @@ impl<'a> Autocomplete<'a> {
             let peint = fit::contain_rect(boite, gem.size);
             egui::Image::from_texture(SizedTexture::new(gem.id, peint.size())).paint_at(ui, peint);
         }
+        // Sans colonne de gemme, l'image prend sa place, au bord de la marge.
+        let decalage = if self.gem_column {
+            tokens::AUTOCOMPLETE_IMAGE_COLUMN_OFFSET
+        } else {
+            0.0
+        };
         let colonne = egui::Rect::from_min_size(
-            egui::pos2(marge + tokens::AUTOCOMPLETE_IMAGE_COLUMN_OFFSET, row.top()),
+            egui::pos2(marge + decalage, row.top()),
             Vec2::new(tokens::AUTOCOMPLETE_IMAGE_COLUMN, row.height()),
         );
         if let Some(image) = entry.image {
@@ -963,6 +1023,8 @@ impl<'a> Autocomplete<'a> {
                 Vec2::splat(tokens::AUTOCOMPLETE_IMAGE_SIZE),
             );
             let peint = fit::contain_rect(boite, image.size);
+            // Jamais teintée : une illustration en couleurs multipliée par la teinte du libellé
+            // devient une silhouette (retour utilisateur du 2026-11-30).
             egui::Image::from_texture(SizedTexture::new(image.id, peint.size()))
                 .paint_at(ui, peint);
         }
@@ -971,12 +1033,38 @@ impl<'a> Autocomplete<'a> {
         let couleur = if entry.disabled {
             tokens::TEXT_DISABLED
         } else {
-            tokens::SELECT_TEXT
+            tint.unwrap_or(tokens::SELECT_TEXT)
         };
+        // Le texte secondaire d'abord : c'est lui qui dit où le libellé doit s'arrêter.
+        let mut label_right = row.right();
+        if let (false, None, Some(detail)) = (entry.disabled, entry.action, entry.detail.as_ref()) {
+            let right = row.right() - tokens::AUTOCOMPLETE_MENTION_MARGIN;
+            let max_width = (row.width() / 2.0).max(40.0);
+            let font = text::label_font(ui.ctx(), tokens::AUTOCOMPLETE_MENTION_FONT_SIZE);
+            // Sur la surbrillance dorée, le gris des mentions ne se lit plus : la couleur du
+            // libellé, atténuée.
+            let detail_color = if highlighted {
+                tokens::SELECT_TEXT.gamma_multiply(0.75)
+            } else {
+                tokens::TEXT_DISABLED
+            };
+            let mut job =
+                egui::text::LayoutJob::simple_singleline(detail.clone(), font, detail_color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+            let galley = ui.painter().layout_job(job);
+            let left = right - galley.size().x;
+            ui.painter().galley(
+                egui::pos2(left, row.center().y - galley.size().y / 2.0),
+                galley,
+                detail_color,
+            );
+            label_right = left - tokens::AUTOCOMPLETE_ROW_GAP;
+        }
         // Écrêté à la rangée : un nom long ne déborde pas sur le panneau voisin, où il passerait
         // pour un bug de mise en page.
+        let label_clip = egui::Rect::from_min_max(row.min, egui::pos2(label_right, row.max.y));
         ui.painter()
-            .with_clip_rect(row.intersect(ui.clip_rect()))
+            .with_clip_rect(label_clip.intersect(ui.clip_rect()))
             .text(
                 egui::pos2(x, row.center().y),
                 Align2::LEFT_CENTER,

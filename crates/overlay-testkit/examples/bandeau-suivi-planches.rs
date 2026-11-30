@@ -406,6 +406,7 @@ fn harnais(p: Planche) -> Harness<'static> {
                     login: None,
                     card_settings: None,
                     history: None,
+                    quest: None,
                 },
             );
 

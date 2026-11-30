@@ -9,13 +9,18 @@
 //! `HistoryStore::reassign_fight_loot` / `reassign_trade_item` / `reassign_purchases`, et les vues
 //! relisent la base.
 //!
+//! Depuis le Récap, la correction vise **tous les combats de la période** (ou de la ligne dépliée)
+//! qui portent l'objet : la liste, groupée par jour, se coche en entier, par jour ou combat par
+//! combat, et le lot entier de chaque combat coché passe sur l'objet choisi.
+//!
 //! Les vues **demandent** l'ouverture ([`open`]) ; la fenêtre peint le menu par-dessus tout
 //! ([`show`]), une fois par frame, et dit si la base a changé.
 
 use std::collections::HashSet;
 
 use egui::{Align2, Color32, Rect, Sense, Ui};
-use overlay_engine::IconRef;
+use overlay_engine::{IconRef, WakfuRarity};
+use overlay_history::ItemFight;
 
 use super::{format, HistoryContext};
 use crate::design::{self, text, tokens, DsIcon};
@@ -50,6 +55,14 @@ pub enum Target {
         item_name: Option<String>,
         quantity: i64,
     },
+    /// Une ligne du butin du Récap : les combats de la période qui portent l'objet, du plus
+    /// récent au plus ancien.
+    RecapLoot {
+        item_name: Option<String>,
+        /// Libellé de la période (« août 2026 »).
+        period: String,
+        fights: Vec<ItemFight>,
+    },
 }
 
 /// Une demande d'ouverture du menu.
@@ -69,7 +82,7 @@ struct Open {
     request: Request,
     /// Quantité à corriger (butin), de 1 au lot entier.
     quantity: i64,
-    /// Achats cochés (achats) — tous au départ, comme le site.
+    /// Achats cochés (achats) ou combats cochés (Récap) — tous au départ, comme le site.
     selected: HashSet<i64>,
 }
 
@@ -146,10 +159,11 @@ pub fn show(
             Target::FightLoot { quantity, .. } | Target::TradeItem { quantity, .. } => {
                 (*quantity).max(1)
             }
-            Target::Purchases(_) => 1,
+            Target::Purchases(_) | Target::RecapLoot { .. } => 1,
         };
         let selected = match &request.target {
             Target::Purchases(records) => records.iter().map(|record| record.id).collect(),
+            Target::RecapLoot { fights, .. } => fights.iter().map(|fight| fight.fight_id).collect(),
             Target::FightLoot { .. } | Target::TradeItem { .. } => HashSet::new(),
         };
         state.open = Some(Open {
@@ -162,12 +176,14 @@ pub fn show(
         return false;
     };
     let candidates = ctx.catalog.item_homonyms(&open.request.name).to_vec();
+    let recap = matches!(open.request.target, Target::RecapLoot { .. });
+    let width = if recap { RECAP_WIDTH } else { WIDTH };
 
     let mut chosen = None;
-    let response = menu(modal_id(), open.request.pos, WIDTH).show(ui.ctx(), |ui| {
-        ui.set_width(WIDTH);
+    let response = menu(modal_id(), open.request.pos, width).show(ui.ctx(), |ui| {
+        ui.set_width(width);
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-        title(ui);
+        title(ui, width);
         ui.add_space(4.0);
         if candidates.len() < 2 {
             return;
@@ -179,22 +195,39 @@ pub fn show(
             Target::Purchases(records) => {
                 records_list(ui, records, &mut open.selected);
             }
+            Target::RecapLoot { period, fights, .. } => {
+                recap::fights(
+                    ui,
+                    width,
+                    (&open.request.name, period),
+                    fights,
+                    &mut open.selected,
+                    ctx,
+                    textures,
+                );
+                ui.add_space(6.0);
+                recap::caption(ui, width, "Remplacer par", None);
+            }
         }
         let has_selection = match &open.request.target {
             Target::FightLoot { .. } | Target::TradeItem { .. } => true,
-            Target::Purchases(_) => !open.selected.is_empty(),
+            Target::Purchases(_) | Target::RecapLoot { .. } => !open.selected.is_empty(),
         };
         for &id in &candidates {
             if candidate(
                 ui,
+                width,
                 id,
                 open.request.current_id,
-                has_selection,
+                (has_selection, recap),
                 ctx,
                 textures,
             ) {
                 chosen = Some(id);
             }
+        }
+        if let Target::RecapLoot { fights, .. } = &open.request.target {
+            recap::footer(ui, width, fights, &open.selected);
         }
     });
     let close = response.should_close() || response.backdrop_response.secondary_clicked();
@@ -239,6 +272,23 @@ pub fn show(
                     .reassign_purchases(&ids, new_id)
                     .map(|changed| changed > 0)
             }
+            Target::RecapLoot {
+                item_name, fights, ..
+            } => fights
+                .iter()
+                .filter(|fight| open.selected.contains(&fight.fight_id))
+                .try_fold(0, |moved, fight| {
+                    store
+                        .reassign_fight_loot(
+                            fight.fight_id,
+                            open.request.current_id,
+                            item_name.as_deref(),
+                            fight.quantity,
+                            new_id,
+                        )
+                        .map(|done| moved + done)
+                })
+                .map(|moved| moved > 0),
         };
         match result {
             Ok(done) => {
@@ -260,6 +310,8 @@ pub fn show(
 
 /// Largeur du menu (`.item-picker` : 280 px, à l'échelle de la fenêtre).
 const WIDTH: f32 = 300.0;
+/// Largeur du menu ouvert depuis le Récap : la liste des combats porte heure, donjon et quantité.
+const RECAP_WIDTH: f32 = 400.0;
 const MARGIN: f32 = 8.0;
 /// `--surface-raised`, `--surface-active`, `--border-strong`, `--text-bright`.
 pub(super) const FILL: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
@@ -350,9 +402,9 @@ pub(super) fn spaced_caps(
 }
 
 /// « INTERAGIR », en bleu (`.item-picker-title`).
-fn title(ui: &mut Ui) {
+fn title(ui: &mut Ui, width: f32) {
     let galley = spaced_caps(ui, "Interagir", 12.5, tokens::OVERLAY_ACCENT, true);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(WIDTH, galley.size().y), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, galley.size().y), Sense::hover());
     ui.painter()
         .galley(rect.left_top(), galley, tokens::OVERLAY_ACCENT);
 }
@@ -472,12 +524,14 @@ fn records_list(ui: &mut Ui, records: &[PurchaseRecord], selected: &mut HashSet<
         });
 }
 
-/// Un objet candidat (`.item-picker-item`) : gemme de rareté, icône, nom. Rend `true` au clic.
+/// Un objet candidat (`.item-picker-item`) : gemme de rareté, icône, nom ; depuis le Récap
+/// (`with_rarity`), la rareté en toutes lettres à droite. Rend `true` au clic.
 fn candidate(
     ui: &mut Ui,
+    width: f32,
     id: i64,
     current: Option<i64>,
-    has_selection: bool,
+    (has_selection, with_rarity): (bool, bool),
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
 ) -> bool {
@@ -488,11 +542,15 @@ fn candidate(
     } else {
         Sense::hover()
     };
-    let (row, response) = ui.allocate_exact_size(egui::vec2(WIDTH, 34.0), sense);
+    let (row, response) = ui.allocate_exact_size(egui::vec2(width, 34.0), sense);
     let response = if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else if !is_current {
-        response.on_hover_text("Sélectionnez au moins une ligne")
+        response.on_hover_text(if with_rarity {
+            "Cochez au moins un combat"
+        } else {
+            "Sélectionnez au moins une ligne"
+        })
     } else {
         response
     };
@@ -534,9 +592,31 @@ fn candidate(
     if let Some(item_icon) = ctx.catalog.find_item_icon(&name, Some(id)) {
         super::paint_remote_icon(ui, &painter, icon, &item_icon, ctx.remote_icons, textures);
     }
+    let mut name_right = row.right() - 8.0;
+    if with_rarity {
+        let (label, color) = if is_current {
+            (
+                format!("{} · actuelle", rarity_label(rarity)),
+                tokens::OVERLAY_TEXT_MUTED,
+            )
+        } else {
+            (
+                rarity_label(rarity).to_string(),
+                crate::rarity_bridge::rarity_color(rarity),
+            )
+        };
+        let drawn = painter.text(
+            egui::pos2(row.right() - 10.0, row.center().y),
+            Align2::RIGHT_CENTER,
+            label,
+            text::label_font(ui.ctx(), 12.0),
+            color,
+        );
+        name_right = drawn.left() - 8.0;
+    }
     let name_rect = Rect::from_min_max(
         egui::pos2(icon.right() + 8.0, row.top()),
-        egui::pos2(row.right() - 8.0, row.bottom()),
+        egui::pos2(name_right, row.bottom()),
     );
     painter.with_clip_rect(name_rect).text(
         name_rect.left_center(),
@@ -550,4 +630,517 @@ fn candidate(
         painter.rect_filled(row, 5.0, Color32::from_black_alpha(100));
     }
     response.clicked() && enabled
+}
+
+/// Le nom d'une rareté, au féminin (« une rareté commune »).
+fn rarity_label(rarity: WakfuRarity) -> &'static str {
+    match rarity {
+        WakfuRarity::Old => "Ancienne",
+        WakfuRarity::Common => "Commune",
+        WakfuRarity::Rare => "Rare",
+        WakfuRarity::Mythical => "Mythique",
+        WakfuRarity::Legendary => "Légendaire",
+        WakfuRarity::Memory => "Souvenir",
+        WakfuRarity::Epic => "Épique",
+        WakfuRarity::Relic => "Relique",
+    }
+}
+
+/// Le menu ouvert depuis le Récap : les combats concernés, à cocher.
+mod recap {
+    use std::collections::HashSet;
+
+    use chrono::NaiveDate;
+    use egui::{Align2, Color32, Rect, Sense, Ui};
+    use overlay_history::ItemFight;
+
+    use super::super::{format, HistoryContext};
+    use super::{spaced_caps, BRIGHT};
+    use crate::design::{text, tokens, DsIcon};
+    use crate::remote_icons::RemoteIconTextures;
+
+    const FIGHT_ROW: f32 = 30.0;
+    const DAY_ROW: f32 = 26.0;
+    /// Combats visibles sans défiler, sous leur titre de jour.
+    const VISIBLE_ROWS: f32 = 5.0;
+    const LIST_FILL: Color32 = Color32::from_rgb(0x13, 0x16, 0x1A);
+    const LIST_BORDER: Color32 = Color32::from_rgb(0x2F, 0x35, 0x3C);
+    const ALL_FILL: Color32 = Color32::from_rgb(0x1E, 0x22, 0x28);
+    const DAY_FILL: Color32 = Color32::from_rgb(0x20, 0x25, 0x2B);
+    const DAY_GOLD: Color32 = Color32::from_rgb(0xF4, 0xD8, 0x9E);
+    const ROW_LINE: Color32 = Color32::from_rgb(0x1E, 0x22, 0x27);
+    const ROW_HOVER: Color32 = Color32::from_rgb(0x1B, 0x20, 0x26);
+    const OFF: Color32 = Color32::from_rgb(0x5E, 0x63, 0x6A);
+    const SOFT: Color32 = Color32::from_rgb(0xC9, 0xCD, 0xD2);
+    const BOX_FILL: Color32 = Color32::from_rgb(0x0F, 0x12, 0x15);
+    const BOX_BORDER: Color32 = Color32::from_rgb(0x5D, 0x66, 0x70);
+
+    /// L'état d'une case : un combat est coché ou non ; un jour ou « Tout cocher » peut l'être en
+    /// partie.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Check {
+        Off,
+        On,
+        Mixed,
+    }
+
+    fn check_of<'f>(
+        fights: impl IntoIterator<Item = &'f ItemFight>,
+        selected: &HashSet<i64>,
+    ) -> Check {
+        let (mut on, mut total) = (0, 0);
+        for fight in fights {
+            total += 1;
+            on += usize::from(selected.contains(&fight.fight_id));
+        }
+        match on {
+            0 => Check::Off,
+            n if n == total => Check::On,
+            _ => Check::Mixed,
+        }
+    }
+
+    /// Coche tout si la case n'est pas pleine, sinon décoche tout.
+    fn flip<'f>(
+        fights: impl IntoIterator<Item = &'f ItemFight> + Clone,
+        selected: &mut HashSet<i64>,
+    ) {
+        let fill = check_of(fights.clone(), selected) != Check::On;
+        for fight in fights {
+            if fill {
+                selected.insert(fight.fight_id);
+            } else {
+                selected.remove(&fight.fight_id);
+            }
+        }
+    }
+
+    fn paint_check(ui: &Ui, painter: &egui::Painter, center: egui::Pos2, check: Check) {
+        let rect = Rect::from_center_size(center, egui::vec2(15.0, 15.0));
+        match check {
+            Check::On => {
+                painter.rect_filled(rect, 3.0, tokens::OVERLAY_ACCENT);
+                super::super::paint_icon(
+                    ui,
+                    painter,
+                    center,
+                    DsIcon::Victory,
+                    10.0,
+                    Color32::BLACK,
+                );
+            }
+            Check::Mixed => {
+                painter.rect_filled(rect, 3.0, BOX_FILL);
+                painter.rect_stroke(
+                    rect,
+                    3.0,
+                    egui::Stroke::new(1.5, tokens::OVERLAY_ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+                painter.rect_filled(
+                    Rect::from_center_size(center, egui::vec2(8.0, 2.0)),
+                    1.0,
+                    tokens::OVERLAY_ACCENT,
+                );
+            }
+            Check::Off => {
+                painter.rect_filled(rect, 3.0, BOX_FILL);
+                painter.rect_stroke(
+                    rect,
+                    3.0,
+                    egui::Stroke::new(1.5, BOX_BORDER),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+
+    /// Un intitulé en capitales grises, et un compte à droite.
+    pub(super) fn caption(ui: &mut Ui, width: f32, label: &str, count: Option<String>) {
+        let galley = spaced_caps(ui, label, 11.0, tokens::OVERLAY_TEXT_MUTED, false);
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, galley.size().y + 4.0), Sense::hover());
+        ui.painter().galley(
+            rect.left_top() + egui::vec2(2.0, 2.0),
+            galley,
+            tokens::OVERLAY_TEXT_MUTED,
+        );
+        if let Some(count) = count {
+            ui.painter().text(
+                egui::pos2(rect.right() - 2.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                count,
+                text::label_font(ui.ctx(), 12.0),
+                SOFT,
+            );
+        }
+    }
+
+    /// Le nom et la période (« Larme d'Ogrest · août 2026 »), les combats groupés par jour avec
+    /// leurs cases, et « Tout cocher ».
+    pub(super) fn fights(
+        ui: &mut Ui,
+        width: f32,
+        (name, period): (&str, &str),
+        fights: &[ItemFight],
+        selected: &mut HashSet<i64>,
+        ctx: &HistoryContext<'_>,
+        textures: &mut RemoteIconTextures,
+    ) {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            name,
+            0.0,
+            egui::TextFormat {
+                font_id: text::label_strong_font(ui.ctx(), 13.0),
+                color: BRIGHT,
+                ..Default::default()
+            },
+        );
+        job.append(
+            &format!(" · {period}"),
+            0.0,
+            egui::TextFormat {
+                font_id: text::label_font(ui.ctx(), 13.0),
+                color: SOFT,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = width;
+        job.wrap.max_rows = 1;
+        let galley = ui.painter().layout_job(job);
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, galley.size().y + 4.0), Sense::hover());
+        ui.painter().galley(rect.left_top(), galley, BRIGHT);
+
+        let checked = fights
+            .iter()
+            .filter(|fight| selected.contains(&fight.fight_id))
+            .count();
+        caption(
+            ui,
+            width,
+            "Combats concernés",
+            Some(format!("{checked} / {}", fights.len())),
+        );
+        if fights.is_empty() {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("Aucun combat de la période ne porte cet objet.")
+                    .color(tokens::OVERLAY_TEXT_MUTED),
+            );
+            return;
+        }
+
+        // « Tout cocher ».
+        let (row, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            tracing::info!(">>> clic historique.correction.recap.tout");
+            flip(fights, selected);
+        }
+        let painter = ui.painter();
+        painter.rect_filled(row, 4.0, ALL_FILL);
+        painter.rect_stroke(
+            row,
+            4.0,
+            egui::Stroke::new(
+                1.0,
+                if response.hovered() {
+                    tokens::OVERLAY_ACCENT
+                } else {
+                    LIST_BORDER
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        paint_check(
+            ui,
+            painter,
+            egui::pos2(row.left() + 16.0, row.center().y),
+            check_of(fights, selected),
+        );
+        painter.text(
+            egui::pos2(row.left() + 32.0, row.center().y),
+            Align2::LEFT_CENTER,
+            "Tout cocher",
+            text::label_strong_font(ui.ctx(), 13.0),
+            BRIGHT,
+        );
+
+        // Les combats, par jour (ils arrivent du plus récent au plus ancien).
+        let mut days: Vec<(NaiveDate, Vec<&ItemFight>)> = Vec::new();
+        for fight in fights {
+            let day = format::local_day(fight.started_at);
+            match days.last_mut() {
+                Some((last, list)) if *last == day => list.push(fight),
+                _ => days.push((day, vec![fight])),
+            }
+        }
+        let content = days.len() as f32 * DAY_ROW + fights.len() as f32 * FIGHT_ROW;
+        let height = content.min(DAY_ROW + VISIBLE_ROWS * FIGHT_ROW);
+        let (frame, _) = ui.allocate_exact_size(egui::vec2(width, height + 2.0), Sense::hover());
+        ui.painter().rect_filled(frame, 4.0, LIST_FILL);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(frame.shrink(1.0)));
+        egui::ScrollArea::vertical()
+            .id_salt("historique-correction-recap")
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let inner = ui.available_width();
+                let viewport = ui.clip_rect();
+                let mut headers: Vec<Rect> = Vec::with_capacity(days.len());
+                for (index, (day, list)) in days.iter().enumerate() {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(inner, DAY_ROW), Sense::hover());
+                    headers.push(rect);
+                    if day_header(ui, rect, ("jour", index), *day, list, selected, ctx) {
+                        flip(list.iter().copied(), selected);
+                    }
+                    for fight in list {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(inner, FIGHT_ROW), Sense::hover());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        let on = selected.contains(&fight.fight_id);
+                        if fight_row(ui, rect, fight, on, ctx, textures)
+                            && !selected.remove(&fight.fight_id)
+                        {
+                            selected.insert(fight.fight_id);
+                        }
+                    }
+                }
+                // Le titre du jour défilé reste collé en haut, poussé par le suivant.
+                let current = headers.iter().rposition(|rect| rect.top() < viewport.top());
+                if let Some(index) = current {
+                    let mut top = viewport.top();
+                    if let Some(next) = headers.get(index + 1) {
+                        top = top.min(next.top() - DAY_ROW);
+                    }
+                    let rect = Rect::from_min_size(
+                        egui::pos2(headers[index].left(), top),
+                        egui::vec2(inner, DAY_ROW),
+                    );
+                    let (day, list) = &days[index];
+                    if day_header(ui, rect, ("jour-colle", index), *day, list, selected, ctx) {
+                        flip(list.iter().copied(), selected);
+                    }
+                }
+            });
+        ui.painter().rect_stroke(
+            frame,
+            4.0,
+            egui::Stroke::new(1.0, LIST_BORDER),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// Le titre d'un jour : sa case, sa date, son nombre de combats. Rend `true` au clic.
+    fn day_header(
+        ui: &Ui,
+        rect: Rect,
+        salt: (&str, usize),
+        day: NaiveDate,
+        list: &[&ItemFight],
+        selected: &HashSet<i64>,
+        ctx: &HistoryContext<'_>,
+    ) -> bool {
+        let response = ui
+            .interact(rect, ui.id().with(salt), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
+        painter.rect_filled(rect, 0.0, DAY_FILL);
+        painter.hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, LIST_BORDER),
+        );
+        paint_check(
+            ui,
+            &painter,
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            check_of(list.iter().copied(), selected),
+        );
+        painter.text(
+            egui::pos2(rect.left() + 32.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            format::relative_day(day, ctx.today),
+            text::label_strong_font(ui.ctx(), 12.5),
+            DAY_GOLD,
+        );
+        painter.text(
+            egui::pos2(rect.right() - 12.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{} combat(s)", list.len()),
+            text::label_font(ui.ctx(), 12.0),
+            tokens::OVERLAY_TEXT_MUTED,
+        );
+        if response.clicked() {
+            tracing::info!(">>> clic historique.correction.recap.jour {day}");
+        }
+        response.clicked()
+    }
+
+    /// Un combat : case, heure, vignette et nom du donjon (ou de la famille), quantité. Rend
+    /// `true` au clic.
+    fn fight_row(
+        ui: &Ui,
+        rect: Rect,
+        fight: &ItemFight,
+        on: bool,
+        ctx: &HistoryContext<'_>,
+        textures: &mut RemoteIconTextures,
+    ) -> bool {
+        let response = ui
+            .interact(
+                rect,
+                ui.id().with(("combat", fight.fight_id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
+        if response.hovered() {
+            painter.rect_filled(rect, 0.0, ROW_HOVER);
+        }
+        painter.hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, ROW_LINE),
+        );
+        paint_check(
+            ui,
+            &painter,
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            if on { Check::On } else { Check::Off },
+        );
+        let font = text::label_font(ui.ctx(), 12.5);
+        painter.text(
+            egui::pos2(rect.left() + 32.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            format::time_of_day(fight.started_at),
+            font.clone(),
+            if on { tokens::OVERLAY_TEXT_MUTED } else { OFF },
+        );
+        let thumb = Rect::from_center_size(
+            egui::pos2(rect.left() + 32.0 + 46.0 + 18.0, rect.center().y),
+            egui::vec2(36.0, 18.0),
+        );
+        let (label, picture) = match (fight.dungeon_id, fight.family_id) {
+            (Some(id), _) => {
+                let entry = ctx.dungeons.find_by_id(id);
+                (
+                    entry.map_or_else(|| "Donjon inconnu".to_string(), |d| d.fr.clone()),
+                    entry.and_then(|d| d.picture.clone()),
+                )
+            }
+            (None, Some(family)) => (
+                super::super::family_name(family)
+                    .unwrap_or("Sans famille")
+                    .to_string(),
+                super::super::family_picture(family),
+            ),
+            (None, None) => ("Hors donjon".to_string(), None),
+        };
+        match &picture {
+            Some(picture) => {
+                super::super::paint_remote_icon(
+                    ui,
+                    &painter,
+                    thumb,
+                    picture,
+                    ctx.remote_icons,
+                    textures,
+                );
+            }
+            None => super::super::paint_icon(
+                ui,
+                &painter,
+                thumb.center(),
+                if fight.dungeon_id.is_some() {
+                    DsIcon::Dungeon
+                } else {
+                    DsIcon::Paw
+                },
+                14.0,
+                tokens::OVERLAY_TEXT_MUTED,
+            ),
+        }
+        if !on {
+            painter.rect_filled(thumb, 0.0, Color32::from_black_alpha(110));
+        }
+        let quantity = painter.text(
+            egui::pos2(rect.right() - 12.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("×{}", format::thousands(fight.quantity)),
+            text::label_strong_font(ui.ctx(), 12.5),
+            if on { BRIGHT } else { OFF },
+        );
+        let name = Rect::from_min_max(
+            egui::pos2(thumb.right() + 8.0, rect.top()),
+            egui::pos2(quantity.left() - 8.0, rect.bottom()),
+        );
+        painter
+            .with_clip_rect(name.intersect(painter.clip_rect()))
+            .text(
+                name.left_center(),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                if on { SOFT } else { OFF },
+            );
+        if response.clicked() {
+            tracing::info!(
+                ">>> clic historique.correction.recap.combat {}",
+                fight.fight_id
+            );
+        }
+        response.clicked()
+    }
+
+    /// Ce qu'un clic sur un objet fera, ou ce qu'il manque pour cliquer.
+    pub(super) fn footer(ui: &mut Ui, width: f32, fights: &[ItemFight], selected: &HashSet<i64>) {
+        if fights.is_empty() {
+            return;
+        }
+        let (count, quantity) = fights
+            .iter()
+            .filter(|fight| selected.contains(&fight.fight_id))
+            .fold((0, 0), |(count, quantity), fight| {
+                (count + 1, quantity + fight.quantity)
+            });
+        let font = text::label_font(ui.ctx(), 12.0);
+        let strong = text::label_strong_font(ui.ctx(), 12.0);
+        let mut job = egui::text::LayoutJob::default();
+        let mut push = |part: &str, bold: bool| {
+            job.append(
+                part,
+                0.0,
+                egui::TextFormat {
+                    font_id: if bold { strong.clone() } else { font.clone() },
+                    color: if bold {
+                        BRIGHT
+                    } else {
+                        tokens::OVERLAY_TEXT_MUTED
+                    },
+                    ..Default::default()
+                },
+            );
+        };
+        if count == 0 {
+            push("Cochez au moins un combat.", false);
+        } else {
+            push("Un clic sur un objet réattribue ", false);
+            push(&format!("×{}", format::thousands(quantity)), true);
+            push(" dans ", false);
+            push(&format!("{count} combat(s)"), true);
+            push(".", false);
+        }
+        job.wrap.max_width = width;
+        let galley = ui.painter().layout_job(job);
+        ui.add_space(2.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, galley.size().y), Sense::hover());
+        ui.painter().galley(rect.left_top(), galley, BRIGHT);
+    }
 }

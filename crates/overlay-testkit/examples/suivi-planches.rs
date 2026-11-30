@@ -195,6 +195,8 @@ fn harnais(p: Planche) -> Harness<'static> {
             duration_input: String::new(),
             // Les groupes sont désactivés sur ces planches : aucune ligne « Groupe ».
             group_row: Default::default(),
+            suivi_mode: Default::default(),
+            quetes: Default::default(),
         },
         suivi_draft: Some(entrees()),
         suivi_availability: p.availability,

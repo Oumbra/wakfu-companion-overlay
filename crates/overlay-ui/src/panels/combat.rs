@@ -91,8 +91,8 @@
 //!   groupe, pour un alignement vertical cohérent) et un bouton "lien externe" apparaît à sa place
 //!   à gauche (icône dessinée au trait, voir `paint_external_link_icon` — même symbole que celui
 //!   déjà utilisé par le jeu, capture d'écran de référence à l'appui), qui ouvre le site
-//!   (`overlay_sync::client::base_url()`, donc `claude-dev.wakfu-companion.com` en dev comme le
-//!   reste de l'overlay, `wakfu-companion.com` en prod — jamais une URL codée en dur séparément).
+//!   (`overlay_sync::client::base_url()`, donc `wakfu-companion.com` sauf surcharge
+//!   `WAKFU_COMPANION_API_URL` — jamais une URL codée en dur séparément).
 //! - Espace entre les groupes de chiffres (`format_fr_thousands`) : l'espace INSÉCABLE (U+00A0)
 //!   rendait un écart trop discret par rapport au jeu (retour utilisateur, capture de comparaison à
 //!   l'appui) — remplacé par une espace ordinaire, plus large dans la police utilisée ici. Sans

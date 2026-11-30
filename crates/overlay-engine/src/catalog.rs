@@ -66,6 +66,9 @@ pub enum IconKind {
     /// `picture` de la section `dungeons`, l'image d'un groupe ou d'un run de donjon
     /// (`dungeonGroupImageUrl` du site).
     BossIllustration,
+    /// Icône d'une quête ou d'un exploit (`wakassets/achievements/{n}.png`) — le numéro d'icône
+    /// de `assets/quests.json` (`crate::quests`). Même circuit que les autres variantes.
+    Achievement,
 }
 
 /// Référence suffisante pour construire le chemin de l'icône réelle — voir `image_path`. `gfx_id` est
@@ -89,6 +92,7 @@ impl IconRef {
             IconKind::TimePointBonus => "timePointBonus",
             IconKind::MonsterFamily => "monstersfamily",
             IconKind::BossIllustration => "bossIllustrations",
+            IconKind::Achievement => "achievements",
         }
     }
 

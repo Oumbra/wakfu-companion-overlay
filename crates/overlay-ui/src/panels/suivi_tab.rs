@@ -128,9 +128,30 @@ const TARGET_PRESETS: [i64; 5] = [10, 50, 100, 500, 1000];
 const TARGET_MIN: i64 = 1;
 const TARGET_MAX: i64 = 9999;
 
-/// La phrase sous le titre.
-const DESC: &str = "Les objets et monstres suivis comptent automatiquement ce que vous ramassez \
-                    et ce que vous vaincez. Le bandeau de suivi les affiche par-dessus le jeu.";
+/// Le paragraphe du mode « Objets et monstres », sous l'interrupteur de mode (2026-11-30) — au même
+/// endroit et dans le même style que celui du mode « Quêtes » (`quetes_tab::intro_paragraph`).
+/// Les passages `true` sont en gras.
+const DESC: &[(&str, bool)] = &[
+    (
+        "Chaque objet ou monstre suivi compte automatiquement ce que vous ",
+        false,
+    ),
+    ("ramassez", true),
+    (" et ce que vous ", false),
+    ("vainquez", true),
+    (". Le ", false),
+    ("bandeau de suivi", true),
+    (" affiche ses compteurs par-dessus le jeu.", false),
+];
+
+/// Ce que l'onglet montre sous l'interrupteur (2026-11-30) : les objets et monstres, ou les
+/// quêtes (`panels::quetes_tab`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SuiviMode {
+    #[default]
+    Items,
+    Quests,
+}
 
 // -------------------------------------------------------------------------------------------
 // État et contrat
@@ -320,6 +341,10 @@ pub struct SuiviTabState {
     pub duration_input: String,
     /// Ce que la ligne « Groupe » garde entre deux frames — voir `panels::suivi_groups`.
     pub group_row: suivi_groups::GroupRowState,
+    /// Objets et monstres, ou quêtes (2026-11-30).
+    pub suivi_mode: SuiviMode,
+    /// Ce que le mode « Quêtes » garde entre deux frames.
+    pub quetes: super::quetes_tab::QuetesTabState,
 }
 
 impl Default for SuiviTabState {
@@ -335,6 +360,8 @@ impl Default for SuiviTabState {
             recipe: None,
             duration_input: String::new(),
             group_row: Default::default(),
+            suivi_mode: SuiviMode::default(),
+            quetes: Default::default(),
         }
     }
 }
@@ -401,6 +428,15 @@ pub struct SuiviTabContext<'a> {
     /// groupes » de l'onglet « Paramètres » est cochée (dans le brouillon de la fenêtre) : la ligne
     /// « Groupe » est alors peinte sous « Activer le suivi ». Voir `panels::suivi_groups`.
     pub groups: Option<&'a mut suivi_groups::SuiviGroupsDraft>,
+    /// Le brouillon des quêtes suivies et les personnages déclarés (2026-11-30) — `None` : pas de
+    /// mode « Quêtes » (harnais de captures).
+    pub quests: Option<SuiviQuests<'a>>,
+}
+
+/// Ce que le mode « Quêtes » reçoit de la fenêtre.
+pub struct SuiviQuests<'a> {
+    pub draft: &'a mut overlay_engine::QuestTracking,
+    pub characters: &'a [String],
 }
 
 /// Ce que l'utilisateur vient de demander et que l'onglet ne sait pas faire lui-même.
@@ -459,7 +495,6 @@ pub fn show(
     let width = panel.inner.width();
 
     ui.add(design::heading("Suivi"));
-    paragraph(ui, DESC);
     ui.add_space(SECTION_GAP);
 
     // **L'interrupteur de la fonctionnalité**, avant le premier réglage — voir
@@ -476,6 +511,43 @@ pub fn show(
          rallumer les retrouve tels quels.",
         "suivi.activer",
     );
+
+    // **Objets et monstres, ou quêtes** (2026-11-30) : le même interrupteur coiffe les deux, sur toute la largeur.
+    if let Some(quests) = ctx.quests.as_mut() {
+        ui.add_space(FORM_ROW_GAP);
+        // Même barre que les onglets de la fenêtre (Suivi, Alertes, Chat…) : fond kaki et libellé
+        // blanc cerné pour le mode actif, séparateur en dégradé entre les deux (2026-11-30).
+        ui.allocate_ui(egui::vec2(width, design::tokens::TAB_HEIGHT), |ui| {
+            design::tabs(&mut state.suivi_mode)
+                .entry(SuiviMode::Items, "Objets et monstres")
+                .entry(SuiviMode::Quests, "Quêtes")
+                .equal_widths()
+                .log_name("suivi.mode")
+                .show(ui);
+        });
+        ui.add_space(FORM_ROW_GAP);
+        if state.suivi_mode == SuiviMode::Quests {
+            super::quetes_tab::show(
+                ui,
+                width,
+                &mut state.quetes,
+                &mut super::quetes_tab::QuetesContext {
+                    draft: quests.draft,
+                    characters: quests.characters,
+                    index: overlay_engine::QuestIndex::embedded(),
+                    remote_icons: ctx.remote_icons,
+                    remote_icon_textures: ctx.remote_icon_textures,
+                },
+            );
+            return action;
+        }
+    } else {
+        ui.add_space(FORM_ROW_GAP);
+    }
+    // Le mode « Objets et monstres » s'explique sous l'interrupteur, comme celui des quêtes — et
+    // aussi sans lui (`ctx.quests` absent : harnais de captures).
+    super::quetes_tab::intro_paragraph(ui, width, DESC);
+    ui.add_space(super::quetes_tab::INTRO_GAP);
 
     // **La ligne « Groupe »**, avant le formulaire : le groupe se choisit d'abord, et tout ce qui
     // suit — formulaire, recherche, liste — s'y applique. Pas pendant une lecture en vol : la
@@ -518,19 +590,6 @@ pub fn show(
 
     tile_grid(ui, panel, state, ctx);
     action
-}
-
-fn paragraph(ui: &mut egui::Ui, text: &str) {
-    // **Un paragraphe, pas un bloc d'information** : `design::info_text` porte une pastille et le
-    // poids d'une remarque, ce qui donnerait à cette phrase une importance qu'elle n'a pas.
-    ui.add(
-        egui::Label::new(
-            RichText::new(text)
-                .color(TEXT)
-                .font(design::text::label_font(ui.ctx(), BODY_FONT_SIZE)),
-        )
-        .wrap_mode(egui::TextWrapMode::Wrap),
-    );
 }
 
 /// **Le bloc de formulaire** : le mode, et en décompte ou en objectif la quantité.

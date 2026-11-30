@@ -181,6 +181,19 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (table_name, key)
     ) WITHOUT ROWID;
     ",
+    // Version 7 (2026-11-30) — réussites de quêtes et d'exploits, une ligne par personnage
+    // (`! Achievement unlocked !`). `character` reste NULL tant que l'overlay ne sait pas qui a
+    // réussi : le compte d'une période est exact même sans nom.
+    "
+    CREATE TABLE quest_completions (
+        id INTEGER PRIMARY KEY,
+        signature TEXT NOT NULL UNIQUE,
+        quest_id INTEGER NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        character TEXT
+    );
+    CREATE INDEX quest_completions_occurred_at_idx ON quest_completions (occurred_at, id);
+    ",
 ];
 
 /// La version de schéma que ce binaire sait lire et écrire.

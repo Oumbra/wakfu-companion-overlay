@@ -63,14 +63,6 @@ pub fn show(
     textures: &mut RemoteIconTextures,
 ) {
     state.load(ctx.store, HistoryStore::pacts, "pactes");
-    items::list_header(
-        ui,
-        zones,
-        &mut state.query,
-        &mut state.order,
-        "Rechercher un objet ou une date...",
-        "historique.pactes",
-    );
     let rows = state.rows.as_deref().unwrap_or_default();
     let times: Vec<i64> = rows.iter().map(|row| row.occurred_at).collect();
     let shown = state.pager.visible(&times, false);
@@ -82,6 +74,29 @@ pub fn show(
         |pact| pact.occurred_at,
         state.order,
     );
+    // « Tout replier » (2026-11-30) : les jours ET chaque entrée dépliée, comme l'onglet Combats ;
+    // « Tout déplier » ne rouvre que les jours, les entrées restent repliées.
+    let any_open = groups.iter().any(|(day, _)| !state.collapsed.contains(day));
+    if items::list_header(
+        ui,
+        zones,
+        &mut state.query,
+        &mut state.order,
+        "Rechercher un objet ou une date...",
+        "historique.pactes",
+        (!groups.is_empty()).then_some(any_open),
+    ) {
+        for (day, pacts) in &groups {
+            if any_open {
+                state.collapsed.insert(*day);
+                state
+                    .collapsed_entries
+                    .extend(pacts.iter().map(|pact| pact.id));
+            } else {
+                state.collapsed.remove(day);
+            }
+        }
+    }
     let pager = &mut state.pager;
     let collapsed_days = &mut state.collapsed;
     let collapsed_entries = &mut state.collapsed_entries;

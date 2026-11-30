@@ -30,9 +30,10 @@ version de la branche par défaut comme avec `workflow_run`), fusionne par le GI
 reçoit un jour une règle de protection avec checks requis, ceux de ce chemin s'appellent
 `ci / <job>`.
 
-**Un binaire de Release vise toujours la prod** (`overlay_sync::client::DEFAULT_BASE_URL`) ; le
-déploiement dev (`claude-dev.wakfu-companion.com`) n'est utilisé qu'en local via
-`crates/overlay-ui/preview.{ps1,sh}` (`WAKFU_COMPANION_API_URL`).
+**Tout binaire vise la prod** (`overlay_sync::client::DEFAULT_BASE_URL`, tous profils depuis le
+2026-11-29 : le déploiement dev `claude-dev.wakfu-companion.com` a été retiré avec les previews du
+site, et le `build.rs` qui le choisissait hors Release supprimé). Un essai contre une base locale
+passe par `WAKFU_COMPANION_API_URL=http://localhost:8788`.
 
 La clé privée de signature ne vit **que** dans les secrets GitHub Actions — jamais dans le dépôt,
 jamais dans une session Claude. Depuis l'audit de sécurité du 2026-09-23, le job `publish` de

@@ -239,6 +239,7 @@ pub struct Tabs<'a, T> {
     entries: Vec<Entry<T>>,
     log_name: Option<String>,
     fit_content: bool,
+    equal_widths: bool,
 }
 
 impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
@@ -248,6 +249,7 @@ impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
             entries: Vec::new(),
             log_name: None,
             fit_content: false,
+            equal_widths: false,
         }
     }
 
@@ -314,6 +316,15 @@ impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
         self
     }
 
+    /// Donne à tous les onglets **la même largeur** (la place utile divisée par leur nombre) au
+    /// lieu d'une marge égale autour de libellés de longueurs différentes. Pour un interrupteur à
+    /// deux positions qui doit couper la barre en deux moitiés (Suivi : Objets et monstres /
+    /// Quêtes, 2026-11-30). Sans effet avec [`Self::fit_content`].
+    pub fn equal_widths(mut self) -> Self {
+        self.equal_widths = true;
+        self
+    }
+
     /// Nom d'instance pour la journalisation (défaut : `"tabs"`). À renseigner dès que deux barres
     /// coexistent, sinon les lignes d'`overlay-ui.<date>.log` sont indiscernables.
     pub fn log_name(mut self, name: impl Into<String>) -> Self {
@@ -361,6 +372,12 @@ impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
                 }
             })
             .collect();
+        if self.equal_widths {
+            // Même contenu pour tous : `fill_widths` leur donne alors la même marge, donc la même
+            // largeur, et garde l'arrondi cumulé qui fait tomber la barre pile sur le bord.
+            let widest = contents.iter().copied().fold(0.0, f32::max);
+            return fill_widths(ui.available_width(), &vec![widest; count]);
+        }
         fill_widths(ui.available_width(), &contents)
     }
 
@@ -513,14 +530,24 @@ impl<T: PartialEq + Copy> Widget for Tabs<'_, T> {
         // comporteraient différemment sous la même souris.
         let pointer_down = ui.input(|i| i.pointer.any_down());
 
-        let mut x = rect.left();
+        // **Calé sur les pixels physiques**, sinon deux barres identiques ne se ressemblent plus
+        // sous une mise à l'échelle Windows fractionnaire (125 %, 150 %) : un séparateur de 2 points
+        // y vaut 2,5 pixels, et selon l'endroit où tombe l'origine de la barre il en occupait 2 ou
+        // 3, avec des teintes différentes (constaté le 2026-11-30 entre la barre des Options et
+        // celle du mode de Suivi, qui démarrait à une abscisse non entière). Chaque bord d'onglet
+        // est donc arrondi au pixel physique, et la gouttière garde partout la même largeur en
+        // pixels physiques.
+        let ppp = ui.pixels_per_point();
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let gutter_width = (tokens::TAB_SEPARATOR_WIDTH * ppp).round().max(1.0) / ppp;
+        let (top, bottom) = (snap(rect.top()), snap(rect.bottom()));
+        let border_y = (tokens::TAB_BORDER_Y * ppp).round().max(1.0) / ppp;
+        let mut x = snap(rect.left());
         let mut clicked: Option<(usize, T)> = None;
         let count = widths.len();
         for (index, (entry, width)) in self.entries.iter().zip(&widths).enumerate() {
-            let tab_rect = egui::Rect::from_min_size(
-                egui::pos2(x, rect.top()),
-                Vec2::new(*width, tokens::TAB_HEIGHT),
-            );
+            let tab_rect =
+                egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(snap(x + *width), bottom));
             // Un onglet désactivé garde `Sense::hover()` (son infobulle expliquera un jour pourquoi
             // il est grisé) mais perd `Sense::click()` : `clicked()` ne peut alors structurellement
             // pas être vrai, plutôt que d'être filtré après coup.
@@ -614,18 +641,15 @@ impl<T: PartialEq + Copy> Widget for Tabs<'_, T> {
             // choses : le bord de la barre, qui la traverse de part en part, et le séparateur, qui
             // n'occupe que le corps entre ces deux bords.
             if index + 1 < widths.len() {
-                let gutter = egui::Rect::from_min_size(
-                    egui::pos2(tab_rect.right(), rect.top()),
-                    Vec2::new(tokens::TAB_SEPARATOR_WIDTH, tokens::TAB_HEIGHT),
+                let gutter = egui::Rect::from_min_max(
+                    egui::pos2(tab_rect.right(), top),
+                    egui::pos2(tab_rect.right() + gutter_width, bottom),
                 );
                 ui.painter().rect_filled(gutter, 0, tokens::TAB_BORDER);
-                paint_separator(
-                    ui.painter(),
-                    gutter.shrink2(Vec2::new(0.0, tokens::TAB_BORDER_Y)),
-                );
+                paint_separator(ui.painter(), gutter.shrink2(Vec2::new(0.0, border_y)));
             }
 
-            x = tab_rect.right() + tokens::TAB_SEPARATOR_WIDTH;
+            x = tab_rect.right() + gutter_width;
         }
 
         if let Some((index, value)) = clicked {

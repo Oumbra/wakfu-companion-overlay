@@ -48,6 +48,7 @@ fn main() {
                     HistoryPayload::Purchase(purchase) => serde_json::to_value(purchase).unwrap(),
                     HistoryPayload::Trade(trade) => serde_json::to_value(trade).unwrap(),
                     HistoryPayload::PactExtraction(pact) => serde_json::to_value(pact).unwrap(),
+                    HistoryPayload::Quest(quest) => serde_json::to_value(quest).unwrap(),
                 };
                 println!("{} | {} | {payload}", event.kind.as_str(), event.signature);
             }

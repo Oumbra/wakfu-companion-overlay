@@ -230,6 +230,7 @@ fn harness_for(combat_on_right: bool) -> Harness<'static> {
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     })

@@ -21,13 +21,16 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use egui::{Align2, Color32, Rect, Sense, Ui};
 use overlay_engine::{DungeonIndex, IconRef, WakfuDungeonType};
 use overlay_history::read::ItemLine;
-use overlay_history::stats::{GroupTotals, ItemTotal, PeriodStats, XpTotal};
+use overlay_history::stats::{FightScope, GroupTotals, ItemTotal, PeriodStats, XpTotal};
 
 use super::combats::{loot_controls, LootFilter};
 use super::items::{self, CompactRow};
 use super::{format, HistoryContext};
 use crate::design::{self, text, tokens, DsIcon};
 use crate::remote_icons::RemoteIconTextures;
+
+mod quests;
+mod xp;
 
 /// La granularité de la période.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -158,6 +161,8 @@ pub struct RecapGroup<'a> {
     /// première ligne de son butin.
     pub stone: Option<i64>,
     pub totals: Cow<'a, GroupTotals>,
+    /// Les combats de la ligne (correction d'un objet de son butin).
+    pub scope: FightScope,
     /// Type de donjon sans aucun combat sur la période : ligne grisée, non dépliable.
     pub disabled: bool,
     /// Mode Type : les donjons fusionnés, du plus fréquent au moins fréquent.
@@ -221,6 +226,7 @@ pub fn group_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Re
                     picture: dungeon_picture(dungeons, *id),
                     stone: None,
                     totals: Cow::Borrowed(totals),
+                    scope: FightScope::Dungeons(vec![*id]),
                     disabled: false,
                     tiles: Vec::new(),
                 },
@@ -241,6 +247,7 @@ pub fn group_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Re
                     picture: family.and_then(super::family_picture),
                     stone: None,
                     totals: Cow::Borrowed(totals),
+                    scope: FightScope::Family(*family),
                     disabled: false,
                     tiles: Vec::new(),
                 },
@@ -355,6 +362,7 @@ pub fn type_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Rec
             stone: stone_for_type(dungeon_type),
             disabled: bucket.is_empty(),
             totals: Cow::Owned(merge_totals(bucket.iter().map(|(_, totals)| *totals))),
+            scope: FightScope::Dungeons(bucket.iter().map(|(id, _)| *id).collect()),
             tiles,
         });
     }
@@ -369,6 +377,7 @@ pub fn type_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Rec
             stone: None,
             disabled: false,
             totals: Cow::Owned(merge_totals(stats.families.iter().map(|(_, t)| t))),
+            scope: FightScope::Families,
             tiles: Vec::new(),
         });
     }
@@ -426,6 +435,9 @@ pub struct RecapState {
     pub loot: LootFilter,
     /// Recherche et tri des objets de pacte (`pactSearch` / `pactSort` du site).
     pub pacts: LootFilter,
+    /// Recherche et tri de l'expérience, partagés par toutes les sections Expérience de la vue
+    /// (2026-11-30).
+    pub xp: xp::XpFilter,
     /// Les agrégats de la période affichée, et ce qui les a produits.
     cache: Option<(Granularity, NaiveDate, bool, PeriodStats)>,
     /// La classe de chaque personnage (portraits des lignes d'expérience).
@@ -434,6 +446,10 @@ pub struct RecapState {
     picker: Option<NaiveDate>,
     /// Sections repliées (`portée/section` : `cumul/xp`, `<ligne>/butin`…).
     collapsed: HashSet<String>,
+    /// Le tri des sections Quêtes et Exploits (2026-11-30).
+    quest_order: quests::QuestOrder,
+    /// Les réussites de quêtes de la période affichée, et la période qui les a produites.
+    quest_cache: Option<(Granularity, NaiveDate, Vec<overlay_history::QuestTally>)>,
 }
 
 impl RecapState {
@@ -441,10 +457,19 @@ impl RecapState {
     pub fn invalidate(&mut self) {
         self.cache = None;
         self.classes = None;
+        self.quest_cache = None;
     }
 }
 
 const NAV_WIDTH: f32 = super::CONTROL_HEIGHT;
+/// Les sections du mode Cumulé, que « Tout replier » referme (2026-11-30).
+const CUMULATIVE_SECTIONS: [&str; 5] = [
+    "cumul/xp",
+    "cumul/butin",
+    "cumul/pacte",
+    "cumul/quetes",
+    "cumul/exploits",
+];
 /// La période entre précédent et suivant : place fixe, le libellé le plus long (« septembre 2026 »)
 /// compris — le sélecteur ne s'étire pas sur la ligne.
 const PERIOD_LABEL_WIDTH: f32 = 170.0;
@@ -524,6 +549,22 @@ pub fn show(
     // droite, l'affichage du détail en switch (`recap-group-switch`).
     let floor = period_start(state.granularity, tracking_start());
     let mut calendar_rect = None;
+    // « Tout replier » / « Tout déplier » (2026-11-30), au bout de la ligne, dans les trois
+    // affichages : en Cumulé, les sections et les comptes de l'expérience ; ailleurs, les lignes.
+    let any_open = match state.mode {
+        DetailMode::Cumulative => {
+            let pacts_shown = state
+                .cache
+                .as_ref()
+                .is_some_and(|(_, _, _, stats)| !stats.pacts.is_empty());
+            CUMULATIVE_SECTIONS
+                .iter()
+                .filter(|key| pacts_shown || **key != "cumul/pacte")
+                .any(|key| !state.collapsed.contains(*key))
+        }
+        DetailMode::ByGroup | DetailMode::ByType => !state.expanded.is_empty(),
+    };
+    let mut toggle_all = None;
     ui.horizontal(|ui| {
         let previous_enabled = start > floor;
         if ui
@@ -587,8 +628,12 @@ pub fn show(
             .icon(DsIcon::CrossedSwords)
             .log_name("historique.recap.detail");
         let mode_width = mode_switch.desired_size().x;
-        ui.add_space((ui.available_width() - mode_width).max(0.0));
+        let toggle_width = super::CONTROL_HEIGHT + ui.spacing().item_spacing.x;
+        ui.add_space((ui.available_width() - mode_width - toggle_width).max(0.0));
         ui.add(mode_switch);
+        if items::toggle_all_button(ui, any_open, "historique.recap.tout") {
+            toggle_all = Some(any_open);
+        }
     });
     // Le calendrier, ouvert sous son bouton.
     if let (Some(page), Some(anchor)) = (state.picker.as_mut(), calendar_rect) {
@@ -648,6 +693,27 @@ pub fn show(
         };
         state.cache = Some((state.granularity, start, catalog_ready, stats));
     }
+    let (since, until) = bounds(state.granularity, start);
+    if state
+        .quest_cache
+        .as_ref()
+        .is_none_or(|(g, s, _)| (*g, *s) != (state.granularity, start))
+    {
+        let tallies = match ctx.store.map(|store| store.period_quests(since, until)) {
+            Some(Ok(tallies)) => tallies,
+            Some(Err(err)) => {
+                tracing::warn!(%err, "historique : quêtes du récap illisibles");
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        state.quest_cache = Some((state.granularity, start, tallies));
+    }
+    let period = Period {
+        since,
+        until,
+        label: label(state.granularity, start, ctx.today),
+    };
     if state.classes.is_none() {
         state.classes = Some(
             ctx.store
@@ -660,20 +726,49 @@ pub fn show(
         expanded,
         loot,
         pacts,
+        xp,
         cache,
         classes,
         collapsed,
+        quest_order,
+        quest_cache,
         ..
     } = state;
+    let no_quests = Vec::new();
+    let tallies = quest_cache.as_ref().map_or(&no_quests, |(_, _, t)| t);
     let Some((_, _, _, stats)) = cache else {
         return;
     };
     let no_classes = HashMap::new();
     let classes = classes.as_ref().unwrap_or(&no_classes);
     let mode = *mode;
+    if let Some(collapse) = toggle_all {
+        match mode {
+            DetailMode::Cumulative if collapse => {
+                collapsed.extend(CUMULATIVE_SECTIONS.iter().map(|key| key.to_string()));
+                collapsed.extend(xp::account_keys("cumul/xp", ctx.roster));
+            }
+            // Tout déplier rouvre les sections ET les comptes.
+            DetailMode::Cumulative => collapsed.retain(|key| !key.starts_with("cumul/")),
+            _ if collapse => expanded.clear(),
+            _ => {
+                let groups = if mode == DetailMode::ByGroup {
+                    group_rows(stats, ctx.dungeons)
+                } else {
+                    type_rows(stats, ctx.dungeons)
+                };
+                expanded.extend(
+                    groups
+                        .into_iter()
+                        .filter(|group| !group.disabled)
+                        .map(|group| group.key),
+                );
+            }
+        }
+    }
 
     zones.scroll_area(ui, "historique-recap", |ui, width| {
-        band(ui, width, stats);
+        band(ui, width, stats, quests::quest_total(tallies));
         ui.add_space(12.0);
         if mode != DetailMode::Cumulative {
             let groups = if mode == DetailMode::ByGroup {
@@ -688,19 +783,22 @@ pub fn show(
             }
             for group in &groups {
                 group_block(
-                    ui, width, group, expanded, collapsed, loot, classes, ctx, textures,
+                    ui, width, group, &period, expanded, collapsed, loot, xp, classes, ctx,
+                    textures,
                 );
             }
             return;
         }
         // Le bandeau porte déjà Kamas et Combats : l'expérience, le butin, puis le pacte.
-        xp_section(
+        xp::section(
             ui,
             width,
             &stats.xp_by_character,
+            xp,
             classes,
             ctx,
             Fold::new(collapsed, "cumul/xp"),
+            "historique.recap.xp",
         );
         ui.add_space(12.0);
         loot_block(
@@ -712,6 +810,7 @@ pub fn show(
                 list: &stats.loot,
                 stone: None,
                 log_name: "historique.recap.butin",
+                fix: Some((&period, FightScope::Period)),
             },
             Fold::new(collapsed, "cumul/butin"),
             loot,
@@ -730,6 +829,7 @@ pub fn show(
                     list: &stats.pacts,
                     stone: None,
                     log_name: "historique.recap.pacte",
+                    fix: None,
                 },
                 Fold::new(collapsed, "cumul/pacte"),
                 pacts,
@@ -737,6 +837,18 @@ pub fn show(
                 textures,
             );
         }
+        // Les quêtes et les exploits de la période (2026-11-30).
+        ui.add_space(12.0);
+        quests::sections(
+            ui,
+            width,
+            tallies,
+            quest_order,
+            collapsed,
+            classes,
+            ctx,
+            textures,
+        );
     });
 }
 
@@ -759,8 +871,8 @@ struct Cell<'a> {
     tooltip: Vec<(&'static str, String, Color32)>,
 }
 
-fn band(ui: &mut Ui, width: f32, stats: &PeriodStats) {
-    band_cells(ui, width, &period_cells(stats));
+fn band(ui: &mut Ui, width: f32, stats: &PeriodStats, quests: u32) {
+    band_cells(ui, width, &period_cells(stats, quests));
 }
 
 /// Une ligne signée de l'infobulle Kamas.
@@ -773,8 +885,8 @@ fn signed(amount: i64, sign: i64) -> (String, Color32) {
 }
 
 /// La bande de la période (`recap-bandeau` du site) : Expérience, Kamas (détail en infobulle),
-/// Combats, Challenges.
-fn period_cells(stats: &PeriodStats) -> [Cell<'static>; 4] {
+/// Combats, Challenges, et les quêtes réussies (2026-11-30).
+fn period_cells(stats: &PeriodStats, quests: u32) -> [Cell<'static>; 5] {
     let c = &stats.combats;
     let k = &stats.kamas;
     let xp: i64 = stats.xp_by_character.iter().map(|xp| xp.amount).sum();
@@ -828,6 +940,16 @@ fn period_cells(stats: &PeriodStats) -> [Cell<'static>; 4] {
                 (" – ".to_string(), tokens::OVERLAY_TEXT_MUTED),
                 (format::thousands(c.challenges_failed), items::LOSS),
             ]),
+            tooltip: Vec::new(),
+        },
+        Cell {
+            icon: DsIcon::Book,
+            tint: tokens::TEXT_GOLD,
+            label: "Quêtes",
+            value: Value::Parts(vec![(
+                format::thousands(i64::from(quests)),
+                tokens::TEXT_GOLD,
+            )]),
             tooltip: Vec::new(),
         },
     ]
@@ -953,7 +1075,31 @@ fn section_header(
     tail: &str,
     fold: Fold<'_>,
 ) -> bool {
+    section_header_with(ui, width, icon, tint, title, tail, fold, None)
+}
+
+/// Un widget posé sur la ligne d'un en-tête de section, juste avant le chevron : reçoit le
+/// point milieu-droit de sa place et rend la gauche de ce qu'il a occupé (le `tail` s'arrête
+/// avant).
+type HeaderTrailing<'t> = &'t mut dyn FnMut(&mut Ui, egui::Pos2) -> f32;
+
+/// [`section_header`] avec un widget à droite de la ligne (le tri des quêtes). Ajouté après la
+/// ligne cliquable, il passe au-dessus d'elle : un clic dessus ne replie pas la section.
+#[allow(clippy::too_many_arguments)]
+fn section_header_with(
+    ui: &mut Ui,
+    width: f32,
+    icon: DsIcon,
+    tint: Color32,
+    title: &str,
+    tail: &str,
+    fold: Fold<'_>,
+    trailing: Option<HeaderTrailing<'_>>,
+) -> bool {
     let (row, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
+    let tail_limit = trailing.map_or(row.right() - 28.0, |trailing| {
+        trailing(ui, egui::pos2(row.right() - 30.0, row.center().y)) - 8.0
+    });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         let open = fold.collapsed.contains(&fold.key);
@@ -986,13 +1132,18 @@ fn section_header(
         text::label_strong_font(ui.ctx(), 14.0),
         tokens::TEXT_GOLD,
     );
-    painter.text(
-        egui::pos2(title.right() + 10.0, row.center().y),
-        Align2::LEFT_CENTER,
-        tail,
-        text::label_font(ui.ctx(), 13.0),
-        tokens::OVERLAY_TEXT_MUTED,
-    );
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            row.min,
+            egui::pos2(tail_limit, row.bottom()),
+        ))
+        .text(
+            egui::pos2(title.right() + 10.0, row.center().y),
+            Align2::LEFT_CENTER,
+            tail,
+            text::label_font(ui.ctx(), 13.0),
+            tokens::OVERLAY_TEXT_MUTED,
+        );
     super::paint_caret(
         ui,
         &painter,
@@ -1018,90 +1169,6 @@ fn empty_line(ui: &mut Ui, width: f32, message: &str) {
     );
 }
 
-/// L'expérience par personnage (`xp-list` du site) : portrait de la classe, nom, gain, et une
-/// barre proportionnelle au meilleur gain.
-fn xp_section(
-    ui: &mut Ui,
-    width: f32,
-    xp: &[XpTotal],
-    classes: &HashMap<String, (String, overlay_engine::Gender)>,
-    ctx: &HistoryContext<'_>,
-    fold: Fold<'_>,
-) {
-    // Un personnage présent sans XP gagnée n'apprend rien.
-    let rows: Vec<&XpTotal> = xp.iter().filter(|xp| xp.amount > 0).collect();
-    let count = if rows.is_empty() {
-        String::new()
-    } else {
-        format!("{} personnage(s)", rows.len())
-    };
-    if !section_header(
-        ui,
-        width,
-        DsIcon::HeaderXp,
-        Color32::WHITE,
-        "Expérience",
-        &count,
-        fold,
-    ) {
-        return;
-    }
-    if rows.is_empty() {
-        empty_line(ui, width, "Aucune XP enregistrée pour le moment.");
-        return;
-    }
-    let best = rows.iter().map(|xp| xp.amount).max().unwrap_or(1).max(1);
-    for entry in rows {
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::hover());
-        let painter = ui.painter_at(row);
-        let line_y = row.top() + 12.0;
-        let icon = Rect::from_center_size(
-            egui::pos2(row.left() + 4.0 + SECTION_ICON / 2.0, line_y),
-            egui::vec2(20.0, 20.0),
-        );
-        if let Some(texture) = classes
-            .get(&entry.name)
-            .zip(ctx.portraits)
-            .and_then(|((class, gender), atlas)| atlas.texture(class, *gender, false))
-        {
-            painter.image(
-                texture.id(),
-                icon,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        let left = row.left() + 10.0 + SECTION_ICON;
-        painter.text(
-            egui::pos2(left, line_y),
-            Align2::LEFT_CENTER,
-            &entry.name,
-            text::label_font(ui.ctx(), 13.0),
-            Color32::WHITE,
-        );
-        painter.text(
-            egui::pos2(row.right() - 8.0, line_y),
-            Align2::RIGHT_CENTER,
-            format!("+{}", format::thousands(entry.amount)),
-            text::label_strong_font(ui.ctx(), 13.0),
-            tokens::OVERLAY_ACCENT,
-        );
-        let track = Rect::from_min_max(
-            egui::pos2(left, row.top() + 24.0),
-            egui::pos2(row.right() - 8.0, row.top() + 27.0),
-        );
-        painter.rect_filled(track, 2.0, Color32::from_white_alpha(14));
-        let fill = Rect::from_min_size(
-            track.min,
-            egui::vec2(
-                track.width() * entry.amount as f32 / best as f32,
-                track.height(),
-            ),
-        );
-        painter.rect_filled(fill, 2.0, tokens::OVERLAY_ACCENT.gamma_multiply(0.8));
-    }
-}
-
 /// Ce qu'un bloc de butin affiche.
 struct LootBlock<'a> {
     icon: DsIcon,
@@ -1109,6 +1176,16 @@ struct LootBlock<'a> {
     list: &'a [ItemTotal],
     stone: Option<i64>,
     log_name: &'a str,
+    /// Butin de combats : la période et les combats visés par la correction d'un objet (clé
+    /// plate, clic droit) ; `None` pour les objets de pacte.
+    fix: Option<(&'a Period, FightScope)>,
+}
+
+/// La période affichée : ses bornes (ms UTC) et son libellé (« août 2026 »).
+struct Period {
+    since: i64,
+    until: i64,
+    label: String,
 }
 
 /// Un bloc de butin (`loot-section` du site) : en-tête et nombre d'objets, recherche et tri dès
@@ -1152,7 +1229,7 @@ fn loot_block(
     if lines.len() == pinned && !block.list.is_empty() {
         empty_line(ui, width, "Aucun objet ne correspond à cette recherche.");
     }
-    for line in &lines {
+    for (index, line) in lines.iter().enumerate() {
         let (row, _) =
             ui.allocate_exact_size(egui::vec2(width, ITEM_ROW.height + 2.0), Sense::hover());
         if !ui.is_rect_visible(row) {
@@ -1162,7 +1239,61 @@ fn loot_block(
             row.min + egui::vec2(0.0, 1.0),
             egui::vec2(width, ITEM_ROW.height),
         );
-        items::paint_compact_item(ui, ui.painter(), row, line, ITEM_ROW, ctx, textures);
+        // Un objet aux homonymes se corrige pour tous les combats de la période (ou de la ligne
+        // dépliée) : clé plate, ou clic droit sur la ligne, comme dans Combats.
+        let name = items::item_name(line, ctx.catalog);
+        let fixable =
+            block.fix.is_some() && line.quantity > 0 && super::corrections::correctable(ctx, &name);
+        let fix = items::paint_compact_item_with_fix(
+            ui,
+            ui.painter(),
+            row,
+            line,
+            ITEM_ROW,
+            fixable,
+            ctx,
+            textures,
+        );
+        let Some((period, scope)) = &block.fix else {
+            continue;
+        };
+        let id = ui
+            .id()
+            .with(("recap-correction", block.log_name, scope, index));
+        let Some(pos) = fix.and_then(|fix| super::corrections::row_trigger(ui, row, fix, id))
+        else {
+            continue;
+        };
+        let fights = ctx
+            .store
+            .map(|store| {
+                store.period_item_fights(
+                    period.since,
+                    period.until,
+                    ctx.catalog,
+                    (line.item_id, line.item_name.as_deref()),
+                    scope,
+                )
+            })
+            .transpose()
+            .unwrap_or_else(|err| {
+                tracing::warn!(%err, "historique : combats de l'objet illisibles");
+                None
+            })
+            .unwrap_or_default();
+        super::corrections::open(
+            ui.ctx(),
+            super::corrections::Request {
+                name,
+                current_id: line.item_id,
+                pos,
+                target: super::corrections::Target::RecapLoot {
+                    item_name: line.item_name.clone(),
+                    period: period.label.clone(),
+                    fights,
+                },
+            },
+        );
     }
 }
 
@@ -1231,9 +1362,11 @@ fn group_block(
     ui: &mut Ui,
     width: f32,
     group: &RecapGroup<'_>,
+    period: &Period,
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
+    xp: &mut xp::XpFilter,
     classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
@@ -1258,7 +1391,7 @@ fn group_block(
         .show(ui, |ui| {
             ui.set_width(inner);
             group_content(
-                ui, inner, group, expanded, collapsed, loot, classes, ctx, textures,
+                ui, inner, group, period, expanded, collapsed, loot, xp, classes, ctx, textures,
             );
         });
     ui.add_space(GROUP_GAP);
@@ -1270,9 +1403,11 @@ fn group_content(
     ui: &mut Ui,
     width: f32,
     group: &RecapGroup<'_>,
+    period: &Period,
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
+    xp: &mut xp::XpFilter,
     classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
@@ -1400,13 +1535,15 @@ fn group_content(
         }
     }
     ui.add_space(8.0);
-    xp_section(
+    xp::section(
         ui,
         width,
         &totals.xp_by_character,
+        xp,
         classes,
         ctx,
         Fold::new(collapsed, format!("{}/xp", group.key)),
+        "historique.recap.groupe.xp",
     );
     ui.add_space(8.0);
     loot_block(
@@ -1418,6 +1555,7 @@ fn group_content(
             list: &totals.loot,
             stone: group.stone,
             log_name: "historique.recap.groupe.butin",
+            fix: Some((period, group.scope.clone())),
         },
         Fold::new(collapsed, format!("{}/butin", group.key)),
         loot,

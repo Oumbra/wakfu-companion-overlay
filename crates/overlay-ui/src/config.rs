@@ -363,6 +363,22 @@ pub struct OverlayConfig {
     /// des clés connues (même raison que `chat_alert_duration_seconds`).
     #[serde(default = "actif")]
     pub recap_locked: bool,
+    /// **Où l'utilisateur a posé le suivi des quêtes** (2026-11-30) — abscisse du coin
+    /// haut-gauche du bloc, en pixels physiques depuis le coin haut-gauche de la zone cliente du
+    /// jeu. `None` : jamais déplacé, il reste en haut à droite (`quest_placement`). Mêmes règles
+    /// que [`Self::recap_position_x`].
+    #[serde(default)]
+    pub quest_position_x: Option<i32>,
+    /// Ordonnée du suivi des quêtes — voir [`Self::quest_position_x`].
+    #[serde(default)]
+    pub quest_position_y: Option<i32>,
+    /// Le suivi des quêtes est-il verrouillé ? Verrouillé par défaut, comme la bande Récap : tout
+    /// son fond est une poignée.
+    #[serde(default = "actif")]
+    pub quest_locked: bool,
+    /// Le suivi des quêtes est-il réduit à son en-tête ?
+    #[serde(default)]
+    pub quest_compact: bool,
     /// L'alerte de **décompte à zéro** du Suivi est-elle muette ? — case « Couper le son des
     /// notifications », sous la ligne « Tester le son de l'alerte » de l'onglet « Suivi »
     /// (2026-09-15, voir `panels::notifications`).
@@ -680,6 +696,10 @@ impl Default for OverlayConfig {
             watchlist_position_y: None,
             watchlist_vertical: false,
             recap_locked: actif(),
+            quest_position_x: None,
+            quest_position_y: None,
+            quest_locked: actif(),
+            quest_compact: false,
             suivi_alert_muted: false,
             chat_alert_muted: false,
             turn_notification_volume: volume_plein(),
@@ -817,6 +837,19 @@ impl OverlayConfig {
     /// d'origine). Appelée au relâchement du bouton de la souris, jamais à chaque frame.
     pub fn set_click_through_position(&mut self, position: Option<(i32, i32)>) {
         (self.click_through_position_x, self.click_through_position_y) = match position {
+            Some((x, y)) => (Some(x), Some(y)),
+            None => (None, None),
+        };
+    }
+
+    /// Position du suivi des quêtes, ou `None` s'il n'a jamais été déplacé.
+    pub fn quest_position(&self) -> Option<(i32, i32)> {
+        self.quest_position_x.zip(self.quest_position_y)
+    }
+
+    /// Reporte la position du suivi des quêtes — `None` efface les deux clés.
+    pub fn set_quest_position(&mut self, position: Option<(i32, i32)>) {
+        (self.quest_position_x, self.quest_position_y) = match position {
             Some((x, y)) => (Some(x), Some(y)),
             None => (None, None),
         };
