@@ -124,6 +124,7 @@ pub fn sections(
         Fold::new(collapsed, "cumul/quetes"),
         trailing,
     ) {
+        ui.add_space(HEADER_GAP);
         if quests.is_empty() {
             super::empty_line(ui, width, "Aucune quête réussie sur cette période.");
         }
@@ -153,6 +154,7 @@ pub fn sections(
         &tail,
         Fold::new(collapsed, "cumul/exploits"),
     ) {
+        ui.add_space(HEADER_GAP);
         if exploits.is_empty() {
             super::empty_line(ui, width, "Aucun exploit débloqué sur cette période.");
         }
@@ -162,6 +164,11 @@ pub fn sections(
         }
     }
 }
+
+/// Jeu entre l'en-tête d'une section (Quêtes, Exploits) et sa première ligne : l'interrupteur de
+/// tri posé sur la ligne de l'en-tête des Quêtes touchait presque la première quête (2026-11-30).
+/// Le même pour les deux sections, pour qu'elles se lisent de la même façon.
+const HEADER_GAP: f32 = 6.0;
 
 fn sort(lines: &mut [Line<'_>], order: QuestOrder) {
     let key = |line: &Line<'_>| normalize_wakfu_name(&line.name());
