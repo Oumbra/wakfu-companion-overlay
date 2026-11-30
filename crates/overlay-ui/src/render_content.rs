@@ -886,6 +886,7 @@ pub fn paint_content(ui: &mut egui::Ui, content: RenderContent<'_>) -> RenderOut
                                 portraits: Some(portraits),
                                 avatars,
                                 remote_icons,
+                                roster: Some(&host.roster),
                                 today: chrono::Local::now().date_naive(),
                             },
                             remote_icon_textures,

@@ -313,6 +313,9 @@ pub struct HistoryContext<'a> {
     pub avatars: Option<&'a crate::avatars::AvatarAtlas>,
     /// Icônes d'objets (wakassets, puis le CDN de l'overlay), partagées par le processus.
     pub remote_icons: &'a RemoteIconStore,
+    /// Les personnages déclarés dans l'onglet « Personnages » : leur classe et leur sexe priment
+    /// pour le portrait d'un allié (voir [`ally_class`]). `None` : la base seule.
+    pub roster: Option<&'a overlay_engine::RosterIndex>,
     /// Jour local courant (« Aujourd'hui », « Hier »…), fourni par l'hôte pour que les captures
     /// soient reproductibles.
     pub today: NaiveDate,
@@ -340,6 +343,22 @@ pub struct HistoryHost {
     /// Dernier `data_version` vu, et quand : voir [`Self::refresh_if_changed`].
     seen_version: Option<i64>,
     checked_at: Option<std::time::Instant>,
+    /// Les personnages de l'onglet « Personnages » (`local-settings.json`), relus quand le
+    /// fichier change : le processus d'historique ne partage pas le roster du moteur.
+    pub roster: overlay_engine::RosterIndex,
+    /// Date de modification du fichier de réglages à la dernière lecture du roster.
+    roster_modified: Option<std::time::SystemTime>,
+}
+
+/// Le roster du fichier de réglages locaux, et sa date de modification — vide si le fichier
+/// manque ou est illisible.
+fn load_roster() -> (overlay_engine::RosterIndex, Option<std::time::SystemTime>) {
+    let path = overlay_engine::local_settings::default_path();
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let roster = overlay_engine::local_settings::LocalSettings::load_from(&path)
+        .map(|settings| settings.roster_index())
+        .unwrap_or_default();
+    (roster, modified)
 }
 
 /// Délai entre deux regards sur la base, fenêtre ouverte.
@@ -352,7 +371,13 @@ impl HistoryHost {
         tab: HistoryTab,
         dungeons: std::sync::Arc<arc_swap::ArcSwap<DungeonIndex>>,
     ) -> Self {
-        Self::open_path(tab, HistoryStore::default_path(), dungeons)
+        let mut host = Self::open_path(tab, HistoryStore::default_path(), dungeons);
+        // Les sections repliées par défaut, retrouvées d'une ouverture à l'autre — pas dans
+        // l'essai automatique (`open_path`), qui ne doit rien écrire sur le poste.
+        let detail = &mut host.state.combats.detail;
+        detail.section_defaults = combats::SectionDefaults::load();
+        detail.persist_section_defaults = true;
+        host
     }
 
     /// Sur une autre base que celle de l'overlay — la copie de l'essai automatique
@@ -367,12 +392,26 @@ impl HistoryHost {
             .map_err(|err| tracing::warn!(%err, "historique : base inaccessible"))
             .ok();
         let seen_version = store.as_ref().and_then(|store| store.data_version().ok());
+        let (roster, roster_modified) = load_roster();
         Self {
             state: HistoryWindowState::new(tab),
             store,
             dungeons,
             seen_version,
             checked_at: None,
+            roster,
+            roster_modified,
+        }
+    }
+
+    /// Relit le roster si le fichier de réglages a changé (personnage ajouté ou modifié dans
+    /// l'onglet « Personnages » pendant que la fenêtre est ouverte).
+    fn refresh_roster(&mut self) {
+        let path = overlay_engine::local_settings::default_path();
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if modified != self.roster_modified {
+            (self.roster, self.roster_modified) = load_roster();
+            tracing::info!("[historique] personnages relus depuis les réglages.");
         }
     }
 
@@ -389,6 +428,7 @@ impl HistoryHost {
             return false;
         }
         self.checked_at = Some(now);
+        self.refresh_roster();
         let Some(version) = self
             .store
             .as_ref()
@@ -505,6 +545,49 @@ pub(crate) fn paint_remote_icon(
     );
     // Le rectangle peint : un badge se pose sur l'image, pas sur sa place.
     Some(drawn)
+}
+
+/// Classe et sexe à peindre pour l'allié `name` (2026-11-30, comme le site) : **ceux déclarés
+/// dans l'onglet « Personnages »** quand il y figure ; sinon ceux de la base (`class`, `gender` :
+/// classe réattribuée au clic droit, ou lue dans le combat — le sexe y vaut masculin faute de
+/// mieux). `None` : aucune classe connue, l'appelant garde son repli.
+pub(crate) fn ally_class<'c>(
+    ctx: &'c HistoryContext<'_>,
+    name: &str,
+    class: Option<&'c str>,
+    gender: overlay_engine::Gender,
+) -> Option<(&'c str, overlay_engine::Gender)> {
+    match ctx.roster.and_then(|roster| roster.find(name)) {
+        Some(character) => Some((character.class_name.as_str(), character.gender)),
+        None => class.map(|class| (class, gender)),
+    }
+}
+
+/// Peint le portrait de classe `class`/`gender` dans `rect`, réduit à sa taille exacte
+/// (`PortraitAtlas::texture_fit`). Rend `false` si rien n'a été peint (classe inconnue, pas
+/// d'atlas).
+pub(crate) fn paint_portrait(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    (class, gender): (&str, overlay_engine::Gender),
+    ko: bool,
+    ctx: &HistoryContext<'_>,
+) -> bool {
+    let side = rect.width().min(rect.height()) * ui.ctx().pixels_per_point();
+    let Some(texture) = ctx
+        .portraits
+        .and_then(|atlas| atlas.texture_fit(ui.ctx(), class, gender, ko, side))
+    else {
+        return false;
+    };
+    painter.image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    true
 }
 
 /// Comme [`paint_remote_icon`], mais l'image posée **en bas** de `rect` (tuiles de donjon du

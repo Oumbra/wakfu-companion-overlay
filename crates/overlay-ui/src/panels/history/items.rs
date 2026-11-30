@@ -111,7 +111,8 @@ pub fn list_header(
     order: &mut SortOrder,
     placeholder: &str,
     log_name: &str,
-) {
+    any_open: Option<bool>,
+) -> bool {
     let sort = super::switch(order)
         .slot(SortOrder::Newest, "Plus récent en premier")
         .icon(DsIcon::ArrowUp)
@@ -119,16 +120,46 @@ pub fn list_header(
         .icon(DsIcon::ArrowDown)
         .log_name(format!("{log_name}.tri"));
     let sort_width = sort.desired_size().x;
+    let mut clicked = false;
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
+        let toggle_width = if any_open.is_some() {
+            super::CONTROL_HEIGHT + gap
+        } else {
+            0.0
+        };
         ui.add(
             super::search_field(query, placeholder)
-                .width(zones.inner.width() - sort_width - gap)
+                .width(zones.inner.width() - sort_width - gap - toggle_width)
                 .log_name(format!("{log_name}.recherche")),
         );
         ui.add(sort);
+        if let Some(any_open) = any_open {
+            clicked = toggle_all_button(ui, any_open, &format!("{log_name}.tout"));
+        }
     });
     ui.add_space(8.0);
+    clicked
+}
+
+/// Le bouton « Tout replier » / « Tout déplier » aux deux chevrons (`fight-group-controls` du
+/// site), partagé par les onglets Combats, Achats, Échanges et Pactes. Rend `true` au clic.
+pub(crate) fn toggle_all_button(ui: &mut Ui, any_open: bool, log_name: &str) -> bool {
+    ui.add(
+        design::icon_button(if any_open {
+            DsIcon::ChevronsCollapse
+        } else {
+            DsIcon::ChevronsExpand
+        })
+        .size(super::CONTROL_HEIGHT)
+        .tooltip(if any_open {
+            "Tout replier"
+        } else {
+            "Tout déplier"
+        })
+        .log_name(log_name),
+    )
+    .clicked()
 }
 
 /// Ce qu'un en-tête de jour montre à droite.

@@ -173,19 +173,32 @@ pub fn show(
 ) {
     let (catalog, today) = (ctx.catalog, ctx.today);
     state.load(ctx.store, HistoryStore::purchases, "achats");
-    items::list_header(
+    // Comme le site, la recherche et le tri portent sur ce qui est chargé.
+    let rows = state.rows.as_deref().unwrap_or_default();
+    let times: Vec<i64> = rows.iter().map(|row| row.occurred_at).collect();
+    let shown = state.pager.visible(&times, true);
+    let groups = groups(&rows[..shown], &state.query, state.order, catalog);
+    let any_open = groups
+        .iter()
+        .any(|group| !state.collapsed.contains(&group.day));
+    // « Tout replier » / « Tout déplier » (2026-11-30) : un seul niveau ici, les jours.
+    if items::list_header(
         ui,
         zones,
         &mut state.query,
         &mut state.order,
         "Rechercher un objet ou une date...",
         "historique.achats",
-    );
-    // Comme le site, la recherche et le tri portent sur ce qui est chargé.
-    let rows = state.rows.as_deref().unwrap_or_default();
-    let times: Vec<i64> = rows.iter().map(|row| row.occurred_at).collect();
-    let shown = state.pager.visible(&times, true);
-    let groups = groups(&rows[..shown], &state.query, state.order, catalog);
+        (!groups.is_empty()).then_some(any_open),
+    ) {
+        for group in &groups {
+            if any_open {
+                state.collapsed.insert(group.day);
+            } else {
+                state.collapsed.remove(&group.day);
+            }
+        }
+    }
     let pager = &mut state.pager;
     let collapsed_days = &mut state.collapsed;
     let footer = pager.footer(ui, zones, &times, shown, "historique.achats");
