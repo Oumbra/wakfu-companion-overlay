@@ -175,6 +175,19 @@ pub enum DayTail<'a> {
 /// En-tête de jour cliquable : date à gauche, total ou nombre et chevron à droite. Rend `true`
 /// au clic.
 pub fn day_header(ui: &mut Ui, width: f32, day: &str, tail: DayTail<'_>, open: bool) -> bool {
+    noted_day_header(ui, width, day, "", tail, open)
+}
+
+/// [`day_header`] avec une note grisée juste après le libellé (« 4 personnage(s) »), dans le
+/// style du nombre d'un en-tête de section du Récap.
+pub fn noted_day_header(
+    ui: &mut Ui,
+    width: f32,
+    day: &str,
+    note: &str,
+    tail: DayTail<'_>,
+    open: bool,
+) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, DAY_HEADER_HEIGHT), Sense::click());
     let painter = ui.painter_at(rect);
@@ -185,13 +198,22 @@ pub fn day_header(ui: &mut Ui, width: f32, day: &str, tail: DayTail<'_>, open: b
     };
     painter.rect_filled(rect, 4.0, fill);
     let font = text::label_strong_font(ui.ctx(), FONT_SIZE + 1.0);
-    painter.text(
+    let label = painter.text(
         rect.left_center() + egui::vec2(10.0, 0.0),
         Align2::LEFT_CENTER,
         day,
         font.clone(),
         tokens::TEXT_GOLD,
     );
+    if !note.is_empty() {
+        painter.text(
+            egui::pos2(label.right() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            note,
+            text::label_font(ui.ctx(), 13.0),
+            tokens::OVERLAY_TEXT_MUTED,
+        );
+    }
     let tail_right = egui::pos2(rect.right() - 34.0, rect.center().y);
     match tail {
         DayTail::Kamas(total) => {

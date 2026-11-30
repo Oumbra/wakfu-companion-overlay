@@ -1075,7 +1075,31 @@ fn section_header(
     tail: &str,
     fold: Fold<'_>,
 ) -> bool {
+    section_header_with(ui, width, icon, tint, title, tail, fold, None)
+}
+
+/// Un widget posé sur la ligne d'un en-tête de section, juste avant le chevron : reçoit le
+/// point milieu-droit de sa place et rend la gauche de ce qu'il a occupé (le `tail` s'arrête
+/// avant).
+type HeaderTrailing<'t> = &'t mut dyn FnMut(&mut Ui, egui::Pos2) -> f32;
+
+/// [`section_header`] avec un widget à droite de la ligne (le tri des quêtes). Ajouté après la
+/// ligne cliquable, il passe au-dessus d'elle : un clic dessus ne replie pas la section.
+#[allow(clippy::too_many_arguments)]
+fn section_header_with(
+    ui: &mut Ui,
+    width: f32,
+    icon: DsIcon,
+    tint: Color32,
+    title: &str,
+    tail: &str,
+    fold: Fold<'_>,
+    trailing: Option<HeaderTrailing<'_>>,
+) -> bool {
     let (row, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
+    let tail_limit = trailing.map_or(row.right() - 28.0, |trailing| {
+        trailing(ui, egui::pos2(row.right() - 30.0, row.center().y)) - 8.0
+    });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         let open = fold.collapsed.contains(&fold.key);
@@ -1108,13 +1132,18 @@ fn section_header(
         text::label_strong_font(ui.ctx(), 14.0),
         tokens::TEXT_GOLD,
     );
-    painter.text(
-        egui::pos2(title.right() + 10.0, row.center().y),
-        Align2::LEFT_CENTER,
-        tail,
-        text::label_font(ui.ctx(), 13.0),
-        tokens::OVERLAY_TEXT_MUTED,
-    );
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            row.min,
+            egui::pos2(tail_limit, row.bottom()),
+        ))
+        .text(
+            egui::pos2(title.right() + 10.0, row.center().y),
+            Align2::LEFT_CENTER,
+            tail,
+            text::label_font(ui.ctx(), 13.0),
+            tokens::OVERLAY_TEXT_MUTED,
+        );
     super::paint_caret(
         ui,
         &painter,

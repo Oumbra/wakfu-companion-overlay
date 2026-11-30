@@ -241,14 +241,15 @@ fn by_account<'a>(rows: &[&'a XpTotal], roster: Option<&RosterIndex>) -> Vec<Acc
         .collect()
 }
 
-/// Le résumé d'un compte : nombre de personnages et XP cumulée.
-fn summary(group: &AccountGroup<'_>) -> String {
+/// Le nombre de personnages d'un compte, dans le style de celui de l'en-tête de section.
+fn count_label(group: &AccountGroup<'_>) -> String {
+    format!("{} personnage(s)", group.rows.len())
+}
+
+/// L'XP cumulée d'un compte.
+fn total_label(group: &AccountGroup<'_>) -> String {
     let total: i64 = group.rows.iter().map(|entry| entry.amount).sum();
-    format!(
-        "{} perso. · +{}",
-        group.rows.len(),
-        format::thousands(total)
-    )
+    format!("+{}", format::thousands(total))
 }
 
 /// L'en-tête repliable d'un compte (même ligne que les jours des autres onglets). Rend `true`
@@ -262,11 +263,13 @@ fn account_header(
 ) -> bool {
     let key = group_key(section_key, &group.key);
     let open = !collapsed.contains(&key);
-    if items::day_header(
+    // Le nombre de personnages juste après le nom, le total (bleu) à droite près du chevron.
+    if items::noted_day_header(
         ui,
         width,
         &group.label,
-        DayTail::Text(&summary(group)),
+        &count_label(group),
+        DayTail::Text(&total_label(group)),
         open,
     ) {
         tracing::info!(
@@ -311,29 +314,36 @@ fn side_by_side(
     ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 }
 
-/// Le titre d'une colonne de compte : nom en or, résumé à droite, filet dessous.
+/// Le titre d'une colonne de compte : nom en or suivi du nombre de personnages grisé, total
+/// bleu à droite, filet dessous.
 fn column_title(ui: &mut Ui, width: f32, group: &AccountGroup<'_>) {
     let (row, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::hover());
     let painter = ui.painter_at(row);
-    let summary = painter.text(
+    let total = painter.text(
         egui::pos2(row.right() - 8.0, row.center().y),
         Align2::RIGHT_CENTER,
-        summary(group),
-        text::label_font(ui.ctx(), 12.0),
+        total_label(group),
+        text::label_strong_font(ui.ctx(), 13.0),
+        tokens::OVERLAY_ACCENT,
+    );
+    let clipped = painter.with_clip_rect(Rect::from_min_max(
+        row.min,
+        egui::pos2(total.left() - 8.0, row.bottom()),
+    ));
+    let name = clipped.text(
+        egui::pos2(row.left() + 4.0, row.center().y),
+        Align2::LEFT_CENTER,
+        &group.label,
+        text::label_strong_font(ui.ctx(), 13.0),
+        tokens::TEXT_GOLD,
+    );
+    clipped.text(
+        egui::pos2(name.right() + 10.0, row.center().y),
+        Align2::LEFT_CENTER,
+        count_label(group),
+        text::label_font(ui.ctx(), 13.0),
         tokens::OVERLAY_TEXT_MUTED,
     );
-    painter
-        .with_clip_rect(Rect::from_min_max(
-            row.min,
-            egui::pos2(summary.left() - 8.0, row.bottom()),
-        ))
-        .text(
-            egui::pos2(row.left() + 4.0, row.center().y),
-            Align2::LEFT_CENTER,
-            &group.label,
-            text::label_strong_font(ui.ctx(), 13.0),
-            tokens::TEXT_GOLD,
-        );
     painter.hline(
         row.x_range(),
         row.bottom() - 0.5,
@@ -377,7 +387,8 @@ fn paint_row(
         Align2::RIGHT_CENTER,
         format!("+{}", format::thousands(entry.amount)),
         text::label_strong_font(ui.ctx(), 13.0),
-        tokens::OVERLAY_ACCENT,
+        // Jaune kama : le gain se détache de la barre bleue et du total du compte.
+        super::KAMA_GOLD,
     );
     painter
         .with_clip_rect(Rect::from_min_max(

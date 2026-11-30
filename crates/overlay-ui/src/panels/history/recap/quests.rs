@@ -17,7 +17,7 @@ use overlay_engine::{QuestEntry, QuestIndex};
 use overlay_history::QuestTally;
 
 use super::super::{format, HistoryContext};
-use super::{section_header, Fold};
+use super::{section_header, section_header_with, Fold};
 use crate::design::{text, tokens, DsIcon};
 use crate::remote_icons::RemoteIconTextures;
 
@@ -106,7 +106,15 @@ pub fn sections(
             quests.len()
         )
     };
-    if section_header(
+    // Le tri vit sur la ligne de l'en-tête, près du chevron, dès qu'il y a de quoi trier.
+    let mut place_switch =
+        |ui: &mut Ui, right_center: egui::Pos2| sort_switch(ui, right_center, order);
+    let trailing: Option<super::HeaderTrailing<'_>> = if quests.is_empty() {
+        None
+    } else {
+        Some(&mut place_switch)
+    };
+    if section_header_with(
         ui,
         width,
         DsIcon::Book,
@@ -114,11 +122,8 @@ pub fn sections(
         "Quêtes",
         &tail,
         Fold::new(collapsed, "cumul/quetes"),
+        trailing,
     ) {
-        if !tallies.is_empty() {
-            sort_switch(ui, width, order);
-            ui.add_space(6.0);
-        }
         if quests.is_empty() {
             super::empty_line(ui, width, "Aucune quête réussie sur cette période.");
         }
@@ -182,8 +187,9 @@ fn sort(lines: &mut [Line<'_>], order: QuestOrder) {
     }
 }
 
-/// Le sélecteur Az / Nb / Type, aligné à droite sous l'en-tête des quêtes.
-fn sort_switch(ui: &mut Ui, width: f32, order: &mut QuestOrder) {
+/// Le sélecteur Az / Nb / Type, posé à gauche de `right_center` (sur la ligne de l'en-tête des
+/// quêtes). Rend la gauche de la place occupée.
+fn sort_switch(ui: &mut Ui, right_center: egui::Pos2, order: &mut QuestOrder) -> f32 {
     let tip = |mode: QuestSort, label: &str| {
         if order.sort == mode {
             format!("{label} {}", if order.reverse { "▲" } else { "▼" })
@@ -208,18 +214,11 @@ fn sort_switch(ui: &mut Ui, width: f32, order: &mut QuestOrder) {
         .icon(DsIcon::Book)
         .reclickable(true)
         .log_name("historique.recap.quetes.tri");
-    let size = switch.desired_size();
-    let mut changed = false;
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, size.y),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            changed = ui.add(switch).changed();
-        },
-    );
-    if changed {
+    let rect = Align2::RIGHT_CENTER.anchor_size(right_center, switch.desired_size());
+    if ui.put(rect, switch).changed() {
         order.reverse = order.sort == before && !order.reverse;
     }
+    rect.left()
 }
 
 /// Une ligne : icône, nom et chemin, type, portraits, « ×n ».
