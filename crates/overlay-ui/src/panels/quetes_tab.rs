@@ -39,6 +39,21 @@ const GREEN_TEXT: Color32 = Color32::from_rgb(0x9f, 0xe0, 0xa9);
 const BAR_BG: Color32 = Color32::from_rgb(0x2b, 0x2f, 0x33);
 const BAR_FILL: Color32 = Color32::from_rgb(0xc9, 0xa9, 0x5c);
 const BAR_DONE: Color32 = Color32::from_rgb(0x5f, 0xb8, 0x6c);
+/// Le code couleur quêtes / exploits (2026-11-30, demande de l'utilisateur) : bleu pâle pour une
+/// quête, orange doré pour un exploit — sur l'icône et le nom, dans l'autocomplétion (suggestions
+/// et filtres) comme dans la liste des suivis. Propre à cet onglet : ni le Récap ni le panneau en
+/// jeu ne le reprennent.
+const QUEST_TINT: Color32 = Color32::from_rgb(0x9c, 0xc8, 0xf0);
+const EXPLOIT_TINT: Color32 = Color32::from_rgb(0xf0, 0xa8, 0x30);
+
+/// La teinte d'une quête suivant sa nature — voir [`QUEST_TINT`].
+fn kind_tint(exploit: bool) -> Color32 {
+    if exploit {
+        EXPLOIT_TINT
+    } else {
+        QUEST_TINT
+    }
+}
 
 /// Ce que l'onglet garde entre deux frames.
 #[derive(Debug, Default, Clone)]
@@ -185,18 +200,16 @@ fn add_field(
     // Rien que les catégories présentes : la bande se calcule sur la liste non filtrée.
     let mut filters = vec![design::AutocompleteFilter::all("Tout", all)];
     if !quests.is_empty() {
-        filters.push(design::AutocompleteFilter::category(
-            QUEST_FILTER,
-            "Quêtes",
-            glyph(DsIcon::Book),
-        ));
+        filters.push(
+            design::AutocompleteFilter::category(QUEST_FILTER, "Quêtes", glyph(DsIcon::Book))
+                .tinted(QUEST_TINT),
+        );
     }
     if !exploits.is_empty() {
-        filters.push(design::AutocompleteFilter::category(
-            EXPLOIT_FILTER,
-            "Exploits",
-            glyph(DsIcon::Trophy),
-        ));
+        filters.push(
+            design::AutocompleteFilter::category(EXPLOIT_FILTER, "Exploits", glyph(DsIcon::Trophy))
+                .tinted(EXPLOIT_TINT),
+        );
     }
     let found: Vec<&QuestEntry> = quests.iter().chain(&exploits).copied().collect();
     let entries: Vec<design::AutocompleteEntry> = found
@@ -214,6 +227,7 @@ fn add_field(
                     .map(|handle| egui::load::SizedTexture::from_handle(&handle))
             });
             entry.detail = Some(format!("{} · {}", quest.kind.label(), quest.path));
+            entry.tint = Some(kind_tint(quest.kind.is_exploit()));
             if ctx.draft.is_tracked(quest.id) {
                 entry.disabled = true;
                 entry.mention = Some("déjà suivie".to_string());
@@ -346,13 +360,17 @@ fn followed_row(
         if complete { GREEN_TEXT } else { PATH },
     );
 
-    // Le nom, vert quand tout le monde a validé.
+    // Le nom, dans la teinte de sa nature — vert quand tout le monde a validé.
     let text_left = icon_rect.right() + GAP;
     let text_width = (bar.left() - GAP - text_left).max(20.0);
     let label = entry
         .map(|e| e.name.clone())
         .unwrap_or_else(|| format!("Quête n° {id}"));
-    let color = if complete { GREEN_TEXT } else { NAME };
+    let color = match entry {
+        _ if complete => GREEN_TEXT,
+        Some(e) => kind_tint(e.kind.is_exploit()),
+        None => NAME,
+    };
     let name = truncated(
         &painter,
         &label,
@@ -454,13 +472,14 @@ fn paint_icon(
             rect.size() * ui.ctx().pixels_per_point(),
         )
     });
+    let tint = entry.map_or(Color32::WHITE, |e| kind_tint(e.kind.is_exploit()));
     match texture {
         Some(texture) => {
             painter.image(
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+                tint,
             );
         }
         None => {
@@ -477,7 +496,7 @@ fn paint_icon(
                 painter,
                 Rect::from_center_size(rect.center(), size),
                 icon,
-                Color32::WHITE,
+                tint,
             );
         }
     }

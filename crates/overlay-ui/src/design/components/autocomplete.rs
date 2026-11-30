@@ -142,6 +142,11 @@ pub struct AutocompleteEntry {
     /// de la moitié de la rangée ; le libellé, lui, s'arrête avant. Ni sur une entrée désactivée
     /// (sa mention prend la place), ni avec une action.
     pub detail: Option<String>,
+    /// **Une teinte propre à l'entrée** (2026-11-30), posée sur son image ET son libellé : le code
+    /// couleur quêtes / exploits d'Options › Suivi › Quêtes. `None` (défaut) : image nue, libellé
+    /// dans la couleur du jeu — aucun autre appelant ne change. Ignorée sur une entrée désactivée,
+    /// que le gris doit continuer de dire « déjà suivie ».
+    pub tint: Option<egui::Color32>,
 }
 
 impl AutocompleteEntry {
@@ -157,6 +162,7 @@ impl AutocompleteEntry {
             action: None,
             action_tooltip: None,
             detail: None,
+            tint: None,
         }
     }
 }
@@ -172,6 +178,9 @@ pub struct AutocompleteFilter {
     pub icon: Option<SizedTexture>,
     /// Infobulle du bouton.
     pub tooltip: String,
+    /// Teinte de l'icône (2026-11-30) — la même que les entrées de la catégorie, pour que le
+    /// filtre et ses suggestions se reconnaissent. `None` (défaut) : icône blanche, comme avant.
+    pub tint: Option<egui::Color32>,
 }
 
 impl AutocompleteFilter {
@@ -181,6 +190,7 @@ impl AutocompleteFilter {
             category: None,
             icon,
             tooltip: tooltip.into(),
+            tint: None,
         }
     }
 
@@ -190,7 +200,14 @@ impl AutocompleteFilter {
             category: Some(category),
             icon,
             tooltip: tooltip.into(),
+            tint: None,
         }
+    }
+
+    /// Teinte l'icône du filtre — voir [`AutocompleteFilter::tint`].
+    pub fn tinted(mut self, tint: egui::Color32) -> Self {
+        self.tint = Some(tint);
+        self
     }
 }
 
@@ -878,10 +895,11 @@ impl<'a> Autocomplete<'a> {
                 );
             }
             if let Some(icon) = filtre.icon {
+                let base = filtre.tint.unwrap_or(egui::Color32::WHITE);
                 let teinte = if est_actif || response.hovered() {
-                    egui::Color32::WHITE
+                    base
                 } else {
-                    egui::Color32::from_white_alpha(tokens::AUTOCOMPLETE_FILTER_IDLE_ALPHA)
+                    base.gamma_multiply_u8(tokens::AUTOCOMPLETE_FILTER_IDLE_ALPHA)
                 };
                 let boite = cell.shrink(tokens::AUTOCOMPLETE_FILTER_ICON_PAD);
                 let peint = fit::contain_rect(boite, icon.size);
@@ -987,15 +1005,18 @@ impl<'a> Autocomplete<'a> {
                 Vec2::splat(tokens::AUTOCOMPLETE_IMAGE_SIZE),
             );
             let peint = fit::contain_rect(boite, image.size);
-            egui::Image::from_texture(SizedTexture::new(image.id, peint.size()))
-                .paint_at(ui, peint);
+            let mut picture = egui::Image::from_texture(SizedTexture::new(image.id, peint.size()));
+            if let (false, Some(tint)) = (entry.disabled, entry.tint) {
+                picture = picture.tint(tint);
+            }
+            picture.paint_at(ui, peint);
         }
         let x = colonne.right() + tokens::AUTOCOMPLETE_ROW_GAP;
 
         let couleur = if entry.disabled {
             tokens::TEXT_DISABLED
         } else {
-            tokens::SELECT_TEXT
+            entry.tint.unwrap_or(tokens::SELECT_TEXT)
         };
         // Le texte secondaire d'abord : c'est lui qui dit où le libellé doit s'arrêter.
         let mut label_right = row.right();
