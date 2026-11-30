@@ -30,6 +30,7 @@ use crate::design::{self, text, tokens, DsIcon};
 use crate::remote_icons::RemoteIconTextures;
 
 mod quests;
+mod xp;
 
 /// La granularité de la période.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -434,6 +435,9 @@ pub struct RecapState {
     pub loot: LootFilter,
     /// Recherche et tri des objets de pacte (`pactSearch` / `pactSort` du site).
     pub pacts: LootFilter,
+    /// Recherche et tri de l'expérience, partagés par toutes les sections Expérience de la vue
+    /// (2026-11-30).
+    pub xp: xp::XpFilter,
     /// Les agrégats de la période affichée, et ce qui les a produits.
     cache: Option<(Granularity, NaiveDate, bool, PeriodStats)>,
     /// La classe de chaque personnage (portraits des lignes d'expérience).
@@ -458,6 +462,14 @@ impl RecapState {
 }
 
 const NAV_WIDTH: f32 = super::CONTROL_HEIGHT;
+/// Les sections du mode Cumulé, que « Tout replier » referme (2026-11-30).
+const CUMULATIVE_SECTIONS: [&str; 5] = [
+    "cumul/xp",
+    "cumul/butin",
+    "cumul/pacte",
+    "cumul/quetes",
+    "cumul/exploits",
+];
 /// La période entre précédent et suivant : place fixe, le libellé le plus long (« septembre 2026 »)
 /// compris — le sélecteur ne s'étire pas sur la ligne.
 const PERIOD_LABEL_WIDTH: f32 = 170.0;
@@ -537,6 +549,22 @@ pub fn show(
     // droite, l'affichage du détail en switch (`recap-group-switch`).
     let floor = period_start(state.granularity, tracking_start());
     let mut calendar_rect = None;
+    // « Tout replier » / « Tout déplier » (2026-11-30), au bout de la ligne, dans les trois
+    // affichages : en Cumulé, les sections et les comptes de l'expérience ; ailleurs, les lignes.
+    let any_open = match state.mode {
+        DetailMode::Cumulative => {
+            let pacts_shown = state
+                .cache
+                .as_ref()
+                .is_some_and(|(_, _, _, stats)| !stats.pacts.is_empty());
+            CUMULATIVE_SECTIONS
+                .iter()
+                .filter(|key| pacts_shown || **key != "cumul/pacte")
+                .any(|key| !state.collapsed.contains(*key))
+        }
+        DetailMode::ByGroup | DetailMode::ByType => !state.expanded.is_empty(),
+    };
+    let mut toggle_all = None;
     ui.horizontal(|ui| {
         let previous_enabled = start > floor;
         if ui
@@ -600,8 +628,12 @@ pub fn show(
             .icon(DsIcon::CrossedSwords)
             .log_name("historique.recap.detail");
         let mode_width = mode_switch.desired_size().x;
-        ui.add_space((ui.available_width() - mode_width).max(0.0));
+        let toggle_width = super::CONTROL_HEIGHT + ui.spacing().item_spacing.x;
+        ui.add_space((ui.available_width() - mode_width - toggle_width).max(0.0));
         ui.add(mode_switch);
+        if items::toggle_all_button(ui, any_open, "historique.recap.tout") {
+            toggle_all = Some(any_open);
+        }
     });
     // Le calendrier, ouvert sous son bouton.
     if let (Some(page), Some(anchor)) = (state.picker.as_mut(), calendar_rect) {
@@ -694,6 +726,7 @@ pub fn show(
         expanded,
         loot,
         pacts,
+        xp,
         cache,
         classes,
         collapsed,
@@ -709,6 +742,30 @@ pub fn show(
     let no_classes = HashMap::new();
     let classes = classes.as_ref().unwrap_or(&no_classes);
     let mode = *mode;
+    if let Some(collapse) = toggle_all {
+        match mode {
+            DetailMode::Cumulative if collapse => {
+                collapsed.extend(CUMULATIVE_SECTIONS.iter().map(|key| key.to_string()));
+                collapsed.extend(xp::account_keys("cumul/xp", ctx.roster));
+            }
+            // Tout déplier rouvre les sections ET les comptes.
+            DetailMode::Cumulative => collapsed.retain(|key| !key.starts_with("cumul/")),
+            _ if collapse => expanded.clear(),
+            _ => {
+                let groups = if mode == DetailMode::ByGroup {
+                    group_rows(stats, ctx.dungeons)
+                } else {
+                    type_rows(stats, ctx.dungeons)
+                };
+                expanded.extend(
+                    groups
+                        .into_iter()
+                        .filter(|group| !group.disabled)
+                        .map(|group| group.key),
+                );
+            }
+        }
+    }
 
     zones.scroll_area(ui, "historique-recap", |ui, width| {
         band(ui, width, stats, quests::quest_total(tallies));
@@ -726,19 +783,22 @@ pub fn show(
             }
             for group in &groups {
                 group_block(
-                    ui, width, group, &period, expanded, collapsed, loot, classes, ctx, textures,
+                    ui, width, group, &period, expanded, collapsed, loot, xp, classes, ctx,
+                    textures,
                 );
             }
             return;
         }
         // Le bandeau porte déjà Kamas et Combats : l'expérience, le butin, puis le pacte.
-        xp_section(
+        xp::section(
             ui,
             width,
             &stats.xp_by_character,
+            xp,
             classes,
             ctx,
             Fold::new(collapsed, "cumul/xp"),
+            "historique.recap.xp",
         );
         ui.add_space(12.0);
         loot_block(
@@ -1080,87 +1140,6 @@ fn empty_line(ui: &mut Ui, width: f32, message: &str) {
     );
 }
 
-/// L'expérience par personnage (`xp-list` du site) : portrait de la classe, nom, gain, et une
-/// barre proportionnelle au meilleur gain.
-fn xp_section(
-    ui: &mut Ui,
-    width: f32,
-    xp: &[XpTotal],
-    classes: &HashMap<String, (String, overlay_engine::Gender)>,
-    ctx: &HistoryContext<'_>,
-    fold: Fold<'_>,
-) {
-    // Un personnage présent sans XP gagnée n'apprend rien.
-    let rows: Vec<&XpTotal> = xp.iter().filter(|xp| xp.amount > 0).collect();
-    let count = if rows.is_empty() {
-        String::new()
-    } else {
-        format!("{} personnage(s)", rows.len())
-    };
-    if !section_header(
-        ui,
-        width,
-        DsIcon::HeaderXp,
-        Color32::WHITE,
-        "Expérience",
-        &count,
-        fold,
-    ) {
-        return;
-    }
-    if rows.is_empty() {
-        empty_line(ui, width, "Aucune XP enregistrée pour le moment.");
-        return;
-    }
-    let best = rows.iter().map(|xp| xp.amount).max().unwrap_or(1).max(1);
-    for entry in rows {
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::hover());
-        let painter = ui.painter_at(row);
-        let line_y = row.top() + 12.0;
-        let icon = Rect::from_center_size(
-            egui::pos2(row.left() + 4.0 + SECTION_ICON / 2.0, line_y),
-            egui::vec2(20.0, 20.0),
-        );
-        let known = classes.get(&entry.name);
-        if let Some(class) = super::ally_class(
-            ctx,
-            &entry.name,
-            known.map(|(class, _)| class.as_str()),
-            known.map_or(overlay_engine::Gender::M, |(_, gender)| *gender),
-        ) {
-            super::paint_portrait(ui, &painter, icon, class, false, ctx);
-        }
-        let left = row.left() + 10.0 + SECTION_ICON;
-        painter.text(
-            egui::pos2(left, line_y),
-            Align2::LEFT_CENTER,
-            &entry.name,
-            text::label_font(ui.ctx(), 13.0),
-            Color32::WHITE,
-        );
-        painter.text(
-            egui::pos2(row.right() - 8.0, line_y),
-            Align2::RIGHT_CENTER,
-            format!("+{}", format::thousands(entry.amount)),
-            text::label_strong_font(ui.ctx(), 13.0),
-            tokens::OVERLAY_ACCENT,
-        );
-        let track = Rect::from_min_max(
-            egui::pos2(left, row.top() + 24.0),
-            egui::pos2(row.right() - 8.0, row.top() + 27.0),
-        );
-        painter.rect_filled(track, 2.0, Color32::from_white_alpha(14));
-        let fill = Rect::from_min_size(
-            track.min,
-            egui::vec2(
-                track.width() * entry.amount as f32 / best as f32,
-                track.height(),
-            ),
-        );
-        painter.rect_filled(fill, 2.0, tokens::OVERLAY_ACCENT.gamma_multiply(0.8));
-    }
-}
-
 /// Ce qu'un bloc de butin affiche.
 struct LootBlock<'a> {
     icon: DsIcon,
@@ -1358,6 +1337,7 @@ fn group_block(
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
+    xp: &mut xp::XpFilter,
     classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
@@ -1382,7 +1362,7 @@ fn group_block(
         .show(ui, |ui| {
             ui.set_width(inner);
             group_content(
-                ui, inner, group, period, expanded, collapsed, loot, classes, ctx, textures,
+                ui, inner, group, period, expanded, collapsed, loot, xp, classes, ctx, textures,
             );
         });
     ui.add_space(GROUP_GAP);
@@ -1398,6 +1378,7 @@ fn group_content(
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
+    xp: &mut xp::XpFilter,
     classes: &HashMap<String, (String, overlay_engine::Gender)>,
     ctx: &HistoryContext<'_>,
     textures: &mut RemoteIconTextures,
@@ -1525,13 +1506,15 @@ fn group_content(
         }
     }
     ui.add_space(8.0);
-    xp_section(
+    xp::section(
         ui,
         width,
         &totals.xp_by_character,
+        xp,
         classes,
         ctx,
         Fold::new(collapsed, format!("{}/xp", group.key)),
+        "historique.recap.groupe.xp",
     );
     ui.add_space(8.0);
     loot_block(
