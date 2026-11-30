@@ -142,10 +142,10 @@ pub struct AutocompleteEntry {
     /// de la moitié de la rangée ; le libellé, lui, s'arrête avant. Ni sur une entrée désactivée
     /// (sa mention prend la place), ni avec une action.
     pub detail: Option<String>,
-    /// **Une teinte propre à l'entrée** (2026-11-30), posée sur son image ET son libellé : le code
-    /// couleur quêtes / exploits d'Options › Suivi › Quêtes. `None` (défaut) : image nue, libellé
-    /// dans la couleur du jeu — aucun autre appelant ne change. Ignorée sur une entrée désactivée,
-    /// que le gris doit continuer de dire « déjà suivie ».
+    /// **Une teinte propre à l'entrée** (2026-11-30), posée sur son libellé seul — jamais sur son
+    /// image, qui garde ses couleurs : le code couleur quêtes / exploits d'Options › Suivi ›
+    /// Quêtes. `None` (défaut) : libellé dans la couleur du jeu — aucun autre appelant ne change.
+    /// Ignorée sur une entrée désactivée, que le gris doit continuer de dire « déjà suivie ».
     pub tint: Option<egui::Color32>,
     /// **La teinte de l'entrée sur la rangée surlignée** (2026-11-30) : le beige du survol
     /// (`SELECT_ROW_HIGHLIGHT`) est trop clair pour une teinte pâle — un bleu pâle y tombe sous
@@ -1023,11 +1023,10 @@ impl<'a> Autocomplete<'a> {
                 Vec2::splat(tokens::AUTOCOMPLETE_IMAGE_SIZE),
             );
             let peint = fit::contain_rect(boite, image.size);
-            let mut picture = egui::Image::from_texture(SizedTexture::new(image.id, peint.size()));
-            if let (false, Some(tint)) = (entry.disabled, tint) {
-                picture = picture.tint(tint);
-            }
-            picture.paint_at(ui, peint);
+            // Jamais teintée : une illustration en couleurs multipliée par la teinte du libellé
+            // devient une silhouette (retour utilisateur du 2026-11-30).
+            egui::Image::from_texture(SizedTexture::new(image.id, peint.size()))
+                .paint_at(ui, peint);
         }
         let x = colonne.right() + tokens::AUTOCOMPLETE_ROW_GAP;
 

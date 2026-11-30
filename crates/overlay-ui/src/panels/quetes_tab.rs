@@ -502,7 +502,9 @@ fn paint_icon(
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                tint,
+                // L'illustration garde ses couleurs : seul le glyphe de repli (masque blanc)
+                // prend la teinte du type.
+                Color32::WHITE,
             );
         }
         None => {
