@@ -45,6 +45,20 @@ const BAR_DONE: Color32 = Color32::from_rgb(0x5f, 0xb8, 0x6c);
 /// jeu ne le reprennent.
 const QUEST_TINT: Color32 = Color32::from_rgb(0x9c, 0xc8, 0xf0);
 const EXPLOIT_TINT: Color32 = Color32::from_rgb(0xf0, 0xa8, 0x30);
+/// Les mêmes, foncées, pour la rangée surlignée de l'autocomplétion (2026-11-30) : sur son beige
+/// (`#A58E63`), le bleu pâle tombait à 1,8:1 de contraste, illisible. Bleu nuit 4,4:1, brun
+/// foncé 4,2:1 — mesurés WCAG.
+const QUEST_TINT_ON_HIGHLIGHT: Color32 = Color32::from_rgb(0x12, 0x2c, 0x58);
+const EXPLOIT_TINT_ON_HIGHLIGHT: Color32 = Color32::from_rgb(0x4a, 0x28, 0x00);
+
+/// La teinte d'une quête sur la rangée surlignée — voir [`QUEST_TINT_ON_HIGHLIGHT`].
+fn kind_tint_highlight(exploit: bool) -> Color32 {
+    if exploit {
+        EXPLOIT_TINT_ON_HIGHLIGHT
+    } else {
+        QUEST_TINT_ON_HIGHLIGHT
+    }
+}
 
 /// La teinte d'une quête suivant sa nature — voir [`QUEST_TINT`].
 fn kind_tint(exploit: bool) -> Color32 {
@@ -202,13 +216,13 @@ fn add_field(
     if !quests.is_empty() {
         filters.push(
             design::AutocompleteFilter::category(QUEST_FILTER, "Quêtes", glyph(DsIcon::Book))
-                .tinted(QUEST_TINT),
+                .tinted(QUEST_TINT, QUEST_TINT_ON_HIGHLIGHT),
         );
     }
     if !exploits.is_empty() {
         filters.push(
             design::AutocompleteFilter::category(EXPLOIT_FILTER, "Exploits", glyph(DsIcon::Trophy))
-                .tinted(EXPLOIT_TINT),
+                .tinted(EXPLOIT_TINT, EXPLOIT_TINT_ON_HIGHLIGHT),
         );
     }
     let found: Vec<&QuestEntry> = quests.iter().chain(&exploits).copied().collect();
@@ -228,6 +242,7 @@ fn add_field(
             });
             entry.detail = Some(format!("{} · {}", quest.kind.label(), quest.path));
             entry.tint = Some(kind_tint(quest.kind.is_exploit()));
+            entry.tint_highlight = Some(kind_tint_highlight(quest.kind.is_exploit()));
             if ctx.draft.is_tracked(quest.id) {
                 entry.disabled = true;
                 entry.mention = Some("déjà suivie".to_string());

@@ -147,6 +147,11 @@ pub struct AutocompleteEntry {
     /// dans la couleur du jeu — aucun autre appelant ne change. Ignorée sur une entrée désactivée,
     /// que le gris doit continuer de dire « déjà suivie ».
     pub tint: Option<egui::Color32>,
+    /// **La teinte de l'entrée sur la rangée surlignée** (2026-11-30) : le beige du survol
+    /// (`SELECT_ROW_HIGHLIGHT`) est trop clair pour une teinte pâle — un bleu pâle y tombe sous
+    /// 2:1 de contraste. L'appelant fournit donc une variante foncée pour cette rangée. `None`
+    /// (défaut) : la rangée surlignée garde [`AutocompleteEntry::tint`].
+    pub tint_highlight: Option<egui::Color32>,
 }
 
 impl AutocompleteEntry {
@@ -163,6 +168,7 @@ impl AutocompleteEntry {
             action_tooltip: None,
             detail: None,
             tint: None,
+            tint_highlight: None,
         }
     }
 }
@@ -181,6 +187,9 @@ pub struct AutocompleteFilter {
     /// Teinte de l'icône (2026-11-30) — la même que les entrées de la catégorie, pour que le
     /// filtre et ses suggestions se reconnaissent. `None` (défaut) : icône blanche, comme avant.
     pub tint: Option<egui::Color32>,
+    /// Teinte de l'icône sur la case surlignée (actif ou survol) — voir
+    /// [`AutocompleteEntry::tint_highlight`]. `None` (défaut) : [`AutocompleteFilter::tint`].
+    pub tint_highlight: Option<egui::Color32>,
 }
 
 impl AutocompleteFilter {
@@ -191,6 +200,7 @@ impl AutocompleteFilter {
             icon,
             tooltip: tooltip.into(),
             tint: None,
+            tint_highlight: None,
         }
     }
 
@@ -201,12 +211,14 @@ impl AutocompleteFilter {
             icon,
             tooltip: tooltip.into(),
             tint: None,
+            tint_highlight: None,
         }
     }
 
     /// Teinte l'icône du filtre — voir [`AutocompleteFilter::tint`].
-    pub fn tinted(mut self, tint: egui::Color32) -> Self {
+    pub fn tinted(mut self, tint: egui::Color32, on_highlight: egui::Color32) -> Self {
         self.tint = Some(tint);
+        self.tint_highlight = Some(on_highlight);
         self
     }
 }
@@ -897,7 +909,7 @@ impl<'a> Autocomplete<'a> {
             if let Some(icon) = filtre.icon {
                 let base = filtre.tint.unwrap_or(egui::Color32::WHITE);
                 let teinte = if est_actif || response.hovered() {
-                    base
+                    filtre.tint_highlight.unwrap_or(base)
                 } else {
                     base.gamma_multiply_u8(tokens::AUTOCOMPLETE_FILTER_IDLE_ALPHA)
                 };
@@ -963,6 +975,12 @@ impl<'a> Autocomplete<'a> {
             ui.painter()
                 .rect_filled(row, 0, tokens::SELECT_ROW_HIGHLIGHT);
         }
+        // La teinte propre à l'entrée, foncée sur la rangée surlignée si l'appelant en fournit une.
+        let tint = if highlighted {
+            entry.tint_highlight.or(entry.tint)
+        } else {
+            entry.tint
+        };
         if response.hovered() && !entry.disabled {
             outcome.hovered_row = Some(rang);
         }
@@ -1006,7 +1024,7 @@ impl<'a> Autocomplete<'a> {
             );
             let peint = fit::contain_rect(boite, image.size);
             let mut picture = egui::Image::from_texture(SizedTexture::new(image.id, peint.size()));
-            if let (false, Some(tint)) = (entry.disabled, entry.tint) {
+            if let (false, Some(tint)) = (entry.disabled, tint) {
                 picture = picture.tint(tint);
             }
             picture.paint_at(ui, peint);
@@ -1016,7 +1034,7 @@ impl<'a> Autocomplete<'a> {
         let couleur = if entry.disabled {
             tokens::TEXT_DISABLED
         } else {
-            entry.tint.unwrap_or(tokens::SELECT_TEXT)
+            tint.unwrap_or(tokens::SELECT_TEXT)
         };
         // Le texte secondaire d'abord : c'est lui qui dit où le libellé doit s'arrêter.
         let mut label_right = row.right();
