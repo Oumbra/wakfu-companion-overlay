@@ -150,7 +150,7 @@ fn intro(ui: &mut egui::Ui, width: f32) {
             ("Chaque quête suivie l'est pour ", false),
             ("tous les personnages déclarés", true),
             (
-                " dans l'onglet Personnages, tous comptes confondus. Par-dessus le jeu, l'overlay                  n'affiche que ceux du ",
+                " dans l'onglet Personnages, tous comptes confondus. Par-dessus le jeu, l'overlay n'affiche que ceux du ",
                 false,
             ),
             ("compte en cours", true),
