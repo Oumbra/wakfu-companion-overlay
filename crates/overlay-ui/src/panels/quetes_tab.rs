@@ -80,7 +80,7 @@ pub fn show(
 ) {
     let design = DesignSystem::get(ui.ctx());
     intro(ui, width);
-    ui.add_space(GAP);
+    ui.add_space(INTRO_GAP);
 
     add_field(ui, width, state, ctx);
 
@@ -114,11 +114,36 @@ pub fn show(
 
 /// Le paragraphe d'explication, avec ses deux passages en gras.
 fn intro(ui: &mut egui::Ui, width: f32) {
+    intro_paragraph(
+        ui,
+        width,
+        &[
+            ("Chaque quête suivie l'est pour ", false),
+            ("tous les personnages déclarés", true),
+            (
+                " dans l'onglet Personnages, tous comptes confondus. Par-dessus le jeu, l'overlay                  n'affiche que ceux du ",
+                false,
+            ),
+            ("compte en cours", true),
+            (", reconnu par la fenêtre du jeu.", false),
+        ],
+    );
+}
+
+/// Le paragraphe d'explication sous l'interrupteur Objets et monstres / Quêtes : texte atténué,
+/// passages `true` en gras clair. Partagé avec le mode « Objets et monstres » (`suivi_tab`) pour
+/// que les deux modes s'expliquent au même endroit, dans le même style.
+pub(super) fn intro_paragraph(ui: &mut egui::Ui, width: f32, parts: &[(&str, bool)]) {
     let regular = design::text::label_font(ui.ctx(), notifications::BODY_FONT_SIZE);
     let strong = design::text::label_strong_font(ui.ctx(), notifications::BODY_FONT_SIZE);
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
-    let mut push = |text: &str, font: &egui::FontId, color: Color32| {
+    for &(text, bold) in parts {
+        let (font, color) = if bold {
+            (&strong, NAME)
+        } else {
+            (&regular, notifications::SUBDUED)
+        };
         job.append(
             text,
             0.0,
@@ -128,20 +153,12 @@ fn intro(ui: &mut egui::Ui, width: f32) {
                 ..Default::default()
             },
         );
-    };
-    let text = notifications::SUBDUED;
-    push("Chaque quête suivie l'est pour ", &regular, text);
-    push("tous les personnages déclarés", &strong, NAME);
-    push(
-        " dans l'onglet Personnages, tous comptes confondus. Par-dessus le jeu, l'overlay n'affiche \
-         que ceux du ",
-        &regular,
-        text,
-    );
-    push("compte en cours", &strong, NAME);
-    push(", reconnu par la fenêtre du jeu.", &regular, text);
+    }
     ui.label(job);
 }
+
+/// L'écart entre le paragraphe d'explication et ce qui le suit.
+pub(super) const INTRO_GAP: f32 = GAP;
 
 /// Le champ d'ajout (2026-11-30, demande de l'utilisateur) : la même autocomplétion que les objets
 /// et monstres — cinq suggestions visibles, puis la liste défile — avec une bande de filtres
@@ -208,6 +225,8 @@ fn add_field(
         .placeholder("Ajouter une quête ou un exploit à suivre…")
         .width(width)
         .min_query_len(MIN_QUERY_LEN)
+        // Aucune quête n'a de gemme de rareté : pas de colonne vide devant l'icône.
+        .gem_column(false)
         .entries(&entries)
         .filters(&filters)
         .empty_filter_label("Aucune quête dans cette catégorie.")

@@ -225,6 +225,7 @@ pub struct Autocomplete<'a> {
     max_visible_rows: usize,
     enabled: bool,
     search_icon: bool,
+    gem_column: bool,
     fill_on_select: bool,
     log_name: Option<String>,
     forced_open: Option<bool>,
@@ -248,6 +249,7 @@ impl<'a> Autocomplete<'a> {
             max_visible_rows: tokens::AUTOCOMPLETE_MAX_VISIBLE_ROWS,
             enabled: true,
             search_icon: true,
+            gem_column: true,
             fill_on_select: false,
             log_name: None,
             forced_open: None,
@@ -260,6 +262,15 @@ impl<'a> Autocomplete<'a> {
     /// rien (voir la doc de module).
     pub fn entries(mut self, entries: &'a [AutocompleteEntry]) -> Self {
         self.entries = entries;
+        self
+    }
+
+    /// Réserve (défaut) ou non la colonne de la gemme de rareté devant l'image. Une liste qui n'a
+    /// **jamais** de gemme (quêtes, exploits) la retire : sans quoi chaque rangée commence par
+    /// un blanc de 20 points. Choix de l'appelant et non déduit des entrées : une liste d'objets
+    /// dont seuls des monstres (sans gemme) répondent ne doit pas se décaler d'une frappe à l'autre.
+    pub fn gem_column(mut self, gem_column: bool) -> Self {
+        self.gem_column = gem_column;
         self
     }
 
@@ -958,8 +969,14 @@ impl<'a> Autocomplete<'a> {
             let peint = fit::contain_rect(boite, gem.size);
             egui::Image::from_texture(SizedTexture::new(gem.id, peint.size())).paint_at(ui, peint);
         }
+        // Sans colonne de gemme, l'image prend sa place, au bord de la marge.
+        let decalage = if self.gem_column {
+            tokens::AUTOCOMPLETE_IMAGE_COLUMN_OFFSET
+        } else {
+            0.0
+        };
         let colonne = egui::Rect::from_min_size(
-            egui::pos2(marge + tokens::AUTOCOMPLETE_IMAGE_COLUMN_OFFSET, row.top()),
+            egui::pos2(marge + decalage, row.top()),
             Vec2::new(tokens::AUTOCOMPLETE_IMAGE_COLUMN, row.height()),
         );
         if let Some(image) = entry.image {
