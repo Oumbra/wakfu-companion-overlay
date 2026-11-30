@@ -37,6 +37,7 @@ fn file_path(kind: IconKind, gfx_id: &str) -> Option<PathBuf> {
         IconKind::TimePointBonus => "timePointBonus",
         IconKind::MonsterFamily => "monstersfamily",
         IconKind::BossIllustration => "bossIllustrations",
+        IconKind::Achievement => "achievements",
     };
     // `gfx_id` vient du catalogue serveur, jamais construit à partir d'une entrée non fiable —
     // mais un id qui contiendrait par accident un séparateur de chemin ne doit quand même jamais

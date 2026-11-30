@@ -12,7 +12,7 @@
 //! - achats, échanges et pactes : seule l'identification d'objet peut changer après coup.
 
 use overlay_engine::history::{
-    FightPayload, FightSide, HistoryPayload, PactExtractionPayload, PurchasePayload,
+    FightPayload, FightSide, HistoryPayload, PactExtractionPayload, PurchasePayload, QuestPayload,
     TradeDirection, TradePayload,
 };
 use overlay_engine::log_time::parse_iso_utc_ms;
@@ -28,6 +28,7 @@ pub struct RecordReport {
     pub purchases_inserted: usize,
     pub trades_inserted: usize,
     pub pacts_inserted: usize,
+    pub quests_inserted: usize,
     /// Événements écartés : horodatage illisible (ne devrait jamais arriver, le moteur l'écrit
     /// lui-même au format attendu).
     pub skipped: usize,
@@ -55,6 +56,7 @@ pub(crate) fn record_events(
             HistoryPayload::Purchase(_) => ("purchases", "purchase"),
             HistoryPayload::Trade(_) => ("trades", "trade"),
             HistoryPayload::PactExtraction(_) => ("pact_extractions", "pact"),
+            HistoryPayload::Quest(_) => ("quest_completions", "quest"),
         };
         if crate::delete::is_deleted(tx, table, &event.signature)?
             || match uid {
@@ -86,6 +88,11 @@ pub(crate) fn record_events(
             }
             HistoryPayload::PactExtraction(pact) => {
                 if !write_pact(tx, &event.signature, pact, uid, report)? {
+                    report.skipped += 1;
+                }
+            }
+            HistoryPayload::Quest(quest) => {
+                if !write_quest(tx, &event.signature, quest, report)? {
                     report.skipped += 1;
                 }
             }
@@ -378,6 +385,33 @@ fn write_pact(
             row.item_name,
             row.quantity
         ])?;
+    }
+    Ok(true)
+}
+
+/// Une réussite de quête : écrite une fois ; un nom reçu plus tard (le joueur a tranché) complète
+/// la ligne, une absence de nom n'efface jamais celui déjà connu.
+fn write_quest(
+    tx: &Transaction<'_>,
+    signature: &str,
+    quest: &QuestPayload,
+    report: &mut RecordReport,
+) -> rusqlite::Result<bool> {
+    let Some(occurred_at) = timestamp(&quest.occurred_at) else {
+        return Ok(false);
+    };
+    let inserted = tx.execute(
+        "INSERT INTO quest_completions (signature, quest_id, occurred_at, character)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (signature) DO NOTHING",
+        params![signature, quest.quest_id, occurred_at, quest.character],
+    )?;
+    report.quests_inserted += inserted;
+    if inserted == 0 && quest.character.is_some() {
+        tx.execute(
+            "UPDATE quest_completions SET character = ?2 WHERE signature = ?1",
+            params![signature, quest.character],
+        )?;
     }
     Ok(true)
 }

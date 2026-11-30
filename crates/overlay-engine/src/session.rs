@@ -2517,6 +2517,15 @@ pub struct Engine {
     /// touche (voir `ingest_batch`) et supprimé à sa fin (`CombatEnd`). Contrairement à `roster`/
     /// `watchlist`, ne porte aucun état en mémoire : simple chemin utilisé en lecture/écriture.
     fight_store_dir: PathBuf,
+    /// Réussites de quête (lignes `! Achievement unlocked !`, voir `quest_lines`) regroupées en
+    /// rafales, accumulées depuis le dernier `drain_quest_bursts` — même motif « drain ».
+    pending_quest_bursts: Vec<crate::quest_lines::QuestBurst>,
+    quest_collector: crate::quest_lines::BurstCollector,
+    /// Les personnages du roster vus en jeu dans le dernier combat (titulaire et héros, jamais
+    /// une invocation ni un compagnon piloté par l'IA) — les candidats d'une réussite de quête.
+    /// PORTÉ PAR `Engine` comme `last_known_character`.
+    played_characters: Vec<String>,
+    played_fight_id: Option<i64>,
 }
 
 impl Engine {
@@ -2584,6 +2593,10 @@ impl Engine {
             track_hdv_retrievals: false,
             pending_sync_events: Vec::new(),
             fight_store_dir,
+            pending_quest_bursts: Vec::new(),
+            quest_collector: crate::quest_lines::BurstCollector::default(),
+            played_characters: Vec::new(),
+            played_fight_id: None,
         })
     }
 
@@ -2686,6 +2699,27 @@ impl Engine {
             return;
         };
         match entry {
+            LogEntry::FighterJoined {
+                name,
+                fight_id,
+                is_controlled_by_ai: false,
+                summoned_by: None,
+                ..
+            } if roster.find(name).is_some() => {
+                self.last_known_character = Some(name.clone());
+                // Un nouveau combat redéfinit l'équipe jouée.
+                if self.played_fight_id != Some(*fight_id) {
+                    self.played_fight_id = Some(*fight_id);
+                    self.played_characters.clear();
+                }
+                let canonical = roster
+                    .find(name)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                if !self.played_characters.contains(&canonical) {
+                    self.played_characters.push(canonical);
+                }
+            }
             LogEntry::FighterJoined {
                 name,
                 is_controlled_by_ai: false,
@@ -2912,6 +2946,7 @@ impl Engine {
             self.apply_entry(entry, batch.is_initial_load, &mut touched_fight_ids);
         }
         entries.extend(run);
+        self.collect_quest_lines(&batch.lines, batch.is_initial_load);
         // Un gain de kamas hors combat encore en attente de confirmation en fin de LOT n'a plus de
         // ligne suivante à attendre dans l'immédiat (la prochaine pourrait tarder, voire ne jamais
         // arriver avant une reconnexion) — committé maintenant plutôt que risqué de le perdre.
@@ -2970,6 +3005,57 @@ impl Engine {
         CLIENT_CUT_MARKERS
             .iter()
             .any(|marker| line.contains(marker))
+    }
+
+    /// Les rafales de réussites de quête accumulées depuis le dernier appel — voir
+    /// `pending_quest_bursts`.
+    pub fn drain_quest_bursts(&mut self) -> Vec<crate::quest_lines::QuestBurst> {
+        std::mem::take(&mut self.pending_quest_bursts)
+    }
+
+    /// Les personnages joués dans le dernier combat — voir `played_characters`.
+    pub fn played_characters(&self) -> &[String] {
+        &self.played_characters
+    }
+
+    /// Lit les réussites de quête d'un lot (voir `quest_lines`) : une rafale par quête rendue,
+    /// et une ligne d'historique par personnage. La rafale en cours est close en fin de lot —
+    /// ses lignes arrivent à quelques millisecondes d'écart, donc dans le même lot.
+    fn collect_quest_lines(&mut self, lines: &[String], is_initial_load: bool) {
+        let now_ms = crate::log_time::now_ms();
+        let mut closed = Vec::new();
+        for line in lines {
+            if let Some(achievement) = crate::quest_lines::parse_line(line) {
+                closed.extend(self.quest_collector.push(achievement, now_ms));
+            }
+        }
+        closed.extend(self.quest_collector.flush());
+        for (quest_id, at_ms, count) in closed {
+            let played = self.played_characters.clone();
+            // Autant de personnages joués que de lignes : ce sont eux. Sinon l'historique garde
+            // la réussite sans nom ; l'interface la complète si le joueur tranche.
+            let names: Vec<Option<String>> = if played.len() == count as usize {
+                played.iter().cloned().map(Some).collect()
+            } else {
+                vec![None; count as usize]
+            };
+            for (ordinal, character) in names.into_iter().enumerate() {
+                self.pending_sync_events.push(crate::history::quest_event(
+                    quest_id,
+                    at_ms,
+                    ordinal as u32,
+                    character,
+                ));
+            }
+            self.pending_quest_bursts
+                .push(crate::quest_lines::QuestBurst {
+                    quest_id,
+                    at_ms,
+                    count,
+                    played,
+                    initial: is_initial_load,
+                });
+        }
     }
 
     /// Committe le lot d'extraction de pacte en cours et ferme sa fenêtre — à une coupure du
