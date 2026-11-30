@@ -67,6 +67,11 @@ fn arg(name: &str) -> Option<String> {
 fn magasin() -> RemoteIconStore {
     let store = RemoteIconStore::empty();
     overlay_ui::quest_host::QuestRuntime::preload_icons(&store);
+    // Le filtre « Tout » de l'autocomplétion : le ∞ que l'application télécharge du CDN.
+    store.preload(
+        &IconRef::for_all_categories(),
+        include_bytes!("../fixtures/item-types/-1.png"),
+    );
     if let Some(dir) = arg("--icones") {
         for entry in std::fs::read_dir(dir).expect("dossier d'icônes").flatten() {
             let path = entry.path();
