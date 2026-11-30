@@ -268,7 +268,7 @@ fn planche_options(store: &RemoteIconStore, tab: OptionsTab, nom: &str) {
     let now = std::time::Instant::now();
     let size = overlay_ui::panels::options_modal::WINDOW_SIZE;
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(size.0, size.1 + 900.0))
+        .with_size(egui::vec2(size.0, size.1))
         .build_ui(|ui| {
             let ctx = ui.ctx().clone();
             overlay_ui::style::apply(&ctx);
