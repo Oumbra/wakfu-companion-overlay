@@ -69,6 +69,11 @@ target/debug/wakfu-companion-overlay.exe --autotest=<dossier>
   côté, sans boîte « déjà lancé »), ni moteur, ni compte, ni synchronisation, ni mise à jour, ni
   raccourcis globaux, ni icône de notification, ni fenêtre sur le jeu. La base d'historique est
   une **copie** faite dans le dossier de l'essai.
+- Ni l'essai ni le processus `--historique` n'enregistrent l'identité Windows
+  (`register_identity` : AUMID, gestionnaire du protocole `wakfu-companion`). Incident du
+  2026-11-30 : l'essai la posait encore, réécrivait le gestionnaire vers
+  `target\debug\overlay-focus.exe` et l'historique héritait d'une icône générique dans la barre
+  des tâches. Seul l'overlay principal l'enregistre (et la répare à son démarrage).
 - Sortie : `journal.txt` et un PNG par étape `Capture` ; code de sortie 1 si une étape échoue
   (fenêtre non fermée par la croix, référentiel absent…). Durée : ~10 s en debug.
 - Les coordonnées du scénario (`history_scenario`) sont relevées à 1100 × 820 points : un
