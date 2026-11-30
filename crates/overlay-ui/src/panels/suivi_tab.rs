@@ -521,6 +521,7 @@ pub fn show(
             design::tabs(&mut state.suivi_mode)
                 .entry(SuiviMode::Items, "Objets et monstres")
                 .entry(SuiviMode::Quests, "Quêtes")
+                .equal_widths()
                 .log_name("suivi.mode")
                 .show(ui);
         });

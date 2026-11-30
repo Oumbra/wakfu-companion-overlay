@@ -239,6 +239,7 @@ pub struct Tabs<'a, T> {
     entries: Vec<Entry<T>>,
     log_name: Option<String>,
     fit_content: bool,
+    equal_widths: bool,
 }
 
 impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
@@ -248,6 +249,7 @@ impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
             entries: Vec::new(),
             log_name: None,
             fit_content: false,
+            equal_widths: false,
         }
     }
 
@@ -314,6 +316,15 @@ impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
         self
     }
 
+    /// Donne à tous les onglets **la même largeur** (la place utile divisée par leur nombre) au
+    /// lieu d'une marge égale autour de libellés de longueurs différentes. Pour un interrupteur à
+    /// deux positions qui doit couper la barre en deux moitiés (Suivi : Objets et monstres /
+    /// Quêtes, 2026-11-30). Sans effet avec [`Self::fit_content`].
+    pub fn equal_widths(mut self) -> Self {
+        self.equal_widths = true;
+        self
+    }
+
     /// Nom d'instance pour la journalisation (défaut : `"tabs"`). À renseigner dès que deux barres
     /// coexistent, sinon les lignes d'`overlay-ui.<date>.log` sont indiscernables.
     pub fn log_name(mut self, name: impl Into<String>) -> Self {
@@ -361,6 +372,12 @@ impl<'a, T: PartialEq + Copy> Tabs<'a, T> {
                 }
             })
             .collect();
+        if self.equal_widths {
+            // Même contenu pour tous : `fill_widths` leur donne alors la même marge, donc la même
+            // largeur, et garde l'arrondi cumulé qui fait tomber la barre pile sur le bord.
+            let widest = contents.iter().copied().fold(0.0, f32::max);
+            return fill_widths(ui.available_width(), &vec![widest; count]);
+        }
         fill_widths(ui.available_width(), &contents)
     }
 
