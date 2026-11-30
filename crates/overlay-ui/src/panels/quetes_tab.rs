@@ -17,8 +17,11 @@ use crate::design::{self, DesignSystem, DsIcon};
 use crate::panels::notifications;
 use crate::remote_icons::{RemoteIconStore, RemoteIconTextures};
 
-/// Résultats affichés au plus — au-delà, il faut préciser la recherche.
-const MAX_RESULTS: usize = 30;
+/// Catégories de l'autocomplétion : quêtes, puis exploits.
+const QUEST_FILTER: u16 = 1;
+const EXPLOIT_FILTER: u16 = 2;
+/// Une recherche par zone (« frigost ») commence à deux lettres, comme `QuestIndex::search`.
+const MIN_QUERY_LEN: usize = 2;
 const ROW_H: f32 = 44.0;
 const ICON: f32 = 30.0;
 const ROW_GAP: f32 = 4.0;
@@ -27,35 +30,23 @@ const NAME_SIZE: f32 = 14.0;
 const SMALL_SIZE: f32 = 12.0;
 
 const ROW_BG: Color32 = Color32::from_rgb(0x1d, 0x20, 0x23);
-const ROW_BG_FOLLOWED: Color32 = Color32::from_rgb(0x1e, 0x26, 0x20);
 const ROW_BORDER: Color32 = Color32::from_rgb(0x2f, 0x34, 0x39);
 const ROW_BORDER_OPEN: Color32 = Color32::from_rgb(0xc9, 0xa9, 0x5c);
 const ROW_BG_OPEN: Color32 = Color32::from_rgb(0x26, 0x29, 0x2a);
 const NAME: Color32 = Color32::from_rgb(0xf1, 0xea, 0xd6);
 const PATH: Color32 = Color32::from_rgb(0xa9, 0xae, 0xb2);
 const GREEN_TEXT: Color32 = Color32::from_rgb(0x9f, 0xe0, 0xa9);
-const GREEN_BG: Color32 = Color32::from_rgb(0x24, 0x39, 0x2a);
-const GREEN_BORDER: Color32 = Color32::from_rgb(0x3f, 0x7a, 0x4a);
-const FOLLOW_BG: Color32 = Color32::from_rgb(0xe8, 0xd5, 0xa0);
-const FOLLOW_BORDER: Color32 = Color32::from_rgb(0xb8, 0x9c, 0x5c);
-const FOLLOW_TEXT: Color32 = Color32::from_rgb(0x2b, 0x25, 0x19);
 const BAR_BG: Color32 = Color32::from_rgb(0x2b, 0x2f, 0x33);
 const BAR_FILL: Color32 = Color32::from_rgb(0xc9, 0xa9, 0x5c);
 const BAR_DONE: Color32 = Color32::from_rgb(0x5f, 0xb8, 0x6c);
-
-/// Quêtes ou exploits : la recherche ne mélange jamais les deux.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum QuestFilter {
-    #[default]
-    Quests,
-    Exploits,
-}
 
 /// Ce que l'onglet garde entre deux frames.
 #[derive(Debug, Default, Clone)]
 pub struct QuetesTabState {
     pub search: String,
-    pub filter: QuestFilter,
+    /// Force l'ouverture des suggestions — **réservé aux planches** : hors écran, aucun champ n'a
+    /// le focus.
+    pub preview_open: bool,
     /// La quête suivie dépliée (mode d'effacement), s'il y en a une.
     pub expanded: Option<i64>,
 }
@@ -91,63 +82,7 @@ pub fn show(
     intro(ui, width);
     ui.add_space(GAP);
 
-    ui.add(
-        design::input(&mut state.search)
-            .placeholder("Rechercher une quête par nom ou zone")
-            .leading_icon(DsIcon::Search)
-            .clearable(true)
-            .width(width)
-            .log_name("options-quetes-recherche"),
-    );
-    ui.add_space(GAP * 0.6);
-    let exploits = state.filter == QuestFilter::Exploits;
-    let results = ctx.index.search(&state.search, exploits, usize::MAX);
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 30.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(
-                design::switch(&mut state.filter)
-                    .slot(QuestFilter::Quests, "Quêtes")
-                    .icon_beside_label(DsIcon::Book)
-                    .slot(QuestFilter::Exploits, "Exploits")
-                    .icon_beside_label(DsIcon::Trophy)
-                    .width(220.0)
-                    .log_name("options-quetes-filtre"),
-            );
-            if state.search.chars().count() >= 2 {
-                ui.add_space(GAP);
-                let count = results.len();
-                let text = match count {
-                    0 => "Aucun résultat".to_string(),
-                    1 => "1 résultat".to_string(),
-                    n => format!("{n} résultats"),
-                };
-                ui.label(
-                    RichText::new(text)
-                        .color(notifications::SUBDUED)
-                        .size(SMALL_SIZE + 1.0),
-                );
-            }
-        },
-    );
-    if !results.is_empty() {
-        ui.add_space(GAP * 0.6);
-        for entry in results.iter().take(MAX_RESULTS) {
-            result_row(ui, &design, width, entry, ctx);
-            ui.add_space(ROW_GAP);
-        }
-        if results.len() > MAX_RESULTS {
-            ui.label(
-                RichText::new(format!(
-                    "… {} autres : précisez la recherche.",
-                    results.len() - MAX_RESULTS
-                ))
-                .color(notifications::SUBDUED)
-                .size(SMALL_SIZE),
-            );
-        }
-    }
+    add_field(ui, width, state, ctx);
 
     ui.add_space(GAP * 1.6);
     ui.add(design::heading("Quêtes suivies"));
@@ -208,131 +143,85 @@ fn intro(ui: &mut egui::Ui, width: f32) {
     ui.label(job);
 }
 
-/// Une ligne de résultat : icône, nom et chemin, type, bouton « Suivre ».
-fn result_row(
+/// Le champ d'ajout (2026-11-30, demande de l'utilisateur) : la même autocomplétion que les objets
+/// et monstres — cinq suggestions visibles, puis la liste défile — avec une bande de filtres
+/// Quêtes / Exploits. Chaque suggestion montre son type et son chemin à droite ; une quête déjà
+/// suivie est grisée.
+fn add_field(
     ui: &mut egui::Ui,
-    design: &DesignSystem,
     width: f32,
-    entry: &QuestEntry,
+    state: &mut QuetesTabState,
     ctx: &mut QuetesContext<'_>,
 ) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
-    let followed = ctx.draft.is_tracked(entry.id);
-    let painter = ui.painter().clone();
-    painter.rect(
-        rect,
-        CornerRadius::same(4),
-        if followed { ROW_BG_FOLLOWED } else { ROW_BG },
-        Stroke::new(1.0, ROW_BORDER),
-        egui::StrokeKind::Inside,
-    );
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 8.0 + ICON / 2.0, rect.center().y),
-        Vec2::splat(ICON),
-    );
-    paint_icon(ui, &painter, design, ctx, Some(entry), icon_rect);
-
-    // Le bouton, à droite.
-    let button_w = 92.0;
-    let button = Rect::from_center_size(
-        Pos2::new(rect.right() - 8.0 - button_w / 2.0, rect.center().y),
-        Vec2::new(button_w, 28.0),
-    );
-    let response = ui
-        .interact(
-            button,
-            ui.id().with(("quest-follow", entry.id)),
-            Sense::click(),
+    let quests = ctx.index.search(&state.search, false, usize::MAX);
+    let exploits = ctx.index.search(&state.search, true, usize::MAX);
+    let design = DesignSystem::get(ui.ctx());
+    let glyph = |icon: DsIcon| Some(egui::load::SizedTexture::from_handle(design.icon(icon)));
+    let all = ctx
+        .remote_icon_textures
+        .resolve(
+            ui.ctx(),
+            ctx.remote_icons,
+            &overlay_engine::IconRef::for_all_categories(),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let (bg, border, color, label) = if followed {
-        (GREEN_BG, GREEN_BORDER, GREEN_TEXT, "Suivie")
-    } else {
-        (FOLLOW_BG, FOLLOW_BORDER, FOLLOW_TEXT, "Suivre")
-    };
-    painter.rect(
-        button,
-        CornerRadius::same(4),
-        if response.hovered() {
-            bg.gamma_multiply(1.1)
-        } else {
-            bg
-        },
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    let label_rect = painter.text(
-        button.center() + Vec2::new(if followed { 8.0 } else { 0.0 }, 0.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        design::text::label_strong_font(ui.ctx(), SMALL_SIZE + 0.5),
-        color,
-    );
-    // Coche peinte : la police du jeu n'a pas le glyphe « ✓ ».
-    if followed {
-        design.paint_icon(
-            &painter,
-            Rect::from_center_size(
-                Pos2::new(label_rect.left() - 9.0, button.center().y),
-                Vec2::splat(12.0),
-            ),
-            DsIcon::Tick,
-            color,
-        );
+        .map(|handle| egui::load::SizedTexture::from_handle(&handle));
+    // Rien que les catégories présentes : la bande se calcule sur la liste non filtrée.
+    let mut filters = vec![design::AutocompleteFilter::all("Tout", all)];
+    if !quests.is_empty() {
+        filters.push(design::AutocompleteFilter::category(
+            QUEST_FILTER,
+            "Quêtes",
+            glyph(DsIcon::Book),
+        ));
     }
-    if response.clicked() {
-        if followed {
-            ctx.draft.untrack(entry.id);
-            tracing::info!(quest = entry.id, "[options] quête retirée du suivi");
-        } else {
-            ctx.draft.track(entry.id, default_reset(entry.kind));
-            tracing::info!(quest = entry.id, "[options] quête suivie");
+    if !exploits.is_empty() {
+        filters.push(design::AutocompleteFilter::category(
+            EXPLOIT_FILTER,
+            "Exploits",
+            glyph(DsIcon::Trophy),
+        ));
+    }
+    let found: Vec<&QuestEntry> = quests.iter().chain(&exploits).copied().collect();
+    let entries: Vec<design::AutocompleteEntry> = found
+        .iter()
+        .map(|quest| {
+            let category = if quest.kind.is_exploit() {
+                EXPLOIT_FILTER
+            } else {
+                QUEST_FILTER
+            };
+            let mut entry = design::AutocompleteEntry::new(quest.name.clone(), category);
+            entry.image = quest.icon.icon_ref().and_then(|icon| {
+                ctx.remote_icon_textures
+                    .resolve(ui.ctx(), ctx.remote_icons, &icon)
+                    .map(|handle| egui::load::SizedTexture::from_handle(&handle))
+            });
+            entry.detail = Some(format!("{} · {}", quest.kind.label(), quest.path));
+            if ctx.draft.is_tracked(quest.id) {
+                entry.disabled = true;
+                entry.mention = Some("déjà suivie".to_string());
+            }
+            entry
+        })
+        .collect();
+    let mut field = design::autocomplete(&mut state.search)
+        .placeholder("Ajouter une quête ou un exploit à suivre…")
+        .width(width)
+        .min_query_len(MIN_QUERY_LEN)
+        .entries(&entries)
+        .filters(&filters)
+        .empty_filter_label("Aucune quête dans cette catégorie.")
+        .log_name("options-quetes-ajout");
+    if state.preview_open {
+        field = field.preview_open(true);
+    }
+    let outcome = field.show(ui);
+    if let Some(quest) = outcome.selected.and_then(|index| found.get(index)) {
+        if !ctx.draft.is_tracked(quest.id) {
+            ctx.draft.track(quest.id, default_reset(quest.kind));
+            tracing::info!(quest = quest.id, "[options] quête suivie");
         }
     }
-
-    // La pastille de type, avant le bouton.
-    let type_font = design::text::label_font(ui.ctx(), SMALL_SIZE);
-    let type_galley = painter.layout_no_wrap(
-        entry.kind.label().to_string(),
-        type_font,
-        kind_color(entry.kind),
-    );
-    let chip = Rect::from_center_size(
-        Pos2::new(
-            button.left() - GAP - (type_galley.size().x + 14.0) / 2.0,
-            rect.center().y,
-        ),
-        Vec2::new(type_galley.size().x + 14.0, 20.0),
-    );
-    painter.rect(
-        chip,
-        CornerRadius::same(10),
-        Color32::TRANSPARENT,
-        Stroke::new(1.0, kind_color(entry.kind).gamma_multiply(0.6)),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(chip.center() - type_galley.size() / 2.0, type_galley, NAME);
-
-    // Nom et chemin, coupés avant la pastille.
-    let text_left = icon_rect.right() + GAP;
-    let text_width = (chip.left() - GAP - text_left).max(20.0);
-    let name = truncated(
-        &painter,
-        &entry.name,
-        design::text::label_strong_font(ui.ctx(), NAME_SIZE),
-        NAME,
-        text_width,
-    );
-    let path = truncated(
-        &painter,
-        &entry.path,
-        design::text::label_font(ui.ctx(), SMALL_SIZE),
-        PATH,
-        text_width,
-    );
-    let top = rect.center().y - (name.size().y + path.size().y + 2.0) / 2.0;
-    painter.galley(Pos2::new(text_left, top), name.clone(), NAME);
-    painter.galley(Pos2::new(text_left, top + name.size().y + 2.0), path, PATH);
 }
 
 /// Une quête suivie : icône, nom, avancement, remise à zéro, retrait — et, dépliée, le mode
@@ -513,20 +402,8 @@ fn expanded(ui: &mut egui::Ui, width: f32, id: i64, ctx: &mut QuetesContext<'_>)
             )
             .wrap_mode(egui::TextWrapMode::Wrap),
         );
-        let _ = width;
     });
     ui.add_space(ROW_GAP * 2.0);
-}
-
-fn kind_color(kind: QuestKind) -> Color32 {
-    match kind {
-        QuestKind::Main => Color32::from_rgb(0xe9, 0xc4, 0x6f),
-        QuestKind::Secondary => Color32::from_rgb(0x9f, 0xc5, 0xe8),
-        QuestKind::Repeatable => Color32::from_rgb(0x9f, 0xe0, 0xa9),
-        QuestKind::Event => Color32::from_rgb(0xe8, 0x9f, 0xd0),
-        QuestKind::Epic => Color32::from_rgb(0xd0, 0x9f, 0xff),
-        QuestKind::Exploit => Color32::from_rgb(0xf0, 0xd2, 0x7a),
-    }
 }
 
 /// Un texte coupé d'une ellipse s'il dépasse `width`.

@@ -137,6 +137,11 @@ pub struct AutocompleteEntry {
     pub action: Option<DsIcon>,
     /// L'infobulle de [`AutocompleteEntry::action`] — sans elle, le glyphe reste une énigme.
     pub action_tooltip: Option<String>,
+    /// **Un texte secondaire**, grisé et aligné à droite (2026-11-30) : le type et le chemin d'une
+    /// quête, que son seul nom ne distingue pas toujours d'une homonyme. Coupé par « … » au-delà
+    /// de la moitié de la rangée ; le libellé, lui, s'arrête avant. Ni sur une entrée désactivée
+    /// (sa mention prend la place), ni avec une action.
+    pub detail: Option<String>,
 }
 
 impl AutocompleteEntry {
@@ -151,6 +156,7 @@ impl AutocompleteEntry {
             mention: None,
             action: None,
             action_tooltip: None,
+            detail: None,
         }
     }
 }
@@ -923,7 +929,8 @@ impl<'a> Autocomplete<'a> {
 
         // **Aucune surbrillance sur une entrée désactivée**, même survolée : une ligne grisée qui
         // s'allume promet un clic qui n'arrivera pas.
-        if !entry.disabled && (rang == active || response.hovered()) {
+        let highlighted = !entry.disabled && (rang == active || response.hovered());
+        if highlighted {
             ui.painter()
                 .rect_filled(row, 0, tokens::SELECT_ROW_HIGHLIGHT);
         }
@@ -973,10 +980,36 @@ impl<'a> Autocomplete<'a> {
         } else {
             tokens::SELECT_TEXT
         };
+        // Le texte secondaire d'abord : c'est lui qui dit où le libellé doit s'arrêter.
+        let mut label_right = row.right();
+        if let (false, None, Some(detail)) = (entry.disabled, entry.action, entry.detail.as_ref()) {
+            let right = row.right() - tokens::AUTOCOMPLETE_MENTION_MARGIN;
+            let max_width = (row.width() / 2.0).max(40.0);
+            let font = text::label_font(ui.ctx(), tokens::AUTOCOMPLETE_MENTION_FONT_SIZE);
+            // Sur la surbrillance dorée, le gris des mentions ne se lit plus : la couleur du
+            // libellé, atténuée.
+            let detail_color = if highlighted {
+                tokens::SELECT_TEXT.gamma_multiply(0.75)
+            } else {
+                tokens::TEXT_DISABLED
+            };
+            let mut job =
+                egui::text::LayoutJob::simple_singleline(detail.clone(), font, detail_color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+            let galley = ui.painter().layout_job(job);
+            let left = right - galley.size().x;
+            ui.painter().galley(
+                egui::pos2(left, row.center().y - galley.size().y / 2.0),
+                galley,
+                detail_color,
+            );
+            label_right = left - tokens::AUTOCOMPLETE_ROW_GAP;
+        }
         // Écrêté à la rangée : un nom long ne déborde pas sur le panneau voisin, où il passerait
         // pour un bug de mise en page.
+        let label_clip = egui::Rect::from_min_max(row.min, egui::pos2(label_right, row.max.y));
         ui.painter()
-            .with_clip_rect(row.intersect(ui.clip_rect()))
+            .with_clip_rect(label_clip.intersect(ui.clip_rect()))
             .text(
                 egui::pos2(x, row.center().y),
                 Align2::LEFT_CENTER,

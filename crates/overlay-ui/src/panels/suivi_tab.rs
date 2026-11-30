@@ -502,7 +502,7 @@ pub fn show(
         "suivi.activer",
     );
 
-    // **Objets et monstres, ou quêtes** (2026-11-30) : le même interrupteur coiffe les deux.
+    // **Objets et monstres, ou quêtes** (2026-11-30) : le même interrupteur coiffe les deux, sur toute la largeur.
     if let Some(quests) = ctx.quests.as_mut() {
         ui.add_space(FORM_ROW_GAP);
         ui.add(
@@ -510,7 +510,7 @@ pub fn show(
                 .slot(SuiviMode::Items, "Objets et monstres")
                 .slot(SuiviMode::Quests, "Quêtes")
                 .icon_beside_label(DsIcon::Book)
-                .width(320.0)
+                .width(width)
                 .log_name("suivi.mode"),
         );
         ui.add_space(FORM_ROW_GAP);
