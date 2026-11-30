@@ -349,6 +349,13 @@ pub struct OptionsModalState {
     /// (2026-10-05) — brouillon, pris en compte à « Valider ». Décochée, récupérer un objet qu'on
     /// avait mis en vente ne fait pas monter son compteur.
     pub suivi_track_hdv_retrievals: bool,
+    /// **Le brouillon des quêtes suivies** (2026-11-30) — une copie de l'avancement en vigueur,
+    /// posée par l'hôte à l'ouverture : la liste, les modes d'effacement et l'heure du nouveau
+    /// jour (section « Suivi » des Paramètres). Pris en compte à « Valider ».
+    pub quest_draft: overlay_engine::QuestTracking,
+    /// Tous les personnages déclarés, tous comptes confondus — l'avancement des quêtes suivies
+    /// se compte sur eux. Posé par l'hôte à l'ouverture.
+    pub quest_characters: Vec<String>,
     /// Ce que l'onglet « Raccourcis » garde entre deux frames — recherche, case en écoute, dernier
     /// refus. **Pas les combinaisons** : celles-ci sont le brouillon ci-dessous.
     pub raccourcis: raccourcis_tab::RaccourcisTabState,
@@ -455,6 +462,8 @@ pub struct OptionsInitial {
     pub suivi_groups_enabled: bool,
     /// La case du suivi des objets récupérés de l'HDV telle qu'elle était à l'ouverture.
     pub suivi_track_hdv_retrievals: bool,
+    /// Les quêtes suivies telles qu'elles étaient à l'ouverture — même rôle.
+    pub quests: overlay_engine::QuestTracking,
     pub chat: Option<ChatDraft>,
     /// Le roster tel qu'il était à l'ouverture — c'est lui que « Annuler » abandonne, et sa
     /// comparaison au brouillon qui décide si la garde de fermeture s'ouvre.
@@ -522,6 +531,7 @@ impl OptionsModalState {
             completion: self.completion,
             suivi_groups_enabled: self.suivi_groups_enabled,
             suivi_track_hdv_retrievals: self.suivi_track_hdv_retrievals,
+            quests: (self.quest_draft != self.initial.quests).then(|| self.quest_draft.clone()),
             recap_resume: self.recap_resume,
             shortcuts: self.shortcuts.clone(),
             auto_update: self.auto_update,
@@ -585,6 +595,7 @@ impl OptionsModalState {
             || self.suivi_draft != self.initial.suivi
             || self.suivi_groups_enabled != self.initial.suivi_groups_enabled
             || self.suivi_track_hdv_retrievals != self.initial.suivi_track_hdv_retrievals
+            || self.quest_draft != self.initial.quests
             || self.suivi_groups_changed()
             || self.chat_draft != self.initial.chat
             || self.personnages_draft != self.initial.personnages
@@ -743,6 +754,9 @@ pub struct OptionsCommit {
     /// l'hôte persiste (`config::OverlayConfig::suivi_track_hdv_retrievals`) et transmet au thread
     /// Engine (`engine_thread::EngineCommand::SetTrackHdvRetrievals`).
     pub suivi_track_hdv_retrievals: bool,
+    /// Les quêtes suivies, quand elles ont changé (2026-11-30) — l'hôte les applique
+    /// (`quest_host::QuestHost::apply_options`) et revoit la visibilité du panneau en jeu.
+    pub quests: Option<overlay_engine::QuestTracking>,
     /// La reprise de la session du Récap ([`crate::recap_session::ResumeSettings`]) — ce que
     /// l'hôte persiste (`config::OverlayConfig::set_recap_resume`) et pose sur sa session
     /// (`recap_session::RecapSession::set_resume_settings`).
@@ -920,6 +934,10 @@ pub fn show(
                     groups: state
                         .suivi_groups_enabled
                         .then_some(&mut state.suivi_groups),
+                    quests: Some(suivi_tab::SuiviQuests {
+                        draft: &mut state.quest_draft,
+                        characters: &state.quest_characters,
+                    }),
                 },
             );
             return;
@@ -1447,6 +1465,48 @@ pub fn show(
                 )
                 .log_name("options-suivi-retrait-hdv"),
             );
+            // **L'heure du nouveau jour des quêtes** (2026-11-30) : quand les validations
+            // « Chaque jour » et « Chaque semaine » s'effacent. Le jeu change de jour à minuit en
+            // hiver et à 1 h en été (heure de Paris) ; 1 h par défaut.
+            ui.add_space(design::tokens::CHECKBOX_ROW_GAP);
+            ui.allocate_ui_with_layout(
+                egui::vec2(inner_width, notifications::ROW_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let response = ui.label(
+                        egui::RichText::new("Heure du nouveau jour des quêtes")
+                            .color(if state.features.suivi {
+                                egui::Color32::from_rgb(0xee, 0xf0, 0xee)
+                            } else {
+                                notifications::SUBDUED
+                            })
+                            .size(notifications::BODY_FONT_SIZE),
+                    );
+                    design::tooltip(&response).text(
+                        "Les quêtes répétables se refont au nouveau jour du jeu : à minuit en \
+                         heure d'hiver, à 1 h en heure d'été. Les validations « Chaque jour » et \
+                         « Chaque semaine » s'effacent à cette heure-là.",
+                    );
+                    ui.add_space(notifications::CONTROL_GAP);
+                    let mut hour = i64::from(state.quest_draft.day_start_hour);
+                    ui.add(
+                        design::stepper(&mut hour)
+                            .range(0..=23)
+                            .step(1)
+                            .size(RESUME_STEPPER_SIZE)
+                            .field_width(RESUME_FIELD_WIDTH)
+                            .enabled(state.features.suivi)
+                            .log_name("options-suivi-heure-quetes"),
+                    );
+                    state.quest_draft.day_start_hour = hour.clamp(0, 23) as u8;
+                    ui.add_space(design::tokens::CHECKBOX_LABEL_GAP);
+                    ui.label(
+                        egui::RichText::new("h")
+                            .color(notifications::SUBDUED)
+                            .size(notifications::BODY_FONT_SIZE),
+                    );
+                },
+            );
 
             ui.add_space(SECTION_GAP);
             ui.add(design::heading("Alertes"));
@@ -1878,6 +1938,7 @@ mod tests {
                 completion: suivi_tab::CompletionSettings::default(),
                 suivi_groups_enabled: false,
                 suivi_track_hdv_retrievals: false,
+                quests: None,
                 recap_resume: ResumeSettings::default(),
                 shortcuts: ShortcutBindings::default(),
                 auto_update: false,

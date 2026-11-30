@@ -179,6 +179,7 @@ fn harness_complet(
                     login: None,
                     card_settings: None,
                     history: None,
+                    quest: None,
                 },
             );
             if outcome.toggle_interactive {

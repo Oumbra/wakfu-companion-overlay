@@ -179,6 +179,7 @@ fn harnais(
                     login: None,
                     card_settings: None,
                     history: None,
+                    quest: None,
                 },
             );
             let mut remontees = remontees.borrow_mut();

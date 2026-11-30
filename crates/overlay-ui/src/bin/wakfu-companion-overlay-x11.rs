@@ -111,6 +111,8 @@ mod linux_main {
     use overlay_ui::panels::suivi_tab;
     use overlay_ui::panels::watchlist::WatchlistToast;
     use overlay_ui::portraits::PortraitAtlas;
+    use overlay_ui::quest_host::QuestRuntime;
+    use overlay_ui::quest_placement;
     use overlay_ui::recap_placement;
     use overlay_ui::recap_session::{self, RecapSession};
     use overlay_ui::remote_icons::{RemoteIconStore, RemoteIconTextures};
@@ -170,6 +172,7 @@ mod linux_main {
                 | OverlayKind::Watchlist
                 | OverlayKind::Recap
                 | OverlayKind::ClickThrough
+                | OverlayKind::Quest
         )
     }
     // Hauteur élargie de `render_content::COMBAT_TOP_MARGIN` (2026-09-06, retour utilisateur :
@@ -383,6 +386,10 @@ mod linux_main {
         click_through_position: Option<(i32, i32)>,
         /// Le glissement du bouton œil en cours, s'il y en a un.
         click_through_drag: Option<RecapDragState>,
+        /// Le suivi des quêtes — voir `main.rs::App::quest`.
+        quest: QuestRuntime,
+        /// Le glissement du panneau des quêtes en cours, s'il y en a un.
+        quest_drag: Option<RecapDragState>,
         /// Où l'utilisateur a posé le bandeau Suivi — voir `main.rs::App::watchlist_position`.
         watchlist_position: Option<(i32, i32)>,
         /// Le bandeau Suivi est-il vertical ? — voir `main.rs::App::watchlist_vertical`.
@@ -546,6 +553,7 @@ mod linux_main {
         click_through_hovered: bool,
         watchlist_offset: Option<(i32, i32)>,
         watchlist_state: watchlist_placement::StripState,
+        quest_offset: Option<(i32, i32)>,
         scale: f64,
     }
 
@@ -555,6 +563,7 @@ mod linux_main {
                 click_through_offset: None,
                 click_through_hovered: false,
                 watchlist_offset: None,
+                quest_offset: None,
                 watchlist_state: watchlist_placement::StripState {
                     tracking_enabled: true,
                     ..Default::default()
@@ -673,6 +682,8 @@ mod linux_main {
         recap_position: Option<(i32, i32)>,
         /// La position du bouton œil relue de la config — voir `App::click_through_position`.
         click_through_position: Option<(i32, i32)>,
+        /// Voir `App::quest`.
+        quest: QuestRuntime,
         /// La position et l'orientation du bandeau Suivi relues de la config — voir
         /// `App::watchlist_position`, `App::watchlist_vertical`.
         watchlist_position: Option<(i32, i32)>,
@@ -730,6 +741,7 @@ mod linux_main {
                 recap_session,
                 recap_position,
                 click_through_position,
+                quest,
                 watchlist_position,
                 watchlist_vertical,
                 recap_locked,
@@ -805,6 +817,8 @@ mod linux_main {
                 recap_drag: None,
                 click_through_position,
                 click_through_drag: None,
+                quest,
+                quest_drag: None,
                 watchlist_position,
                 watchlist_vertical,
                 watchlist_drag: None,
@@ -1394,6 +1408,7 @@ mod linux_main {
                     OverlayKind::Watchlist,
                     OverlayKind::Recap,
                     OverlayKind::ClickThrough,
+                    OverlayKind::Quest,
                 ] {
                     if let Some(existing) = self
                         .windows
@@ -1419,6 +1434,8 @@ mod linux_main {
                         ),
                         // La bande Récap ne dépend que de sa case — voir `main.rs`, même règle.
                         OverlayKind::Recap => self.features.recap,
+                        // Voir `main.rs` : Suivi actif et au moins une quête suivie.
+                        OverlayKind::Quest => self.features.suivi && self.quest.has_quests(),
                         _ => true,
                     };
                     let overlay = Self::create_overlay_window(
@@ -1469,6 +1486,7 @@ mod linux_main {
             // coupé masque toutes les fenêtres Combat.
             let enabled = self.features.combat;
             let recap_enabled = self.features.recap;
+            let quest_enabled = self.features.suivi && self.quest.has_quests();
             for overlay in self.windows.values_mut() {
                 let wanted = match overlay.kind {
                     OverlayKind::Combat => panels::combat::should_show(
@@ -1478,6 +1496,7 @@ mod linux_main {
                         enabled,
                     ),
                     OverlayKind::Recap => recap_enabled,
+                    OverlayKind::Quest => quest_enabled,
                     _ => continue,
                 };
                 if wanted == overlay.visible {
@@ -1490,10 +1509,10 @@ mod linux_main {
                 }
                 tracing::info!(
                     "[{}] {} — panneau {}",
-                    if overlay.kind == OverlayKind::Recap {
-                        "recap"
-                    } else {
-                        "combat"
+                    match overlay.kind {
+                        OverlayKind::Recap => "recap",
+                        OverlayKind::Quest => "quêtes",
+                        _ => "combat",
                     },
                     overlay.character_name,
                     if wanted { "affiché" } else { "masqué" }
@@ -1552,6 +1571,16 @@ mod linux_main {
                 // La confirmation de remise à zéro couvre la fenêtre de jeu entière — voir
                 // `main.rs::App::anchor_position`.
                 OverlayKind::ResetConfirm(_) => PhysicalPosition::new(rect.left, rect.top),
+                // Le suivi des quêtes, en haut à droite — voir `main.rs::App::anchor_position`.
+                OverlayKind::Quest => {
+                    let band = quest_placement::band(overlay_width, overlay_height, free.scale);
+                    let (x, y) = quest_placement::window_position(
+                        free.quest_offset,
+                        client_area(rect),
+                        band,
+                    );
+                    PhysicalPosition::new(x, y)
+                }
                 // Le bouton œil, juste après le bouton Boutique du jeu — voir
                 // `main.rs::App::anchor_position`.
                 OverlayKind::ClickThrough => {
@@ -1637,6 +1666,11 @@ mod linux_main {
                     click_through::SECTION_SIZE.x as f64,
                     click_through::SECTION_SIZE.y as f64,
                 ),
+                // Largeur fixe ; la hauteur suit le contenu — voir `main.rs`.
+                OverlayKind::Quest => (
+                    panels::quest_overlay::WIDTH as f64,
+                    panels::quest_overlay::INITIAL_HEIGHT as f64,
+                ),
             };
             // Une fenêtre qui couvre le jeu se mesure en pixels PHYSIQUES, comme le rectangle
             // dont elle vient et la position qu'on lui pose — voir `main.rs`, même raison.
@@ -1656,6 +1690,7 @@ mod linux_main {
                 OverlayKind::Login => "Connexion",
                 OverlayKind::History => "Historique",
                 OverlayKind::ClickThrough => "Bascule",
+                OverlayKind::Quest => "Quêtes",
             };
             let attrs = WindowAttributes::default()
                 .with_title(format!(
@@ -2180,6 +2215,7 @@ mod linux_main {
                     suivi_groups: suivi_groups_initial,
                     suivi_groups_enabled: self.suivi_groups_enabled,
                     suivi_track_hdv_retrievals: self.suivi_track_hdv_retrievals,
+                    quests: self.quest.host.tracking.clone(),
                     chat: chat_draft.clone(),
                     personnages: personnages_draft.clone(),
                     combat_always_visible: self.combat_always_visible,
@@ -2213,6 +2249,13 @@ mod linux_main {
                 suivi_groups,
                 suivi_groups_enabled: self.suivi_groups_enabled,
                 suivi_track_hdv_retrievals: self.suivi_track_hdv_retrievals,
+                quest_draft: self.quest.host.tracking.clone(),
+                quest_characters: overlay_ui::quest_host::all_characters(
+                    (**self.roster_draft.load()).as_ref(),
+                )
+                .into_iter()
+                .map(|character| character.0)
+                .collect(),
             });
             overlay.window.request_redraw();
             self.windows.insert(overlay.window.id(), overlay);
@@ -2399,6 +2442,9 @@ mod linux_main {
                 ResetTarget::CombatPosition => {
                     tracing::info!("[combat] confirmation de replacement ouverte.")
                 }
+                ResetTarget::QuestPosition => {
+                    tracing::info!("[quêtes] confirmation de replacement ouverte.")
+                }
                 ResetTarget::WatchlistCounter => {
                     tracing::info!(
                         name = self
@@ -2507,6 +2553,15 @@ mod linux_main {
                 (ResetTarget::CombatPosition, false) => {
                     tracing::info!("[combat] replacement annulé.")
                 }
+                (ResetTarget::QuestPosition, true) => {
+                    self.quest.position = None;
+                    self.persist_config();
+                    self.reposition_kind(OverlayKind::Quest);
+                    tracing::info!("[quêtes] panneau revenu à son emplacement d'origine.");
+                }
+                (ResetTarget::QuestPosition, false) => {
+                    tracing::info!("[quêtes] replacement annulé.")
+                }
                 // Voir `main.rs::answer_reset_confirm`.
                 (ResetTarget::WatchlistCounter, true) => match self
                     .watchlist_counter_edit
@@ -2554,6 +2609,33 @@ mod linux_main {
         /// `SetWatchlistDefinitions` avec la liste amputée → `WatchlistState::apply_definitions`. Le
         /// moteur garde les compteurs des entrées restantes ; la liste revient à l'hôte
         /// (`WatchlistDefinitions`), qui la recopie dans `config.toml`.
+        /// Voir `main.rs::App::tick_quests`.
+        fn tick_quests(&mut self) {
+            let mut window_characters: Vec<String> = Vec::new();
+            for overlay in self.windows.values() {
+                if overlay.kind == OverlayKind::Quest
+                    && !overlay.character_name.is_empty()
+                    && !window_characters.contains(&overlay.character_name)
+                {
+                    window_characters.push(overlay.character_name.clone());
+                }
+            }
+            let roster = self.roster_draft.load();
+            if self.quest.poll((**roster).as_ref(), &window_characters) {
+                drop(roster);
+                self.request_quest_redraw();
+            }
+        }
+
+        /// Redessine toutes les fenêtres Quêtes — l'avancement est commun à tous les clients.
+        fn request_quest_redraw(&self) {
+            for overlay in self.windows.values() {
+                if overlay.kind == OverlayKind::Quest {
+                    overlay.window.request_redraw();
+                }
+            }
+        }
+
         fn tick_watchlist_completions(&mut self) {
             let now = std::time::Instant::now();
             while let Ok(completed) = self.completions_rx.try_recv() {
@@ -2673,6 +2755,7 @@ mod linux_main {
             FreeAnchor {
                 click_through_offset: self.click_through_position,
                 watchlist_offset: self.watchlist_position,
+                quest_offset: self.quest.position,
                 watchlist_state: watchlist_placement::StripState {
                     tracking_enabled: self.features.suivi,
                     vertical: self.watchlist_vertical,
@@ -2733,6 +2816,9 @@ mod linux_main {
             saved.set_watchlist_position(self.watchlist_position);
             saved.watchlist_vertical = self.watchlist_vertical;
             saved.recap_locked = self.recap_locked;
+            saved.set_quest_position(self.quest.position);
+            saved.quest_locked = self.quest.locked;
+            saved.quest_compact = self.quest.compact;
             saved.combat_position_y = self.combat_position_y;
             saved.combat_locked = self.combat_locked;
             saved.combat_collapsed = self.combat_collapsed;
@@ -3005,6 +3091,16 @@ mod linux_main {
                     // complétion (voir `about_to_wait`).
                     // **Le suivi des objets récupérés de l'HDV (2026-10-05)** — part au thread Engine :
                     // c'est le moteur qui décide si un retrait fait monter le compteur.
+                    // **Les quêtes suivies (2026-11-30)** — liste, modes d'effacement et heure du
+                    // nouveau jour, repris par l'hôte sans toucher aux validations en cours.
+                    if let Some(quests) = commit.quests.as_ref() {
+                        self.quest.host.apply_options(quests);
+                        tracing::info!(
+                            count = quests.quests.len(),
+                            "[options] quêtes suivies mises à jour"
+                        );
+                        self.request_quest_redraw();
+                    }
                     let hdv_retrievals_changed =
                         commit.suivi_track_hdv_retrievals != self.suivi_track_hdv_retrievals;
                     if hdv_retrievals_changed {
@@ -3261,6 +3357,9 @@ mod linux_main {
             let mut persist_click_through_position = false;
             // Position ou orientation du bandeau Suivi changée cette frame (2026-09-28).
             let mut persist_watchlist = false;
+            // Le panneau des quêtes — voir `main.rs::App::redraw`.
+            let mut persist_quest = false;
+            let mut quest_changed = false;
 
             let Some(overlay) = self.windows.get_mut(&id) else {
                 return;
@@ -3547,6 +3646,27 @@ mod linux_main {
                     // couvre sa fenêtre de jeu et la voile ; détachée, elle est à la taille de
                     // la modale.
                     let veiled = overlay.kind == OverlayKind::Options && !overlay.is_detached();
+                    // Le suivi des quêtes — voir `main.rs::App::redraw`.
+                    let roster_guard = self.roster_draft.load();
+                    let quest_content = if overlay.kind == OverlayKind::Quest {
+                        self.quest
+                            .host
+                            .view(
+                                overlay_engine::QuestIndex::embedded(),
+                                (**roster_guard).as_ref(),
+                                &overlay.character_name,
+                            )
+                            .map(|view| render_content::QuestContent {
+                                view,
+                                chrome: panels::quest_overlay::QuestChrome {
+                                    locked: self.quest.locked,
+                                    compact: self.quest.compact,
+                                    moved: self.quest.position.is_some(),
+                                },
+                            })
+                    } else {
+                        None
+                    };
                     let (repaint_delay, outcome) = render(
                         &mut overlay.gpu,
                         &overlay.window,
@@ -3596,8 +3716,105 @@ mod linux_main {
                             } else {
                                 None
                             },
+                            quest: quest_content,
                         },
                     );
+                    drop(roster_guard);
+                    // Le panneau des quêtes — voir `main.rs::App::redraw`, même mécanique ;
+                    // `request_inner_size` asynchrone comme pour la bande Récap.
+                    if overlay.kind == OverlayKind::Quest {
+                        if let Some(height) = outcome.quest_height {
+                            if overlay.last_recap_height != Some(height)
+                                && self.quest_drag.is_none()
+                            {
+                                let _ = overlay.window.request_inner_size(
+                                    winit::dpi::LogicalSize::new(
+                                        panels::quest_overlay::WIDTH as f64,
+                                        height as f64,
+                                    ),
+                                );
+                                overlay.last_recap_height = Some(height);
+                                overlay.window.request_redraw();
+                            }
+                        }
+                        let scale = overlay.window.scale_factor();
+                        let outer = overlay.window.outer_size();
+                        let client = client_area(overlay.game_rect);
+                        let band =
+                            quest_placement::band(outer.width as i32, outer.height as i32, scale);
+                        let physical = |pos: egui::Pos2| {
+                            (
+                                (pos.x as f64 * scale).round() as i32,
+                                (pos.y as f64 * scale).round() as i32,
+                            )
+                        };
+                        let mut place = |position: Option<(i32, i32)>| {
+                            let (x, y) = quest_placement::window_position(position, client, band);
+                            let posed = PhysicalPosition::new(x, y);
+                            if overlay.last_position != Some(posed) {
+                                overlay.window.set_outer_position(posed);
+                                overlay.last_position = Some(posed);
+                            }
+                        };
+                        match outcome.quest_drag {
+                            panels::drag::PanelDrag::None => {}
+                            panels::drag::PanelDrag::Started(pos) => {
+                                self.quest_drag = Some(RecapDragState {
+                                    window: id,
+                                    grab: physical(pos),
+                                });
+                            }
+                            panels::drag::PanelDrag::Moved => {
+                                if let Some(drag) = self.quest_drag.filter(|drag| drag.window == id)
+                                {
+                                    if let Some(cursor) = self.game_window.cursor_position() {
+                                        let offset = quest_placement::drag_offset(
+                                            cursor, drag.grab, client, band,
+                                        );
+                                        if self.quest.position != Some(offset) {
+                                            self.quest.position = Some(offset);
+                                            place(Some(offset));
+                                        }
+                                    }
+                                }
+                            }
+                            panels::drag::PanelDrag::Released => {
+                                if self.quest_drag.is_some_and(|drag| drag.window == id) {
+                                    self.quest_drag = None;
+                                    self.quest.position = self.quest.position.and_then(|offset| {
+                                        quest_placement::snap(offset, client, band)
+                                    });
+                                    place(self.quest.position);
+                                    persist_quest = true;
+                                    match self.quest.position {
+                                        Some((x, y)) => {
+                                            tracing::info!("[quêtes] panneau posé en {x} / {y}.")
+                                        }
+                                        None => tracing::info!(
+                                            "[quêtes] panneau revenu à son emplacement d'origine."
+                                        ),
+                                    }
+                                }
+                            }
+                        }
+                        if outcome.quest_toggle_lock {
+                            self.quest.locked = !self.quest.locked;
+                            persist_quest = true;
+                        }
+                        if !outcome.quest_actions.is_empty() {
+                            if self.quest.apply_actions(&outcome.quest_actions) {
+                                persist_quest = true;
+                            }
+                            quest_changed = true;
+                        }
+                        if outcome.quest_restore_requested {
+                            post_redraw = PostRedraw::OpenResetConfirm(
+                                this_game_window,
+                                this_game_rect,
+                                ResetTarget::QuestPosition,
+                            );
+                        }
+                    }
                     // Bloc Récap : retaillé à la hauteur qu'il vient de mesurer — voir
                     // `main.rs`, même mécanique. Sous X11, `request_inner_size` est asynchrone :
                     // le `Resized` qui suit reconfigure la surface lui-même.
@@ -4178,8 +4395,12 @@ mod linux_main {
                 || persist_combat_position
                 || persist_click_through_position
                 || persist_watchlist
+                || persist_quest
             {
                 self.persist_config();
+            }
+            if quest_changed || persist_quest {
+                self.request_quest_redraw();
             }
             // Une orientation changée retaille TOUS les bandeaux, pas seulement celui qu'on vient
             // de cliquer : c'est un réglage de l'application.
@@ -4302,6 +4523,7 @@ mod linux_main {
             // `tick_watchlist_completions`).
             self.tick_watchlist_completions();
             self.tick_watchlist_definitions();
+            self.tick_quests();
             // Bug réel trouvé côté X11 (spike S3, 2026-09-03, voir son README « Bugs réels
             // trouvés » n°3) : `global-hotkey` (XGrabKey) remonte DEUX événements par pression
             // (`Pressed` ET `Released`), contrairement à `WM_HOTKEY` sous Windows. Filtré sur
@@ -4737,7 +4959,19 @@ mod linux_main {
         // pourquoi un canal et pas un `ArcSwap` : une complétion perdue est une entrée jamais retirée.
         let (completions_tx, completions_rx) = mpsc::channel();
         let (watchlist_definitions_tx, watchlist_definitions_rx) = mpsc::channel();
-        if full_session {
+        // Le suivi des quêtes — voir `main.rs`.
+        let (quests_tx, quests_rx) = mpsc::channel();
+        let history_tx =
+            full_session.then(|| spawn_history_thread(Arc::clone(&catalog), Arc::clone(&dungeons)));
+        let mut quest = QuestRuntime::new(
+            saved_config.quest_position(),
+            saved_config.quest_locked,
+            saved_config.quest_compact,
+        );
+        quest.bursts = Some(quests_rx);
+        quest.history = history_tx.clone();
+        QuestRuntime::preload_icons(&remote_icons);
+        if let Some(history_tx) = history_tx {
             spawn_engine_thread(
                 log_path.clone(),
                 EngineHandles {
@@ -4762,7 +4996,8 @@ mod linux_main {
                     catalog: Arc::clone(&catalog),
                     dungeons: Arc::clone(&dungeons),
                     startup: Arc::clone(&startup),
-                    history: spawn_history_thread(Arc::clone(&catalog), Arc::clone(&dungeons)),
+                    history: history_tx,
+                    quests: quests_tx,
                     await_account_settings,
                 },
                 proxy,
@@ -4816,6 +5051,7 @@ mod linux_main {
             ),
             recap_position: saved_config.recap_position(),
             click_through_position: saved_config.click_through_position(),
+            quest,
             watchlist_position: saved_config.watchlist_position(),
             watchlist_vertical: saved_config.watchlist_vertical,
             recap_locked: saved_config.recap_locked,

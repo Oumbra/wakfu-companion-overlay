@@ -29,6 +29,8 @@ use super::{format, HistoryContext};
 use crate::design::{self, text, tokens, DsIcon};
 use crate::remote_icons::RemoteIconTextures;
 
+mod quests;
+
 /// La granularité de la période.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Granularity {
@@ -440,6 +442,10 @@ pub struct RecapState {
     picker: Option<NaiveDate>,
     /// Sections repliées (`portée/section` : `cumul/xp`, `<ligne>/butin`…).
     collapsed: HashSet<String>,
+    /// Le tri des sections Quêtes et Exploits (2026-11-30).
+    quest_order: quests::QuestOrder,
+    /// Les réussites de quêtes de la période affichée, et la période qui les a produites.
+    quest_cache: Option<(Granularity, NaiveDate, Vec<overlay_history::QuestTally>)>,
 }
 
 impl RecapState {
@@ -447,6 +453,7 @@ impl RecapState {
     pub fn invalidate(&mut self) {
         self.cache = None;
         self.classes = None;
+        self.quest_cache = None;
     }
 }
 
@@ -655,6 +662,21 @@ pub fn show(
         state.cache = Some((state.granularity, start, catalog_ready, stats));
     }
     let (since, until) = bounds(state.granularity, start);
+    if state
+        .quest_cache
+        .as_ref()
+        .is_none_or(|(g, s, _)| (*g, *s) != (state.granularity, start))
+    {
+        let tallies = match ctx.store.map(|store| store.period_quests(since, until)) {
+            Some(Ok(tallies)) => tallies,
+            Some(Err(err)) => {
+                tracing::warn!(%err, "historique : quêtes du récap illisibles");
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        state.quest_cache = Some((state.granularity, start, tallies));
+    }
     let period = Period {
         since,
         until,
@@ -675,8 +697,12 @@ pub fn show(
         cache,
         classes,
         collapsed,
+        quest_order,
+        quest_cache,
         ..
     } = state;
+    let no_quests = Vec::new();
+    let tallies = quest_cache.as_ref().map_or(&no_quests, |(_, _, t)| t);
     let Some((_, _, _, stats)) = cache else {
         return;
     };
@@ -685,7 +711,7 @@ pub fn show(
     let mode = *mode;
 
     zones.scroll_area(ui, "historique-recap", |ui, width| {
-        band(ui, width, stats);
+        band(ui, width, stats, quests::quest_total(tallies));
         ui.add_space(12.0);
         if mode != DetailMode::Cumulative {
             let groups = if mode == DetailMode::ByGroup {
@@ -751,6 +777,18 @@ pub fn show(
                 textures,
             );
         }
+        // Les quêtes et les exploits de la période (2026-11-30).
+        ui.add_space(12.0);
+        quests::sections(
+            ui,
+            width,
+            tallies,
+            quest_order,
+            collapsed,
+            classes,
+            ctx,
+            textures,
+        );
     });
 }
 
@@ -773,8 +811,8 @@ struct Cell<'a> {
     tooltip: Vec<(&'static str, String, Color32)>,
 }
 
-fn band(ui: &mut Ui, width: f32, stats: &PeriodStats) {
-    band_cells(ui, width, &period_cells(stats));
+fn band(ui: &mut Ui, width: f32, stats: &PeriodStats, quests: u32) {
+    band_cells(ui, width, &period_cells(stats, quests));
 }
 
 /// Une ligne signée de l'infobulle Kamas.
@@ -787,8 +825,8 @@ fn signed(amount: i64, sign: i64) -> (String, Color32) {
 }
 
 /// La bande de la période (`recap-bandeau` du site) : Expérience, Kamas (détail en infobulle),
-/// Combats, Challenges.
-fn period_cells(stats: &PeriodStats) -> [Cell<'static>; 4] {
+/// Combats, Challenges, et les quêtes réussies (2026-11-30).
+fn period_cells(stats: &PeriodStats, quests: u32) -> [Cell<'static>; 5] {
     let c = &stats.combats;
     let k = &stats.kamas;
     let xp: i64 = stats.xp_by_character.iter().map(|xp| xp.amount).sum();
@@ -842,6 +880,16 @@ fn period_cells(stats: &PeriodStats) -> [Cell<'static>; 4] {
                 (" – ".to_string(), tokens::OVERLAY_TEXT_MUTED),
                 (format::thousands(c.challenges_failed), items::LOSS),
             ]),
+            tooltip: Vec::new(),
+        },
+        Cell {
+            icon: DsIcon::Book,
+            tint: tokens::TEXT_GOLD,
+            label: "Quêtes",
+            value: Value::Parts(vec![(
+                format::thousands(i64::from(quests)),
+                tokens::TEXT_GOLD,
+            )]),
             tooltip: Vec::new(),
         },
     ]

@@ -129,6 +129,7 @@ fn rendu_sur(fond: egui::Color32) -> image::RgbaImage {
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     });

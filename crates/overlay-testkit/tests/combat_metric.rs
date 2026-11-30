@@ -156,6 +156,7 @@ fn harness_with(fight: FightSnapshot, side: CombatSide, metric: CombatMetric) ->
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     })
@@ -269,6 +270,7 @@ fn grandeur_sans_valeur_affiche_son_message() {
                 login: None,
                 card_settings: None,
                 history: None,
+                quest: None,
             },
         );
     });

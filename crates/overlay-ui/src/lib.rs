@@ -83,6 +83,8 @@ pub mod logging;
 pub mod mirror;
 pub mod panels;
 pub mod portraits;
+pub mod quest_host;
+pub mod quest_placement;
 pub mod rarity_bridge;
 pub mod recap_placement;
 pub mod recap_session;
