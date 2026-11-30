@@ -21,7 +21,7 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use egui::{Align2, Color32, Rect, Sense, Ui};
 use overlay_engine::{DungeonIndex, IconRef, WakfuDungeonType};
 use overlay_history::read::ItemLine;
-use overlay_history::stats::{GroupTotals, ItemTotal, PeriodStats, XpTotal};
+use overlay_history::stats::{FightScope, GroupTotals, ItemTotal, PeriodStats, XpTotal};
 
 use super::combats::{loot_controls, LootFilter};
 use super::items::{self, CompactRow};
@@ -158,6 +158,8 @@ pub struct RecapGroup<'a> {
     /// première ligne de son butin.
     pub stone: Option<i64>,
     pub totals: Cow<'a, GroupTotals>,
+    /// Les combats de la ligne (correction d'un objet de son butin).
+    pub scope: FightScope,
     /// Type de donjon sans aucun combat sur la période : ligne grisée, non dépliable.
     pub disabled: bool,
     /// Mode Type : les donjons fusionnés, du plus fréquent au moins fréquent.
@@ -221,6 +223,7 @@ pub fn group_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Re
                     picture: dungeon_picture(dungeons, *id),
                     stone: None,
                     totals: Cow::Borrowed(totals),
+                    scope: FightScope::Dungeons(vec![*id]),
                     disabled: false,
                     tiles: Vec::new(),
                 },
@@ -241,6 +244,7 @@ pub fn group_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Re
                     picture: family.and_then(super::family_picture),
                     stone: None,
                     totals: Cow::Borrowed(totals),
+                    scope: FightScope::Family(*family),
                     disabled: false,
                     tiles: Vec::new(),
                 },
@@ -355,6 +359,7 @@ pub fn type_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Rec
             stone: stone_for_type(dungeon_type),
             disabled: bucket.is_empty(),
             totals: Cow::Owned(merge_totals(bucket.iter().map(|(_, totals)| *totals))),
+            scope: FightScope::Dungeons(bucket.iter().map(|(id, _)| *id).collect()),
             tiles,
         });
     }
@@ -369,6 +374,7 @@ pub fn type_rows<'a>(stats: &'a PeriodStats, dungeons: &DungeonIndex) -> Vec<Rec
             stone: None,
             disabled: false,
             totals: Cow::Owned(merge_totals(stats.families.iter().map(|(_, t)| t))),
+            scope: FightScope::Families,
             tiles: Vec::new(),
         });
     }
@@ -648,6 +654,12 @@ pub fn show(
         };
         state.cache = Some((state.granularity, start, catalog_ready, stats));
     }
+    let (since, until) = bounds(state.granularity, start);
+    let period = Period {
+        since,
+        until,
+        label: label(state.granularity, start, ctx.today),
+    };
     if state.classes.is_none() {
         state.classes = Some(
             ctx.store
@@ -688,7 +700,7 @@ pub fn show(
             }
             for group in &groups {
                 group_block(
-                    ui, width, group, expanded, collapsed, loot, classes, ctx, textures,
+                    ui, width, group, &period, expanded, collapsed, loot, classes, ctx, textures,
                 );
             }
             return;
@@ -712,6 +724,7 @@ pub fn show(
                 list: &stats.loot,
                 stone: None,
                 log_name: "historique.recap.butin",
+                fix: Some((&period, FightScope::Period)),
             },
             Fold::new(collapsed, "cumul/butin"),
             loot,
@@ -730,6 +743,7 @@ pub fn show(
                     list: &stats.pacts,
                     stone: None,
                     log_name: "historique.recap.pacte",
+                    fix: None,
                 },
                 Fold::new(collapsed, "cumul/pacte"),
                 pacts,
@@ -1059,17 +1073,14 @@ fn xp_section(
             egui::pos2(row.left() + 4.0 + SECTION_ICON / 2.0, line_y),
             egui::vec2(20.0, 20.0),
         );
-        if let Some(texture) = classes
-            .get(&entry.name)
-            .zip(ctx.portraits)
-            .and_then(|((class, gender), atlas)| atlas.texture(class, *gender, false))
-        {
-            painter.image(
-                texture.id(),
-                icon,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+        let known = classes.get(&entry.name);
+        if let Some(class) = super::ally_class(
+            ctx,
+            &entry.name,
+            known.map(|(class, _)| class.as_str()),
+            known.map_or(overlay_engine::Gender::M, |(_, gender)| *gender),
+        ) {
+            super::paint_portrait(ui, &painter, icon, class, false, ctx);
         }
         let left = row.left() + 10.0 + SECTION_ICON;
         painter.text(
@@ -1109,6 +1120,16 @@ struct LootBlock<'a> {
     list: &'a [ItemTotal],
     stone: Option<i64>,
     log_name: &'a str,
+    /// Butin de combats : la période et les combats visés par la correction d'un objet (clé
+    /// plate, clic droit) ; `None` pour les objets de pacte.
+    fix: Option<(&'a Period, FightScope)>,
+}
+
+/// La période affichée : ses bornes (ms UTC) et son libellé (« août 2026 »).
+struct Period {
+    since: i64,
+    until: i64,
+    label: String,
 }
 
 /// Un bloc de butin (`loot-section` du site) : en-tête et nombre d'objets, recherche et tri dès
@@ -1152,7 +1173,7 @@ fn loot_block(
     if lines.len() == pinned && !block.list.is_empty() {
         empty_line(ui, width, "Aucun objet ne correspond à cette recherche.");
     }
-    for line in &lines {
+    for (index, line) in lines.iter().enumerate() {
         let (row, _) =
             ui.allocate_exact_size(egui::vec2(width, ITEM_ROW.height + 2.0), Sense::hover());
         if !ui.is_rect_visible(row) {
@@ -1162,7 +1183,61 @@ fn loot_block(
             row.min + egui::vec2(0.0, 1.0),
             egui::vec2(width, ITEM_ROW.height),
         );
-        items::paint_compact_item(ui, ui.painter(), row, line, ITEM_ROW, ctx, textures);
+        // Un objet aux homonymes se corrige pour tous les combats de la période (ou de la ligne
+        // dépliée) : clé plate, ou clic droit sur la ligne, comme dans Combats.
+        let name = items::item_name(line, ctx.catalog);
+        let fixable =
+            block.fix.is_some() && line.quantity > 0 && super::corrections::correctable(ctx, &name);
+        let fix = items::paint_compact_item_with_fix(
+            ui,
+            ui.painter(),
+            row,
+            line,
+            ITEM_ROW,
+            fixable,
+            ctx,
+            textures,
+        );
+        let Some((period, scope)) = &block.fix else {
+            continue;
+        };
+        let id = ui
+            .id()
+            .with(("recap-correction", block.log_name, scope, index));
+        let Some(pos) = fix.and_then(|fix| super::corrections::row_trigger(ui, row, fix, id))
+        else {
+            continue;
+        };
+        let fights = ctx
+            .store
+            .map(|store| {
+                store.period_item_fights(
+                    period.since,
+                    period.until,
+                    ctx.catalog,
+                    (line.item_id, line.item_name.as_deref()),
+                    scope,
+                )
+            })
+            .transpose()
+            .unwrap_or_else(|err| {
+                tracing::warn!(%err, "historique : combats de l'objet illisibles");
+                None
+            })
+            .unwrap_or_default();
+        super::corrections::open(
+            ui.ctx(),
+            super::corrections::Request {
+                name,
+                current_id: line.item_id,
+                pos,
+                target: super::corrections::Target::RecapLoot {
+                    item_name: line.item_name.clone(),
+                    period: period.label.clone(),
+                    fights,
+                },
+            },
+        );
     }
 }
 
@@ -1231,6 +1306,7 @@ fn group_block(
     ui: &mut Ui,
     width: f32,
     group: &RecapGroup<'_>,
+    period: &Period,
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
@@ -1258,7 +1334,7 @@ fn group_block(
         .show(ui, |ui| {
             ui.set_width(inner);
             group_content(
-                ui, inner, group, expanded, collapsed, loot, classes, ctx, textures,
+                ui, inner, group, period, expanded, collapsed, loot, classes, ctx, textures,
             );
         });
     ui.add_space(GROUP_GAP);
@@ -1270,6 +1346,7 @@ fn group_content(
     ui: &mut Ui,
     width: f32,
     group: &RecapGroup<'_>,
+    period: &Period,
     expanded: &mut HashSet<String>,
     collapsed: &mut HashSet<String>,
     loot: &mut LootFilter,
@@ -1418,6 +1495,7 @@ fn group_content(
             list: &totals.loot,
             stone: group.stone,
             log_name: "historique.recap.groupe.butin",
+            fix: Some((period, group.scope.clone())),
         },
         Fold::new(collapsed, format!("{}/butin", group.key)),
         loot,

@@ -101,6 +101,38 @@ struct FightRow {
     enemies: Vec<Enemy>,
 }
 
+/// L'id d'un ennemi, s'il est connu du référentiel.
+fn known(catalog: &CatalogIndex, enemy: &Enemy) -> Option<i64> {
+    enemy.monster_id.filter(|id| catalog.has_monster_id(*id))
+}
+
+/// Les combats que vise une correction depuis le Récap : ceux de la période, ou ceux d'une ligne
+/// dépliée des vues Donjon & Famille et Type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FightScope {
+    /// Tous les combats comptés de la période (vue Cumul).
+    Period,
+    /// Les combats de ces donjons (une ligne donjon, ou un type de donjon).
+    Dungeons(Vec<i64>),
+    /// Les combats hors donjon rangés sous cette famille (`None` : « Sans famille »).
+    Family(Option<i64>),
+    /// Tous les combats hors donjon (« Autres » de la vue Type).
+    Families,
+}
+
+/// Un combat qui porte l'objet recherché ([`HistoryStore::period_item_fights`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemFight {
+    pub fight_id: i64,
+    /// ms UTC.
+    pub started_at: i64,
+    pub dungeon_id: Option<i64>,
+    /// Hors donjon : la famille représentative du combat.
+    pub family_id: Option<i64>,
+    /// Quantité de l'objet dans le butin du combat.
+    pub quantity: i64,
+}
+
 /// Où un combat est rangé : son donjon, ou sa famille représentative hors donjon.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Group {
@@ -109,6 +141,14 @@ enum Group {
 }
 
 type ItemKey = (Option<i64>, Option<String>);
+
+/// Les combats d'une période ([`HistoryStore::classify_period`]) : par id, dans l'ordre
+/// chronologique, et le groupe de chacun des combats comptés.
+type Classified = (
+    HashMap<i64, FightRow>,
+    Vec<i64>,
+    HashMap<i64, Option<Group>>,
+);
 
 /// Cumul d'objets par `(item_id, item_name)`, dans l'ordre de première apparition.
 #[derive(Default)]
@@ -179,71 +219,7 @@ impl HistoryStore {
         catalog: &CatalogIndex,
     ) -> Result<PeriodStats, HistoryError> {
         let conn = &self.conn;
-        let mut fights: HashMap<i64, FightRow> = HashMap::new();
-        let mut order: Vec<i64> = Vec::new();
-        {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, won, challenges_passed, challenges_failed, kamas_gained, xp_gained,
-                    dungeon_id
-                 FROM fights WHERE started_at >= ?1 AND started_at < ?2
-                 ORDER BY started_at, id",
-            )?;
-            let mut rows = stmt.query(params![since_ms, until_ms])?;
-            while let Some(row) = rows.next()? {
-                let id: i64 = row.get(0)?;
-                order.push(id);
-                fights.insert(
-                    id,
-                    FightRow {
-                        won: row.get(1)?,
-                        challenges_passed: row.get(2)?,
-                        challenges_failed: row.get(3)?,
-                        kamas: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                        xp: row.get(5)?,
-                        dungeon_id: row.get(6)?,
-                        enemies: Vec::new(),
-                    },
-                );
-            }
-        }
-        {
-            let mut stmt = conn.prepare_cached(
-                "SELECT p.fight_id, p.name, p.monster_id, p.damage
-                 FROM fight_participants p JOIN fights f ON f.id = p.fight_id
-                 WHERE f.started_at >= ?1 AND f.started_at < ?2 AND p.side = 'enemy'
-                 ORDER BY p.fight_id, p.instance_index, p.name",
-            )?;
-            let mut rows = stmt.query(params![since_ms, until_ms])?;
-            while let Some(row) = rows.next()? {
-                if let Some(fight) = fights.get_mut(&row.get(0)?) {
-                    fight.enemies.push(Enemy {
-                        name: row.get(1)?,
-                        monster_id: row.get(2)?,
-                        damage: row.get(3)?,
-                    });
-                }
-            }
-        }
-
-        let known = |enemy: &Enemy| enemy.monster_id.filter(|id| catalog.has_monster_id(*id));
-        // Règle 1 : combats exclus. Puis le groupe de chacun des autres.
-        let mut group_of: HashMap<i64, Option<Group>> = HashMap::new();
-        for (&id, fight) in &fights {
-            let excluded = fight.enemies.iter().any(|enemy| {
-                known(enemy).is_some_and(|monster| {
-                    catalog.find_monster_family_id(&enemy.name, Some(monster))
-                        == Some(EXCLUDED_FAMILY_ID)
-                })
-            });
-            if excluded {
-                continue;
-            }
-            let group = match fight.dungeon_id {
-                Some(dungeon) => Some(Group::Dungeon(dungeon)),
-                None => representative_family(&fight.enemies, catalog).map(Group::Family),
-            };
-            group_of.insert(id, group);
-        }
+        let (fights, order, group_of) = self.classify_period(since_ms, until_ms, catalog)?;
 
         let mut stats = PeriodStats::default();
         let mut groups: HashMap<Group, GroupSums> = HashMap::new();
@@ -269,7 +245,7 @@ impl HistoryStore {
                 // Règle 2 : l'issue d'un donjon est celle de ses combats de boss.
                 Group::Dungeon(_) => {
                     let has_boss = fight.enemies.iter().any(|enemy| {
-                        known(enemy).is_some_and(|monster| {
+                        known(catalog, enemy).is_some_and(|monster| {
                             catalog.find_monster_classification(&enemy.name, Some(monster))
                                 == MonsterClassification::Boss
                         })
@@ -286,7 +262,6 @@ impl HistoryStore {
                 }
             }
         }
-
         // XP par personnage (alliés) et butin : global, et par groupe.
         let mut xp = XpSums::default();
         {
@@ -386,5 +361,135 @@ impl HistoryStore {
         }
         stats.pacts = pacts.into_vec();
         Ok(stats)
+    }
+
+    /// Les combats de `[since_ms, until_ms[` qui portent l'objet `(item_id, item_name)` dans leur
+    /// butin, du plus récent au plus ancien, avec la quantité ramassée — ceux que la correction
+    /// d'un objet depuis le Récap peut viser. Mêmes règles que [`Self::period_stats`] : un combat
+    /// exclu (règle 1) n'y est jamais, et `scope` restreint aux combats d'une ligne dépliée.
+    pub fn period_item_fights(
+        &self,
+        since_ms: i64,
+        until_ms: i64,
+        catalog: &CatalogIndex,
+        item: (Option<i64>, Option<&str>),
+        scope: &FightScope,
+    ) -> Result<Vec<ItemFight>, HistoryError> {
+        let (fights, _, group_of) = self.classify_period(since_ms, until_ms, catalog)?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT l.fight_id, f.started_at, SUM(l.quantity)
+             FROM fight_loot l JOIN fights f ON f.id = l.fight_id
+             WHERE f.started_at >= ?1 AND f.started_at < ?2 AND l.quantity > 0
+               AND l.item_id IS ?3 AND l.item_name IS ?4
+             GROUP BY l.fight_id
+             ORDER BY f.started_at DESC, l.fight_id DESC",
+        )?;
+        let mut rows = stmt.query(params![since_ms, until_ms, item.0, item.1])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let fight_id: i64 = row.get(0)?;
+            let Some(group) = group_of.get(&fight_id) else {
+                continue;
+            };
+            let in_scope = match scope {
+                FightScope::Period => true,
+                FightScope::Dungeons(ids) => {
+                    matches!(group, Some(Group::Dungeon(id)) if ids.contains(id))
+                }
+                FightScope::Family(family) => *group == Some(Group::Family(*family)),
+                FightScope::Families => matches!(group, Some(Group::Family(_))),
+            };
+            if !in_scope {
+                continue;
+            }
+            out.push(ItemFight {
+                fight_id,
+                started_at: row.get(1)?,
+                dungeon_id: fights.get(&fight_id).and_then(|fight| fight.dungeon_id),
+                family_id: match group {
+                    Some(Group::Family(family)) => *family,
+                    _ => None,
+                },
+                quantity: row.get(2)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Les combats de la période avec leurs ennemis, dans l'ordre chronologique, et le groupe de
+    /// chacun ; un combat exclu (règle 1) n'a pas d'entrée dans le troisième terme.
+    fn classify_period(
+        &self,
+        since_ms: i64,
+        until_ms: i64,
+        catalog: &CatalogIndex,
+    ) -> Result<Classified, HistoryError> {
+        let conn = &self.conn;
+        let mut fights: HashMap<i64, FightRow> = HashMap::new();
+        let mut order: Vec<i64> = Vec::new();
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, won, challenges_passed, challenges_failed, kamas_gained, xp_gained,
+                    dungeon_id
+                 FROM fights WHERE started_at >= ?1 AND started_at < ?2
+                 ORDER BY started_at, id",
+            )?;
+            let mut rows = stmt.query(params![since_ms, until_ms])?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                order.push(id);
+                fights.insert(
+                    id,
+                    FightRow {
+                        won: row.get(1)?,
+                        challenges_passed: row.get(2)?,
+                        challenges_failed: row.get(3)?,
+                        kamas: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                        xp: row.get(5)?,
+                        dungeon_id: row.get(6)?,
+                        enemies: Vec::new(),
+                    },
+                );
+            }
+        }
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT p.fight_id, p.name, p.monster_id, p.damage
+                 FROM fight_participants p JOIN fights f ON f.id = p.fight_id
+                 WHERE f.started_at >= ?1 AND f.started_at < ?2 AND p.side = 'enemy'
+                 ORDER BY p.fight_id, p.instance_index, p.name",
+            )?;
+            let mut rows = stmt.query(params![since_ms, until_ms])?;
+            while let Some(row) = rows.next()? {
+                if let Some(fight) = fights.get_mut(&row.get(0)?) {
+                    fight.enemies.push(Enemy {
+                        name: row.get(1)?,
+                        monster_id: row.get(2)?,
+                        damage: row.get(3)?,
+                    });
+                }
+            }
+        }
+
+        // Règle 1 : combats exclus. Puis le groupe de chacun des autres.
+        let mut group_of: HashMap<i64, Option<Group>> = HashMap::new();
+        for (&id, fight) in &fights {
+            let excluded = fight.enemies.iter().any(|enemy| {
+                known(catalog, enemy).is_some_and(|monster| {
+                    catalog.find_monster_family_id(&enemy.name, Some(monster))
+                        == Some(EXCLUDED_FAMILY_ID)
+                })
+            });
+            if excluded {
+                continue;
+            }
+            let group = match fight.dungeon_id {
+                Some(dungeon) => Some(Group::Dungeon(dungeon)),
+                None => representative_family(&fight.enemies, catalog).map(Group::Family),
+            };
+            group_of.insert(id, group);
+        }
+
+        Ok((fights, order, group_of))
     }
 }

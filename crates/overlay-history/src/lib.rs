@@ -36,7 +36,7 @@ use rusqlite::Connection;
 pub use account::{client_key, AccountReport, IMPORTED_SIGNATURE_PREFIX};
 pub use import::{import_all, ImportError, ImportKind, ImportProgress, PageReport};
 pub use schema::SCHEMA_VERSION;
-pub use stats::PeriodStats;
+pub use stats::{FightScope, ItemFight, PeriodStats};
 pub use write::RecordReport;
 
 /// Nom du fichier, dans le dossier de données de l'overlay.

@@ -92,3 +92,56 @@ fn les_totaux_suivent_les_regles_du_site() {
     assert_eq!(empty, Default::default());
     let _ = dungeons();
 }
+
+#[test]
+fn les_combats_d_un_objet_suivent_le_meme_perimetre() {
+    use crate::{FightScope, ItemFight};
+
+    let mut store = store();
+    record(
+        &mut store,
+        &[
+            fight("salle1", 1, &[("Bouftou", 1)]),
+            fight("boss", 9, &[("Bouftou Royal", 2)]),
+            fight("famille", 20, &[("Bouftou", 1)]),
+            fight("incarnam", 30, &[("Sac à patates", 4), ("Bouftou", 1)]),
+        ],
+    );
+    let catalog = catalog();
+    let stats = store.period_stats(DAY.0, DAY.1, &catalog).unwrap();
+    let line = &stats.loot[0];
+    let item = (line.item_id, line.item_name.as_deref());
+    let fights = |scope: &FightScope| -> Vec<ItemFight> {
+        store
+            .period_item_fights(DAY.0, DAY.1, &catalog, item, scope)
+            .unwrap()
+    };
+
+    // Toute la période : les trois combats comptés, le plus récent d'abord ; jamais Incarnam.
+    let all = fights(&FightScope::Period);
+    assert_eq!(all.len(), 3);
+    assert!(all.windows(2).all(|w| w[0].started_at >= w[1].started_at));
+    assert_eq!(all.iter().map(|f| f.quantity).sum::<i64>(), line.quantity);
+
+    // Le donjon : ses deux salles ; la famille : le combat hors donjon.
+    let (dungeon_id, _) = stats.dungeons[0];
+    let run = fights(&FightScope::Dungeons(vec![dungeon_id]));
+    assert_eq!(run.len(), 2);
+    assert!(run.iter().all(|f| f.dungeon_id == Some(dungeon_id)));
+    let family = fights(&FightScope::Family(Some(10)));
+    assert_eq!(family.len(), 1);
+    assert_eq!(family[0].family_id, Some(10));
+    assert_eq!(fights(&FightScope::Families), family);
+
+    // Un autre objet : aucun combat.
+    let none = store
+        .period_item_fights(
+            DAY.0,
+            DAY.1,
+            &catalog,
+            (Some(999), None),
+            &FightScope::Period,
+        )
+        .unwrap();
+    assert!(none.is_empty());
+}
