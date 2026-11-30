@@ -513,14 +513,24 @@ impl<T: PartialEq + Copy> Widget for Tabs<'_, T> {
         // comporteraient différemment sous la même souris.
         let pointer_down = ui.input(|i| i.pointer.any_down());
 
-        let mut x = rect.left();
+        // **Calé sur les pixels physiques**, sinon deux barres identiques ne se ressemblent plus
+        // sous une mise à l'échelle Windows fractionnaire (125 %, 150 %) : un séparateur de 2 points
+        // y vaut 2,5 pixels, et selon l'endroit où tombe l'origine de la barre il en occupait 2 ou
+        // 3, avec des teintes différentes (constaté le 2026-11-30 entre la barre des Options et
+        // celle du mode de Suivi, qui démarrait à une abscisse non entière). Chaque bord d'onglet
+        // est donc arrondi au pixel physique, et la gouttière garde partout la même largeur en
+        // pixels physiques.
+        let ppp = ui.pixels_per_point();
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let gutter_width = (tokens::TAB_SEPARATOR_WIDTH * ppp).round().max(1.0) / ppp;
+        let (top, bottom) = (snap(rect.top()), snap(rect.bottom()));
+        let border_y = (tokens::TAB_BORDER_Y * ppp).round().max(1.0) / ppp;
+        let mut x = snap(rect.left());
         let mut clicked: Option<(usize, T)> = None;
         let count = widths.len();
         for (index, (entry, width)) in self.entries.iter().zip(&widths).enumerate() {
-            let tab_rect = egui::Rect::from_min_size(
-                egui::pos2(x, rect.top()),
-                Vec2::new(*width, tokens::TAB_HEIGHT),
-            );
+            let tab_rect =
+                egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(snap(x + *width), bottom));
             // Un onglet désactivé garde `Sense::hover()` (son infobulle expliquera un jour pourquoi
             // il est grisé) mais perd `Sense::click()` : `clicked()` ne peut alors structurellement
             // pas être vrai, plutôt que d'être filtré après coup.
@@ -614,18 +624,15 @@ impl<T: PartialEq + Copy> Widget for Tabs<'_, T> {
             // choses : le bord de la barre, qui la traverse de part en part, et le séparateur, qui
             // n'occupe que le corps entre ces deux bords.
             if index + 1 < widths.len() {
-                let gutter = egui::Rect::from_min_size(
-                    egui::pos2(tab_rect.right(), rect.top()),
-                    Vec2::new(tokens::TAB_SEPARATOR_WIDTH, tokens::TAB_HEIGHT),
+                let gutter = egui::Rect::from_min_max(
+                    egui::pos2(tab_rect.right(), top),
+                    egui::pos2(tab_rect.right() + gutter_width, bottom),
                 );
                 ui.painter().rect_filled(gutter, 0, tokens::TAB_BORDER);
-                paint_separator(
-                    ui.painter(),
-                    gutter.shrink2(Vec2::new(0.0, tokens::TAB_BORDER_Y)),
-                );
+                paint_separator(ui.painter(), gutter.shrink2(Vec2::new(0.0, border_y)));
             }
 
-            x = tab_rect.right() + tokens::TAB_SEPARATOR_WIDTH;
+            x = tab_rect.right() + gutter_width;
         }
 
         if let Some((index, value)) = clicked {
