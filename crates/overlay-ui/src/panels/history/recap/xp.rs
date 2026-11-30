@@ -44,6 +44,9 @@ pub struct XpFilter {
 
 /// Hauteur d'une ligne de personnage : nom et gain, puis la barre.
 const ROW_HEIGHT: f32 = 32.0;
+
+/// Teinte du gain d'un personnage : bleu-gris, distinct du cyan de la barre de progression.
+const XP_GAIN: Color32 = Color32::from_rgb(0x9F, 0xB4, 0xC7);
 /// En dessous, deux comptes ne tiennent plus côte à côte : ils passent en groupes repliables.
 const SIDE_BY_SIDE_MIN: f32 = 620.0;
 const COLUMN_GAP: f32 = 16.0;
@@ -387,8 +390,10 @@ fn paint_row(
         Align2::RIGHT_CENTER,
         format!("+{}", format::thousands(entry.amount)),
         text::label_strong_font(ui.ctx(), 13.0),
-        // Jaune kama : le gain se détache de la barre bleue et du total du compte.
-        super::KAMA_GOLD,
+        // Bleu-gris : de la famille de l'expérience, mais assez désaturé pour se détacher de la
+        // barre cyan qu'il côtoie et du total du compte (le jaune kama, essayé d'abord, a été
+        // refusé le 2026-11-30 : il disait « kamas », pas « expérience »).
+        XP_GAIN,
     );
     painter
         .with_clip_rect(Rect::from_min_max(
