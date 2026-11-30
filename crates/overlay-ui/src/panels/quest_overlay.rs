@@ -317,7 +317,11 @@ pub fn show(
         .interact(
             badge,
             ui.id().with("quest-badge"),
-            if multi { Sense::click() } else { Sense::hover() },
+            if multi {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
         )
         .on_hover_text(badge_tip);
     let (fill, border) = if all_done {

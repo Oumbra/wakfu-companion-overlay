@@ -51,9 +51,7 @@ fn debut() -> Vec<String> {
 }
 
 fn fin() -> String {
-    format!(
-        " INFO 22:08:42,349 [AWT-EventQueue-0] (aWF:91) - [FIGHT] End fight with id {COMBAT}"
-    )
+    format!(" INFO 22:08:42,349 [AWT-EventQueue-0] (aWF:91) - [FIGHT] End fight with id {COMBAT}")
 }
 
 fn resultat(lignes: Vec<String>, test: &str) -> Option<FightResult> {
@@ -93,7 +91,10 @@ fn un_joueur_debout_donne_une_victoire() {
 fn un_joueur_releve_qui_rejoue_n_est_plus_ko() {
     let mut lignes = debut();
     lignes.push(combat("22:08:00,000", "Zoroark Shiny est KO !"));
-    lignes.push(combat("22:08:10,000", "Draco Flammans lance le sort Flamiche"));
+    lignes.push(combat(
+        "22:08:10,000",
+        "Draco Flammans lance le sort Flamiche",
+    ));
     lignes.push(combat("22:08:40,000", "El Pochito est KO !"));
     lignes.push(fin());
     assert_eq!(resultat(lignes, "releve"), Some(FightResult::Won));
