@@ -1716,6 +1716,17 @@ fn bandeau_largeur_suivi(entry_count: usize, tracking_enabled: bool) -> f32 {
 /// de place ou de taille, c'est cette ligne-ci qu'on corrige, pas une vingtaine d'ordonnées.
 const INTERRUPTEUR_Y: f32 = 38.0;
 
+/// **Décalage vertical du contenu de l'onglet « Suivi »** : la case « Activer le suivi »
+/// ([`INTERRUPTEUR_Y`]) plus les 66 px gagnés le 2026-11-30 (`feat: menu Suivi en onglets et
+/// description`) — l'ancienne phrase sous le titre est devenue un paragraphe sous l'interrupteur
+/// de mode (`quetes_tab::intro_paragraph` et son `INTRO_GAP`), plus haut que la phrase qu'il
+/// remplace. Mesuré en superposant l'ancienne référence `options_suivi_deplacement` et le
+/// nouveau rendu : décalage uniforme de 66 px sur toute la liste.
+///
+/// Ces tests-là n'avaient pas tourné sur le CI depuis ce changement (instantané Ubuntu en panne) :
+/// cinq clics simulés tombaient à côté de leur cible (champ, tuile, bouton).
+const SUIVI_Y: f32 = INTERRUPTEUR_Y + 66.0;
+
 /// **Axe du champ d'ajout de l'onglet « Alertes »**, en ordonnée de fenêtre — la case
 /// « Activer … » comprise.
 ///
@@ -5316,7 +5327,7 @@ fn options_suivi_infobulle_de_bouton_au_dessus() {
         overlay_ui::panels::suivi_tab::AddMode::Down,
         false,
         false,
-        Some(egui::pos2(252.0, 252.0 + INTERRUPTEUR_Y)),
+        Some(egui::pos2(252.0, 252.0 + SUIVI_Y)),
     );
 }
 
@@ -5334,7 +5345,7 @@ fn options_suivi_infobulle_de_badge_sans_mention_alt() {
         overlay_ui::panels::suivi_tab::AddMode::Down,
         false,
         false,
-        Some(egui::pos2(240.0, 298.0 + INTERRUPTEUR_Y)),
+        Some(egui::pos2(240.0, 298.0 + SUIVI_Y)),
     );
 }
 
@@ -5466,14 +5477,14 @@ fn options_suivi_le_glisser_deposer_reordonne_comme_le_web() {
 /// suivaient pas, les planches d'infobulle et de déplacement resteraient vertes en cessant de
 /// montrer ce pour quoi elles existent. Puis de la case « Activer le suivi » le même jour, voir
 /// [`INTERRUPTEUR_Y`].
-const TUILE_0: egui::Pos2 = egui::pos2(79.0, 402.0 + INTERRUPTEUR_Y);
-const TUILE_2: egui::Pos2 = egui::pos2(231.0, 402.0 + INTERRUPTEUR_Y);
+const TUILE_0: egui::Pos2 = egui::pos2(79.0, 402.0 + SUIVI_Y);
+const TUILE_2: egui::Pos2 = egui::pos2(231.0, 402.0 + SUIVI_Y);
 /// Un point de prise excentré dans la première tuile — voir [`capture_suivi_deplacement`].
-const TUILE_0_PRISE: egui::Pos2 = egui::pos2(62.0, 385.0 + INTERRUPTEUR_Y);
+const TUILE_0_PRISE: egui::Pos2 = egui::pos2(62.0, 385.0 + SUIVI_Y);
 /// Le bouton icône « Suppression multiple », à droite de l'en-tête « Éléments suivis » — même
 /// repère vertical que les tuiles, un rang plus haut (`suivi_tab::LIST_HEADER_HEIGHT` et sa
 /// gouttière).
-const BOUTON_SELECTION: egui::Pos2 = egui::pos2(688.0, 353.0 + INTERRUPTEUR_Y);
+const BOUTON_SELECTION: egui::Pos2 = egui::pos2(688.0, 353.0 + SUIVI_Y);
 
 /// **Rien à supprimer, pas de bouton pour le faire.**
 ///
@@ -5664,7 +5675,7 @@ fn options_suivi_infobulle_de_tuile_sans_mode() {
         overlay_ui::panels::suivi_tab::AddMode::Down,
         false,
         false,
-        Some(egui::pos2(79.0, 448.0 + INTERRUPTEUR_Y)),
+        Some(egui::pos2(79.0, 448.0 + SUIVI_Y)),
     );
 }
 
@@ -5760,8 +5771,8 @@ fn options_suivi_champ_d_ajout_trouve_objets_et_monstres() {
     harness.run();
 
     // Le champ est sous le bloc de formulaire, en mode incrémental (une seule ligne), lui-même
-    // sous la case « Activer le suivi » (voir [`INTERRUPTEUR_Y`]).
-    let champ = egui::pos2(300.0, 300.0 + INTERRUPTEUR_Y);
+    // sous la case « Activer le suivi » (voir [`SUIVI_Y`]).
+    let champ = egui::pos2(300.0, 300.0 + SUIVI_Y);
     harness.drag_at(champ);
     harness.run();
     harness.drop_at(champ);
@@ -5778,10 +5789,7 @@ fn options_suivi_champ_d_ajout_trouve_objets_et_monstres() {
 
     // Les objets d'abord, les monstres ensuite : la troisième rangée est « Tofu », un MONSTRE.
     // Le panneau ouvre par sa bande de filtres, puis les rangées de 35 px.
-    let rangee = egui::pos2(
-        300.0,
-        300.0 + INTERRUPTEUR_Y + 25.0 + 38.0 + 35.0 * 2.0 + 17.0,
-    );
+    let rangee = egui::pos2(300.0, 300.0 + SUIVI_Y + 25.0 + 38.0 + 35.0 * 2.0 + 17.0);
     harness.hover_at(rangee);
     harness.run();
     harness.drag_at(rangee);
@@ -5896,8 +5904,8 @@ fn entree_ajoutee_depuis_le_formulaire(
 
     // Le bloc porte DEUX lignes en décompte : le champ descend d'autant, de la ligne « Tester le
     // son de l'alerte » posée au-dessus du formulaire (voir [`TUILE_0`]) et de la case « Activer le
-    // Suivi » (voir [`INTERRUPTEUR_Y`]).
-    let champ = egui::pos2(300.0, 346.0 + INTERRUPTEUR_Y);
+    // Suivi » (voir [`SUIVI_Y`]).
+    let champ = egui::pos2(300.0, 346.0 + SUIVI_Y);
     harness.drag_at(champ);
     harness.run();
     harness.drop_at(champ);
@@ -5907,7 +5915,7 @@ fn entree_ajoutee_depuis_le_formulaire(
     }
     harness.run();
 
-    let rangee = egui::pos2(300.0, 346.0 + INTERRUPTEUR_Y + 25.0 + 38.0 + 17.0);
+    let rangee = egui::pos2(300.0, 346.0 + SUIVI_Y + 25.0 + 38.0 + 17.0);
     harness.hover_at(rangee);
     harness.run();
     harness.drag_at(rangee);
