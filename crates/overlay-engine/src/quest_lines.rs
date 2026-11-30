@@ -44,6 +44,12 @@ pub fn parse_line(line: &str) -> Option<AchievementLine> {
     })
 }
 
+/// Message de chat qui suit la ligne de réussite d'une vraie quête — absent pour un succès
+/// caché ou interne.
+pub fn is_quest_success_message(line: &str) -> bool {
+    line.contains("[Information (jeu)] Vous avez réussi la quête ")
+}
+
 /// `Mon Nov 30 14:26:35 CET 2026 (server time)` → instant UTC. Les serveurs du jeu sont à
 /// l'heure de Paris : seuls CET, CEST, UTC et GMT sont reconnus.
 fn parse_server_date(text: &str) -> Option<i64> {
