@@ -1105,8 +1105,24 @@ impl App {
         // Identité des toasts de tour (nom + logo de l'overlay, voir `turn_watch::notify`) —
         // une clé HKCU et un PNG, idempotents, au démarrage plutôt qu'à la première notification
         // pour que le centre de notifications la connaisse avant le premier toast.
-        if let Some(dir) = turn_watch::templates::data_dir() {
-            turn_watch::notify::register_identity(&dir, ui_icons::app_logo_png());
+        //
+        // **Pas dans le processus d'historique** (`--historique`, 2026-11-30) : il n'envoie aucun
+        // toast, et l'identité explicite qu'elle pose sur le processus
+        // (`SetCurrentProcessExplicitAppUserModelID`, enregistrée avec un `IconUri` en PNG) lui
+        // faisait afficher l'icône générique d'application dans la barre des tâches au lieu de
+        // celle de l'exe. Sans elle, Windows rattache sa fenêtre à l'exécutable et à son icône.
+        //
+        // **Ni dans l'essai automatique** (`--autotest`) : il ne doit rien toucher du poste, et
+        // l'enregistrement réécrivait le gestionnaire du protocole `wakfu-companion:` vers le
+        // binaire de développement.
+        let history_process = update_apply::parse_args(env::args().skip(1))
+            .history_tab
+            .is_some()
+            || overlay_ui::autotest::requested(env::args().skip(1)).is_some();
+        if !history_process {
+            if let Some(dir) = turn_watch::templates::data_dir() {
+                turn_watch::notify::register_identity(&dir, ui_icons::app_logo_png());
+            }
         }
 
         Self {
