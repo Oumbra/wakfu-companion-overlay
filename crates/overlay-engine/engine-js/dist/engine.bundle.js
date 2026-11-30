@@ -144,7 +144,9 @@
       seenFighterIds: /* @__PURE__ */ new Set(),
       lastActionMs: -1,
       activeMechanics: [],
-      monsterNames: /* @__PURE__ */ new Set()
+      monsterNames: /* @__PURE__ */ new Set(),
+      playerNames: /* @__PURE__ */ new Set(),
+      koPlayers: /* @__PURE__ */ new Set()
     };
   }
   var LogParser = class {
@@ -229,7 +231,9 @@
       const fightEnd = FIGHT_END_RE.exec(content);
       if (fightEnd) {
         const fightId = Number(fightEnd[1]);
-        const lost = this.fightLostFlags.get(fightId) ?? false;
+        const state = this.fightStates.get(fightId);
+        const allPlayersKo = state !== void 0 && state.playerNames.size > 0 && [...state.playerNames].every((n) => state.koPlayers.has(n));
+        const lost = (this.fightLostFlags.get(fightId) ?? false) || allPlayersKo;
         this.forgetFight(fightId);
         return { kind: "combat-end", time, fightId, result: lost ? "lost" : "won" };
       }
@@ -370,6 +374,7 @@
         }
       }
       if (isControlledByAI && !summonedBy) state.monsterNames.add(name);
+      if (!isControlledByAI && !summonedBy) state.playerNames.add(name);
       let fightIds = this.nameToFightIds.get(name);
       if (!fightIds) {
         fightIds = /* @__PURE__ */ new Set();
@@ -579,15 +584,13 @@
           fightId: this.resolveCurrentFightId()
         };
       }
-      const ko = KO_RE.exec(content);
+      const ko = KO_RE.exec(content) ?? HORS_COMBAT_RE.exec(content);
       if (ko) {
         const name = ko[1].trim();
-        return { kind: "enemy-defeated", time, name, fightId: this.resolveFightIdForName(name) };
-      }
-      const horsCombat = HORS_COMBAT_RE.exec(content);
-      if (horsCombat) {
-        const name = horsCombat[1].trim();
-        return { kind: "enemy-defeated", time, name, fightId: this.resolveFightIdForName(name) };
+        const fightId = this.resolveFightIdForName(name);
+        const state = this.fightStates.get(fightId);
+        if (state?.playerNames.has(name)) state.koPlayers.add(name);
+        return { kind: "enemy-defeated", time, name, fightId };
       }
       const disappear = DISAPPEAR_RE.exec(content);
       if (disappear) {
@@ -628,6 +631,7 @@
         }
         const fightId = this.resolveFightIdForName(caster);
         const state = this.getFightState(fightId);
+        state.koPlayers.delete(caster);
         state.lastCast = { caster, spell };
         state.lastActionMs = this.timeToMs(time);
         state.spellCasters.set(spell.toLowerCase(), caster);
