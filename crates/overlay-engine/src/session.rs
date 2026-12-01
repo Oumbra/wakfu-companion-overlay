@@ -2521,11 +2521,44 @@ pub struct Engine {
     /// rafales, accumulées depuis le dernier `drain_quest_bursts` — même motif « drain ».
     pending_quest_bursts: Vec<crate::quest_lines::QuestBurst>,
     quest_collector: crate::quest_lines::BurstCollector,
-    /// Les personnages du roster vus en jeu dans le dernier combat (titulaire et héros, jamais
-    /// une invocation ni un compagnon piloté par l'IA) — les candidats d'une réussite de quête.
-    /// PORTÉ PAR `Engine` comme `last_known_character`.
-    played_characters: Vec<String>,
-    played_fight_id: Option<i64>,
+    /// Les personnages du roster vus en jeu dans chaque combat en cours (titulaire et héros,
+    /// jamais une invocation ni un compagnon piloté par l'IA), par `fight_id` — les candidats
+    /// d'une réussite de quête close par ce combat. Une entrée par combat : deux instances du jeu
+    /// écrivent dans le même `wakfu.log`, leurs combats s'entrelacent. Retirée au `End fight`
+    /// (voir `collect_quest_lines`) ou à l'abandon du combat.
+    fight_characters: HashMap<i64, Vec<String>>,
+    /// Rafales closes en fin de lot sans `End fight` encore lu : la ligne de fin du combat peut
+    /// arriver dans le lot suivant. Résolues au lot suivant, ou hors combat par
+    /// `flush_quest_carry` passé `QUEST_CARRY_MS`.
+    quest_carry: Vec<AwaitingQuestBurst>,
+    /// Heure murale (ms) de mise en attente de `quest_carry`.
+    quest_carry_since: i64,
+}
+
+/// Délai (horloge murale) au-delà duquel une rafale en attente d'un `End fight` est résolue hors
+/// combat — voir `Engine::flush_quest_carry`. Supérieur à `FIGHT_END_WINDOW_MS`.
+pub const QUEST_CARRY_MS: i64 = 4_000;
+
+/// Une rafale de réussites close, pas encore rattachée à un combat (voir `collect_quest_lines`).
+#[derive(Debug, Clone)]
+struct AwaitingQuestBurst {
+    quest_id: i64,
+    at_ms: i64,
+    count: u32,
+    /// Heure (dans la journée, ms) de sa dernière ligne.
+    last_ms: Option<i64>,
+    /// Rang de sa première ligne dans la rafale d'origine (rafale partagée entre deux combats,
+    /// voir `collect_quest_lines`) — garde les clés d'historique distinctes.
+    ordinal_base: u32,
+    announced: bool,
+    initial: bool,
+}
+
+/// Une rafale rattachée : à un combat (`fight`, `played` = ses personnages) ou hors combat.
+struct ResolvedQuestBurst {
+    burst: AwaitingQuestBurst,
+    fight: Option<i64>,
+    played: Vec<String>,
 }
 
 impl Engine {
@@ -2595,8 +2628,9 @@ impl Engine {
             fight_store_dir,
             pending_quest_bursts: Vec::new(),
             quest_collector: crate::quest_lines::BurstCollector::default(),
-            played_characters: Vec::new(),
-            played_fight_id: None,
+            fight_characters: HashMap::new(),
+            quest_carry: Vec::new(),
+            quest_carry_since: 0,
         })
     }
 
@@ -2707,17 +2741,14 @@ impl Engine {
                 ..
             } if roster.find(name).is_some() => {
                 self.last_known_character = Some(name.clone());
-                // Un nouveau combat redéfinit l'équipe jouée.
-                if self.played_fight_id != Some(*fight_id) {
-                    self.played_fight_id = Some(*fight_id);
-                    self.played_characters.clear();
-                }
+                // L'équipe de CE combat : un autre combat (autre instance du jeu) garde la sienne.
                 let canonical = roster
                     .find(name)
                     .map(|c| c.name.clone())
                     .unwrap_or_default();
-                if !self.played_characters.contains(&canonical) {
-                    self.played_characters.push(canonical);
+                let team = self.fight_characters.entry(*fight_id).or_default();
+                if !team.contains(&canonical) {
+                    team.push(canonical);
                 }
             }
             LogEntry::FighterJoined {
@@ -2970,6 +3001,9 @@ impl Engine {
         // son fichier n'a alors plus rien à faire sur disque non plus. Les combats abandonnés sans
         // ligne (voir `SessionState::abandon_fight`) s'y ajoutent : plus `ongoing`, leur fichier
         // est supprimé — sans quoi le combat fantôme reviendrait au prochain démarrage.
+        for fight_id in &self.state.abandoned_fight_ids {
+            self.fight_characters.remove(fight_id);
+        }
         touched_fight_ids.extend(self.state.abandoned_fight_ids.drain(..));
         for fight_id in touched_fight_ids {
             match self.state.fights.get(&fight_id) {
@@ -3013,39 +3047,169 @@ impl Engine {
         std::mem::take(&mut self.pending_quest_bursts)
     }
 
-    /// Les personnages joués dans le dernier combat — voir `played_characters`.
-    pub fn played_characters(&self) -> &[String] {
-        &self.played_characters
+    /// Résout hors combat les rafales restées en attente d'un `End fight` plus de
+    /// `QUEST_CARRY_MS` (horloge murale) — à appeler quand aucun lot n'arrive, puis relayer
+    /// `drain_quest_bursts`.
+    pub fn flush_quest_carry(&mut self) {
+        if self.quest_carry.is_empty()
+            || crate::log_time::now_ms() - self.quest_carry_since < QUEST_CARRY_MS
+        {
+            return;
+        }
+        let resolved: Vec<ResolvedQuestBurst> = std::mem::take(&mut self.quest_carry)
+            .into_iter()
+            .map(|burst| ResolvedQuestBurst {
+                burst,
+                fight: None,
+                played: Vec::new(),
+            })
+            .collect();
+        self.finalize_quest_bursts(resolved, &std::collections::HashSet::new());
     }
 
     /// Lit les réussites de quête d'un lot (voir `quest_lines`) : une rafale par quête rendue,
-    /// et une ligne d'historique par personnage. La rafale en cours est close en fin de lot —
-    /// ses lignes arrivent à quelques millisecondes d'écart, donc dans le même lot.
+    /// et une ligne d'historique par personnage.
+    ///
+    /// Le jeu écrit une ligne `! Achievement unlocked !` par personnage, sans nom, quelques
+    /// millisecondes AVANT le `[FIGHT] End fight with id N` du combat qui l'a déclenchée. Deux
+    /// instances du jeu partagent le même `wakfu.log` : une rafale est donc rattachée au combat
+    /// dont la fin la suit de moins de `FIGHT_END_WINDOW_MS`, et ses candidats sont les
+    /// personnages de CE combat. Sans fin de combat dans ce délai, la rafale est hors combat
+    /// (PNJ) : l'interface la propose aux seuls personnages connectés.
     fn collect_quest_lines(&mut self, lines: &[String], is_initial_load: bool) {
+        use crate::quest_lines::FIGHT_END_WINDOW_MS;
         let now_ms = crate::log_time::now_ms();
-        let mut closed = Vec::new();
+        let mut awaiting = std::mem::take(&mut self.quest_carry);
+        let mut resolved = Vec::new();
         let mut announced = std::collections::HashSet::new();
         let mut last_quest = None;
+        // Heure de la dernière ligne de la rafale ouverte dans le collecteur.
+        let mut open_last_ms: Option<i64> = None;
+        let mut batch_last_ms: Option<i64> = None;
+        let close = |closed: Option<(i64, i64, u32)>,
+                     last_ms: Option<i64>,
+                     awaiting: &mut Vec<AwaitingQuestBurst>| {
+            if let Some((quest_id, at_ms, count)) = closed {
+                awaiting.push(AwaitingQuestBurst {
+                    quest_id,
+                    at_ms,
+                    count,
+                    last_ms,
+                    ordinal_base: 0,
+                    announced: false,
+                    initial: is_initial_load,
+                });
+            }
+        };
         for line in lines {
+            let line_ms = crate::quest_lines::line_time_ms(line);
+            if let Some(current) = line_ms {
+                batch_last_ms = Some(current);
+                // Rafale sans fin de combat dans le délai : hors combat.
+                awaiting.retain(|burst| match burst.last_ms {
+                    Some(last) if current - last > FIGHT_END_WINDOW_MS => {
+                        resolved.push(ResolvedQuestBurst {
+                            burst: burst.clone(),
+                            fight: None,
+                            played: Vec::new(),
+                        });
+                        false
+                    }
+                    _ => true,
+                });
+            }
             if let Some(achievement) = crate::quest_lines::parse_line(line) {
                 last_quest = Some(achievement.quest_id);
-                closed.extend(self.quest_collector.push(achievement, now_ms));
+                let this_ms = achievement.line_ms;
+                let closed = self.quest_collector.push(achievement, now_ms);
+                close(closed, open_last_ms, &mut awaiting);
+                open_last_ms = this_ms;
             } else if crate::quest_lines::is_quest_success_message(line) {
                 announced.extend(last_quest);
+            } else if let Some((fight_id, end_ms)) = crate::quest_lines::parse_fight_end(line) {
+                // La rafale ouverte se clôt ici : la même quête rendue juste après par l'autre
+                // instance forme une autre rafale.
+                close(self.quest_collector.flush(), open_last_ms, &mut awaiting);
+                open_last_ms = None;
+                let mut team = self.fight_characters.remove(&fight_id).unwrap_or_default();
+                let mut kept = Vec::new();
+                for mut burst in awaiting.drain(..) {
+                    let follows = matches!(
+                        (burst.last_ms, end_ms),
+                        (Some(last), Some(end)) if (0..=FIGHT_END_WINDOW_MS).contains(&(end - last))
+                    );
+                    if !follows {
+                        kept.push(burst);
+                        continue;
+                    }
+                    // Deux équipes qui rendent la même quête au même instant peuvent ne former
+                    // qu'une rafale : ce combat n'en prend que sa part, le reste attend sa fin.
+                    if !team.is_empty() && (burst.count as usize) > team.len() {
+                        let mut rest = burst.clone();
+                        rest.count -= team.len() as u32;
+                        rest.ordinal_base += team.len() as u32;
+                        kept.push(rest);
+                        burst.count = team.len() as u32;
+                    }
+                    resolved.push(ResolvedQuestBurst {
+                        burst,
+                        fight: Some(fight_id),
+                        played: std::mem::take(&mut team),
+                    });
+                }
+                awaiting = kept;
             }
         }
-        closed.extend(self.quest_collector.flush());
+        close(self.quest_collector.flush(), open_last_ms, &mut awaiting);
+        // Fin de lot : une rafale récente peut voir sa fin de combat au lot suivant.
+        for mut burst in awaiting {
+            let recent = matches!(
+                (burst.last_ms, batch_last_ms),
+                (Some(last), Some(end)) if end - last <= FIGHT_END_WINDOW_MS
+            );
+            // Aucun combat en cours : aucune fin de combat ne peut la rattacher.
+            if !is_initial_load && recent && !self.fight_characters.is_empty() {
+                // Une quête annoncée par le chat dans ce lot le reste au lot suivant.
+                burst.announced |= announced.contains(&burst.quest_id);
+                self.quest_carry.push(burst);
+            } else {
+                resolved.push(ResolvedQuestBurst {
+                    burst,
+                    fight: None,
+                    played: Vec::new(),
+                });
+            }
+        }
+        if !self.quest_carry.is_empty() {
+            self.quest_carry_since = now_ms;
+        }
+        self.finalize_quest_bursts(resolved, &announced);
+    }
+
+    /// Publie les rafales rattachées : historique et `pending_quest_bursts`.
+    fn finalize_quest_bursts(
+        &mut self,
+        resolved: Vec<ResolvedQuestBurst>,
+        announced: &std::collections::HashSet<i64>,
+    ) {
         let index = crate::quests::QuestIndex::embedded();
-        for (quest_id, at_ms, count) in closed {
+        for ResolvedQuestBurst {
+            burst,
+            fight,
+            played,
+        } in resolved
+        {
+            let quest_id = burst.quest_id;
+            let count = burst.count;
             // Succès caché ou interne (ex. 3713, débloqué en quittant un donjon) : absent du
             // référentiel et sans message « Vous avez réussi la quête » — ce n'est pas une quête.
-            if index.get(quest_id).is_none() && !announced.contains(&quest_id) {
+            if index.get(quest_id).is_none() && !burst.announced && !announced.contains(&quest_id) {
                 continue;
             }
-            let played = self.played_characters.clone();
-            // Autant de personnages joués que de lignes : ce sont eux. Sinon l'historique garde
-            // la réussite sans nom ; l'interface la complète si le joueur tranche.
-            let names: Vec<Option<String>> = if played.len() == count as usize {
+            // Autant de personnages dans le combat que de lignes : ce sont eux. Sinon
+            // l'historique garde la réussite sans nom ; l'interface la complète si le joueur
+            // tranche.
+            let names: Vec<Option<String>> = if fight.is_some() && played.len() == count as usize {
                 played.iter().cloned().map(Some).collect()
             } else {
                 vec![None; count as usize]
@@ -3053,18 +3217,19 @@ impl Engine {
             for (ordinal, character) in names.into_iter().enumerate() {
                 self.pending_sync_events.push(crate::history::quest_event(
                     quest_id,
-                    at_ms,
-                    ordinal as u32,
+                    burst.at_ms,
+                    burst.ordinal_base + ordinal as u32,
                     character,
                 ));
             }
             self.pending_quest_bursts
                 .push(crate::quest_lines::QuestBurst {
                     quest_id,
-                    at_ms,
+                    at_ms: burst.at_ms,
                     count,
+                    fight,
                     played,
-                    initial: is_initial_load,
+                    initial: burst.initial,
                 });
         }
     }
