@@ -33,7 +33,7 @@ pub fn parse_line(line: &str) -> Option<AchievementLine> {
     let rest = &line[start..];
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     let quest_id = digits.parse().ok()?;
-    let line_ms = line.split_whitespace().nth(1).and_then(time_of_day_ms);
+    let line_ms = line_time_ms(line);
     let server_ms = rest
         .split_once(" on ")
         .and_then(|(_, date)| parse_server_date(date));
@@ -42,6 +42,30 @@ pub fn parse_line(line: &str) -> Option<AchievementLine> {
         line_ms,
         server_ms,
     })
+}
+
+/// Écart maximal entre la dernière ligne d'une rafale et la fin du combat qui la rend : le jeu
+/// écrit les réussites quelques millisecondes avant `[FIGHT] End fight with id …`, mais parfois
+/// bien plus tard : 1 367 ms relevées le 2026-12-01 (combat 1632070267, quête 3874), la réussite
+/// restait alors « hors combat » et allait à un autre personnage connecté.
+pub const FIGHT_END_WINDOW_MS: i64 = 3_000;
+
+const FIGHT_END_MARKER: &str = "[FIGHT] End fight with id ";
+
+/// Reconnaît la ligne de fin de combat : `(fight_id, heure de la ligne dans la journée)`.
+pub fn parse_fight_end(line: &str) -> Option<(i64, Option<i64>)> {
+    let start = line.find(FIGHT_END_MARKER)? + FIGHT_END_MARKER.len();
+    let digits: String = line[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let fight_id = digits.parse().ok()?;
+    Some((fight_id, line_time_ms(line)))
+}
+
+/// Heure d'une ligne brute dans la journée (ms).
+pub fn line_time_ms(line: &str) -> Option<i64> {
+    line.split_whitespace().nth(1).and_then(time_of_day_ms)
 }
 
 /// Message de chat qui suit la ligne de réussite d'une vraie quête — absent pour un succès
@@ -94,8 +118,11 @@ pub struct QuestBurst {
     pub at_ms: i64,
     /// Nombre de lignes : de personnages qui ont réussi.
     pub count: u32,
-    /// Les personnages du roster vus dans le dernier combat (titulaire et héros), au moment de
-    /// la rafale.
+    /// Le combat dont la fin a suivi la rafale (ligne `[FIGHT] End fight` à moins de
+    /// [`FIGHT_END_WINDOW_MS`]) ; `None` pour une réussite hors combat (PNJ…).
+    pub fight: Option<i64>,
+    /// Les personnages du roster de CE combat (titulaire et héros) — vide hors combat : seuls
+    /// les personnages connectés sont alors candidats, l'interface les connaît.
     pub played: Vec<String>,
     /// Lue pendant le rattrapage initial du fichier : déjà vécue, le joueur n'a pas à trancher.
     pub initial: bool,
@@ -209,5 +236,16 @@ mod tests {
         };
         assert_eq!(collector.push(first, 0), None);
         assert!(collector.push(later, 0).is_some());
+    }
+
+    #[test]
+    fn lit_la_fin_d_un_combat() {
+        let line =
+            " INFO 22:45:02,030 [AWT-EventQueue-0] (aWF:91) - [FIGHT] End fight with id 1552060583";
+        assert_eq!(
+            parse_fight_end(line),
+            Some((1552060583, Some(((22 * 60 + 45) * 60 + 2) * 1000 + 30)))
+        );
+        assert!(parse_fight_end(" INFO 22:45:02,030 [x] (y) - CREATION DU COMBAT").is_none());
     }
 }

@@ -251,19 +251,18 @@ pub enum Attribution {
     Ask { count: u32, candidates: Vec<String> },
 }
 
-/// Croise une rafale avec les personnages joués.
+/// Croise une rafale avec ses candidats.
 ///
-/// - `played` : les personnages du compte en cours vus en jeu (titulaire et héros) ;
-/// - `account` : tous les personnages du compte en cours, pour le choix quand les joués ne
-///   suffisent pas ;
+/// - `candidates` : les personnages du combat qui l'a déclenchée (titulaire et héros), ou, hors
+///   combat, les personnages connectés — jamais le reste du compte : un personnage absent n'a
+///   pas pu rendre la quête ;
 /// - `has_quest` : le personnage a-t-il déjà la quête dans la période en cours.
 pub fn attribute(
     count: u32,
-    played: &[String],
-    account: &[String],
+    candidates: &[String],
     has_quest: impl Fn(&str) -> bool,
 ) -> Attribution {
-    let candidates: Vec<String> = played
+    let candidates: Vec<String> = candidates
         .iter()
         .filter(|name| !has_quest(name))
         .cloned()
@@ -271,23 +270,7 @@ pub fn attribute(
     if count > 0 && candidates.len() == count as usize {
         return Attribution::Validate(candidates);
     }
-    if candidates.len() > count as usize {
-        return Attribution::Ask { count, candidates };
-    }
-    // Trop peu de joués connus : on propose tout le compte, les joués en tête.
-    let mut wider = candidates;
-    for name in account {
-        if !has_quest(name) && !wider.contains(name) {
-            wider.push(name.clone());
-        }
-    }
-    if wider.len() == count as usize {
-        return Attribution::Validate(wider);
-    }
-    Attribution::Ask {
-        count,
-        candidates: wider,
-    }
+    Attribution::Ask { count, candidates }
 }
 
 #[cfg(test)]
@@ -369,14 +352,13 @@ mod tests {
     #[test]
     fn autant_de_candidats_que_de_lignes_valide_d_office() {
         let played = names(&["Machina", "Draco", "Zoroark"]);
-        let account = names(&["Machina", "Draco", "Zoroark", "Lux"]);
         assert_eq!(
-            attribute(3, &played, &account, |_| false),
+            attribute(3, &played, |_| false),
             Attribution::Validate(played.clone())
         );
         // Zoroark l'avait déjà : 2 lignes, 2 candidats.
         assert_eq!(
-            attribute(2, &played, &account, |name| name == "Zoroark"),
+            attribute(2, &played, |name| name == "Zoroark"),
             Attribution::Validate(names(&["Machina", "Draco"]))
         );
     }
@@ -385,7 +367,7 @@ mod tests {
     fn trop_de_candidats_demande_au_joueur() {
         let played = names(&["Machina", "Draco", "Zoroark"]);
         assert_eq!(
-            attribute(2, &played, &played, |_| false),
+            attribute(2, &played, |_| false),
             Attribution::Ask {
                 count: 2,
                 candidates: played.clone()
@@ -394,17 +376,21 @@ mod tests {
     }
 
     #[test]
-    fn sans_joues_connus_on_propose_le_compte() {
-        let account = names(&["Oumbra", "Lux"]);
+    fn jamais_un_personnage_hors_des_candidats() {
+        // Un seul candidat restant pour deux lignes : on demande, sans élargir au compte.
+        let played = names(&["Oumbra", "Lux"]);
         assert_eq!(
-            attribute(1, &[], &account, |name| name == "Lux"),
-            Attribution::Validate(names(&["Oumbra"]))
+            attribute(2, &played, |name| name == "Lux"),
+            Attribution::Ask {
+                count: 2,
+                candidates: names(&["Oumbra"])
+            }
         );
         assert_eq!(
-            attribute(1, &[], &account, |_| false),
+            attribute(1, &[], |_| false),
             Attribution::Ask {
                 count: 1,
-                candidates: account.clone()
+                candidates: Vec::new()
             }
         );
     }
