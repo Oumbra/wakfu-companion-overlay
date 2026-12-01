@@ -167,7 +167,7 @@ fn une_reussite_sans_fin_de_combat_est_hors_combat() {
         reussite("22:45:02,017"),
         jeu("22:45:02,018", "Vous avez réussi la quête Inooni."),
         // Aucune fin de combat dans la seconde : PNJ.
-        jeu("22:45:05,000", "Zoroark Shiny lance le sort Fourberie"),
+        jeu("22:45:06,000", "Zoroark Shiny lance le sort Fourberie"),
     ]);
     assert_eq!(
         resume(&lot(&mut engine, lignes)),
@@ -197,5 +197,30 @@ fn une_rafale_commune_est_partagee_entre_les_deux_combats() {
             ),
             (Some(COMBAT_B), 2, noms(&["Machina Destructiva", "Lumen"])),
         ]
+    );
+}
+
+/// Cas réel du 2026-12-01 (combat 1632070267, quête 3874) : un seul personnage avait encore la
+/// quête, et le `End fight` est arrivé 1 367 ms après la réussite. La rafale doit rester celle du
+/// combat, pas devenir une réussite « hors combat » proposée aux autres personnages connectés.
+#[test]
+fn une_fin_de_combat_tardive_garde_la_rafale_du_combat() {
+    let mut engine = engine("tardive");
+    let mut lignes = deux_combats();
+    lignes.extend([
+        reussite("22:45:02,292"),
+        jeu(
+            "22:45:02,292",
+            "Vous avez réussi la quête Récupération de larmes.",
+        ),
+        fin("22:45:03,659", COMBAT_A),
+    ]);
+    assert_eq!(
+        resume(&lot(&mut engine, lignes)),
+        vec![(
+            Some(COMBAT_A),
+            1,
+            noms(&["Zoroark Shiny", "Draco Flammans"])
+        )]
     );
 }

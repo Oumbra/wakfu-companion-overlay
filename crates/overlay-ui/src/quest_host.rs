@@ -171,6 +171,8 @@ impl QuestHost {
                 tracing::info!(
                     quest = burst.quest_id,
                     count = burst.count,
+                    fight = ?burst.fight,
+                    personnages = ?names,
                     "[quêtes] réussite attribuée d'office"
                 );
                 let events = names
@@ -190,7 +192,8 @@ impl QuestHost {
                 tracing::info!(
                     quest = burst.quest_id,
                     count,
-                    candidates = candidates.len(),
+                    fight = ?burst.fight,
+                    candidates = ?candidates,
                     "[quêtes] réussite à attribuer par le joueur"
                 );
                 quest.pending.push(PendingSuccess {

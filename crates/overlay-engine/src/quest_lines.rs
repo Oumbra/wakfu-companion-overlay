@@ -45,8 +45,10 @@ pub fn parse_line(line: &str) -> Option<AchievementLine> {
 }
 
 /// Écart maximal entre la dernière ligne d'une rafale et la fin du combat qui la rend : le jeu
-/// écrit les réussites quelques millisecondes avant `[FIGHT] End fight with id …`.
-pub const FIGHT_END_WINDOW_MS: i64 = 1_000;
+/// écrit les réussites quelques millisecondes avant `[FIGHT] End fight with id …`, mais parfois
+/// bien plus tard : 1 367 ms relevées le 2026-12-01 (combat 1632070267, quête 3874), la réussite
+/// restait alors « hors combat » et allait à un autre personnage connecté.
+pub const FIGHT_END_WINDOW_MS: i64 = 3_000;
 
 const FIGHT_END_MARKER: &str = "[FIGHT] End fight with id ";
 

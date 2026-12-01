@@ -2536,8 +2536,8 @@ pub struct Engine {
 }
 
 /// Délai (horloge murale) au-delà duquel une rafale en attente d'un `End fight` est résolue hors
-/// combat — voir `Engine::flush_quest_carry`.
-pub const QUEST_CARRY_MS: i64 = 1_500;
+/// combat — voir `Engine::flush_quest_carry`. Supérieur à `FIGHT_END_WINDOW_MS`.
+pub const QUEST_CARRY_MS: i64 = 4_000;
 
 /// Une rafale de réussites close, pas encore rattachée à un combat (voir `collect_quest_lines`).
 #[derive(Debug, Clone)]
