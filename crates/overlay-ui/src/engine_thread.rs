@@ -1003,6 +1003,15 @@ pub fn spawn_engine_thread(
                                 let _ = proxy.send_event(UserEvent::NewSnapshot);
                                 tracing::info!("[rafraîchissement] panneau de combat resynchronisé");
                             }
+                            // Une réussite de quête restée sans `End fight` : hors combat.
+                            engine.flush_quest_carry();
+                            let sync_events = engine.drain_sync_events();
+                            if !sync_events.is_empty() {
+                                let _ = history_tx.send(sync_events);
+                            }
+                            for burst in engine.drain_quest_bursts() {
+                                let _ = quests_tx.send(burst);
+                            }
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break, // watcher arrêté (process en fin de vie)

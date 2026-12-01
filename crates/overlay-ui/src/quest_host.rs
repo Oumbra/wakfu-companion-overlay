@@ -132,17 +132,20 @@ impl QuestHost {
         if quest.pending.iter().any(|p| p.at == burst.at_ms) {
             return Vec::new();
         }
+        // Candidats : l'équipe du combat qui a déclenché la rafale — deux instances du jeu ont
+        // chacune leur combat. Hors combat (PNJ) : les seuls personnages connectés.
+        let source: &[String] = if burst.fight.is_some() {
+            &burst.played
+        } else {
+            window_characters
+        };
         let mut played: Vec<String> = Vec::new();
-        for name in burst.played.iter().chain(window_characters) {
+        for name in source {
             let canonical = canonical_name(roster, name).unwrap_or_else(|| name.clone());
             if !played.contains(&canonical) {
                 played.push(canonical);
             }
         }
-        let account = played
-            .first()
-            .map(|name| account_of(roster, name))
-            .unwrap_or_default();
         let already = |name: &str| {
             quest
                 .validated
@@ -159,7 +162,7 @@ impl QuestHost {
         {
             return Vec::new();
         }
-        let decision = attribute(burst.count, &played, &account, already);
+        let decision = attribute(burst.count, &played, already);
         match decision {
             Attribution::Validate(names) => {
                 for name in &names {
@@ -486,13 +489,6 @@ fn account_characters(roster: Option<&Roster>, name: &str) -> Vec<(String, Strin
         .unwrap_or_default()
 }
 
-fn account_of(roster: Option<&Roster>, name: &str) -> Vec<String> {
-    account_characters(roster, name)
-        .into_iter()
-        .map(|c| c.0)
-        .collect()
-}
-
 /// Tous les personnages déclarés, tous comptes confondus.
 pub fn all_characters(roster: Option<&Roster>) -> Vec<(String, String, Gender)> {
     roster
@@ -532,6 +528,7 @@ mod tests {
             quest_id: 3874,
             at_ms: overlay_engine::log_time::now_ms(),
             count,
+            fight: Some(1),
             played: played.iter().map(|s| s.to_string()).collect(),
             initial,
         }
