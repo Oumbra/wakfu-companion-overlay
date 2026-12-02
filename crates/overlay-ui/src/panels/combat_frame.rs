@@ -216,29 +216,39 @@ pub(crate) fn largest_frame_geometry() -> LargestFrameGeometry {
 }
 
 pub struct CombatFrame {
-    textures: [egui::TextureHandle; MAX_FRAME_SLOTS],
+    ctx: egui::Context,
+    textures: std::sync::OnceLock<[egui::TextureHandle; MAX_FRAME_SLOTS]>,
 }
 
 impl CombatFrame {
-    /// Décode et charge les 6 templates embarqués — appelé une seule fois (voir
-    /// `crate::portraits::PortraitAtlas::load`, même logique).
+    /// Prépare les 6 templates sans les décoder : chargés au premier cadre peint, donc par la
+    /// seule fenêtre Combat (voir `crate::portraits::PortraitAtlas::load`, même logique et même
+    /// raison mémoire).
     pub fn load(ctx: &egui::Context) -> Self {
-        let textures = std::array::from_fn(|i| {
-            let decoded = image::load_from_memory(TEMPLATES[i].bytes)
-                .expect("template de cadre combat embarqué invalide — asset corrompu au build")
-                .to_rgba8();
-            let (width, height) = decoded.dimensions();
-            let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                decoded.as_raw(),
-            );
-            ctx.load_texture(
-                format!("combat-frame-{}", i + 1),
-                color_image,
-                egui::TextureOptions::LINEAR,
-            )
-        });
-        Self { textures }
+        Self {
+            ctx: ctx.clone(),
+            textures: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn textures(&self) -> &[egui::TextureHandle; MAX_FRAME_SLOTS] {
+        self.textures.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let decoded = image::load_from_memory(TEMPLATES[i].bytes)
+                    .expect("template de cadre combat embarqué invalide — asset corrompu au build")
+                    .to_rgba8();
+                let (width, height) = decoded.dimensions();
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width as usize, height as usize],
+                    decoded.as_raw(),
+                );
+                self.ctx.load_texture(
+                    format!("combat-frame-{}", i + 1),
+                    color_image,
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+        })
     }
 
     /// Texture du plus grand gabarit (`template_6`) — réutilisée TELLE QUELLE par
@@ -246,7 +256,7 @@ impl CombatFrame {
     /// au-delà de `MAX_FRAME_SLOTS`, sans recharger de texture séparée. Voir `LargestFrameGeometry`
     /// pour la géométrie assortie.
     pub(crate) fn largest_texture(&self) -> &egui::TextureHandle {
-        &self.textures[MAX_FRAME_SLOTS - 1]
+        &self.textures()[MAX_FRAME_SLOTS - 1]
     }
 
     /// Dessine le cadre + les portraits pour `fighters` (longueur 1..=`MAX_FRAME_SLOTS` — panique
@@ -290,7 +300,7 @@ impl CombatFrame {
         debug_assert!(!fighters.is_empty() && fighters.len() <= MAX_FRAME_SLOTS);
         let n = fighters.len().clamp(1, MAX_FRAME_SLOTS);
         let template = &TEMPLATES[n - 1];
-        let texture = &self.textures[n - 1];
+        let texture = &self.textures()[n - 1];
 
         // `FRAME_WIDTH` fixe, PAS `ui.available_width()` (contrairement à l'ancienne version) :
         // ce cadre partage désormais sa ligne avec une colonne de barres indépendante peinte par

@@ -596,11 +596,13 @@ fn gallery(ui: &mut egui::Ui) {
         // de la texture à l'échelle 1 (uv 0..0,5), pas la texture entière comprimée : ce sont ses
         // hachures qu'on doit voir au travers du voile, à leur taille.
         let (rect, _) = ui.allocate_exact_size(Vec2::new(360.0, 56.0), egui::Sense::hover());
-        egui::Image::new(design::DesignSystem::get(ui.ctx()).texture(DsTexture::ModalHeader))
-            .uv(egui::Rect::from_min_max(
+        let header = design::DesignSystem::get(ui.ctx()).texture(DsTexture::ModalHeader);
+        header
+            .image()
+            .uv(header.uv_of(egui::Rect::from_min_max(
                 egui::pos2(0.0, 0.0),
                 egui::pos2(0.5, 1.0),
-            ))
+            )))
             .paint_at(ui, rect);
         for (i, (state, name)) in [
             (IconButtonState::Idle, "repos"),
@@ -790,9 +792,7 @@ fn gallery(ui: &mut egui::Ui) {
         use overlay_ui::design::PortraitShape;
         // Un glyphe du manifeste tient lieu de portrait : la galerie n'a ni atlas de classes ni
         // catalogue distant. Ce qu'on vérifie ici est la FORME, le grisé et le pourcentage.
-        let faux = egui::load::SizedTexture::from_handle(
-            design::DesignSystem::get(ui.ctx()).icon(DsIcon::Characters),
-        );
+        let faux = design::DesignSystem::standalone_icon(ui.ctx(), DsIcon::Characters);
         ui.horizontal(|ui| {
             for (shape, dimmed, percent, nom) in [
                 (PortraitShape::Square, false, None, "carré"),
@@ -873,9 +873,7 @@ fn gallery(ui: &mut egui::Ui) {
         use overlay_ui::design::{ItemRarity, SlotCount, SlotFrame};
         // Une icône factice : la galerie n'a pas de catalogue distant. Le glyphe du manifeste tient
         // ce rôle — ce qu'on vérifie ici est le CADRE et son ordre, pas l'icône.
-        let faux_icone = egui::load::SizedTexture::from_handle(
-            design::DesignSystem::get(ui.ctx()).icon(DsIcon::Kamas),
-        );
+        let faux_icone = design::DesignSystem::standalone_icon(ui.ctx(), DsIcon::Kamas);
         ui.horizontal_wrapped(|ui| {
             for (rarity, nom) in [
                 (ItemRarity::Common, "Common"),

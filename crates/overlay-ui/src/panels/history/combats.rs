@@ -833,6 +833,8 @@ fn paint_status(painter: &egui::Painter, rect: Rect, status: Status) {
 /// Victoire / défaite (`.fight-badge.won`, `.lost`).
 const WON: Color32 = items::GAIN;
 const LOST: Color32 = items::LOSS;
+/// Abandon déduit (`overlay_history::read::FightRow::abandoned`) : ni gain ni perte, gris neutre.
+const ABANDONED: Color32 = Color32::from_rgb(0x9A, 0x9A, 0x9A);
 const DETAIL_FILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 70);
 const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 const ALLY_BAR: Color32 = Color32::from_rgb(0x3E, 0x9B, 0xD6);
@@ -1259,7 +1261,18 @@ fn fight_summary(
     textures: &mut RemoteIconTextures,
 ) -> bool {
     let face = illustration(fight, ctx.catalog, ctx.dungeons);
-    let icon = face.and_then(|p| ctx.catalog.find_monster_icon(&p.name, p.monster_id));
+    // Un combat de donjon hors run (Super-Vilains : chaque combat est un donjon entier) porte
+    // l'illustration du donjon, comme l'en-tête d'un run ; sinon le visage de son ennemi.
+    let dungeon_picture = if in_run {
+        None
+    } else {
+        fight
+            .dungeon_id
+            .and_then(|id| ctx.dungeons.find_by_id(id))
+            .and_then(|d| d.picture.clone())
+    };
+    let icon = dungeon_picture
+        .or_else(|| face.and_then(|p| ctx.catalog.find_monster_icon(&p.name, p.monster_id)));
     // Le combat de boss d'un run déplié ne porte pas le badge : l'en-tête du run l'a déjà.
     let stone = if in_run && fight.dungeon_id.is_some() {
         None
@@ -1284,7 +1297,9 @@ fn fight_summary(
         textures,
     );
     let painter = ui.painter_at(rect);
-    let (label, color) = if fight.won {
+    let (label, color) = if fight.abandoned {
+        ("Abandon", ABANDONED)
+    } else if fight.won {
         ("Victoire", WON)
     } else {
         ("Défaite", LOST)
@@ -1431,7 +1446,7 @@ fn fight_detail(
         combat_columns(ui, width, inner_width, fight, detail, ctx, textures);
         ui.add_space(SECTION_GAP);
     }
-    if fight.won {
+    if fight.won && !fight.abandoned {
         loot_section(ui, width, inner_width, fight, detail, ctx, textures);
     }
     xp_section(ui, width, fight, detail, ctx);
@@ -2598,6 +2613,7 @@ mod tests {
             started_at: at,
             duration_ms: Some(65_400),
             won: true,
+            abandoned: false,
             turns: 3,
             xp_gained: 0,
             kamas_gained: None,

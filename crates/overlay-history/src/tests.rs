@@ -524,3 +524,83 @@ fn un_donjon_ajoute_apres_coup_rattache_les_combats_anciens() {
     );
     assert_eq!(fight_row(&store, "plus-tard").0, None);
 }
+
+/// Hammamamoule (2026-12-02) : un combat de boss rangé dans un autre donjon par une version
+/// antérieure est détaché puis rattaché au donjon que révèle le référentiel corrigé, avec sa salle.
+#[test]
+fn un_boss_mal_range_est_reclasse_au_demarrage() {
+    let mut store = store();
+    record(
+        &mut store,
+        &[
+            fight("salle", 0, &[("Bouftou", 1)]),
+            fight("boss", 5, &[("Bouftou Royal", 2)]),
+        ],
+    );
+    // L'état laissé par l'ancienne version : le boss dans un autre donjon, la salle orpheline.
+    let conn = store.connection();
+    conn.execute(
+        "UPDATE fights SET dungeon_id = 170, dungeon_run_key = 'boss', fight_type = 'BREACH'
+         WHERE signature = 'boss'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE fights SET dungeon_id = NULL, dungeon_run_key = NULL WHERE signature = 'salle'",
+        [],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM meta WHERE key = ?1", [DUNGEON_BACKFILL_KEY])
+        .unwrap();
+
+    let (catalog, dungeons) = (catalog(), dungeons());
+    let referentiels = Referentiels {
+        catalog: &catalog,
+        dungeons: &dungeons,
+    };
+    assert!(store.backfill_dungeons(referentiels).unwrap() > 0);
+    for signature in ["salle", "boss"] {
+        let (dungeon, key, _) = fight_row(&store, signature);
+        assert_eq!(dungeon, Some(100), "{signature}");
+        assert_eq!(key.as_deref(), Some("boss"), "{signature}");
+    }
+    assert_eq!(
+        fight_row(&store, "boss").2.as_deref(),
+        Some("DUNGEON_THREE_ROOMS")
+    );
+    // Une fois par version du référentiel : le second appel ne relit rien.
+    assert_eq!(store.backfill_dungeons(referentiels).unwrap(), 0);
+}
+
+/// Combat de 13 s des Super-Vilains (2026-12-02) : gagné selon le log, mais sans dégât, sans gain
+/// ni butin. C'est un abandon : ni victoire ni défaite dans les totaux.
+#[test]
+fn un_combat_sans_rien_en_moins_d_une_minute_est_un_abandon() {
+    let mut abandon = fight("abandon", 0, &[("Bouftou", 1)]);
+    let HistoryPayload::Fight(payload) = &mut abandon.payload else {
+        unreachable!()
+    };
+    payload.duration_ms = Some(13_000);
+    payload.total_damage = 0;
+    payload.xp_gained = 0;
+    payload.kamas_gained = None;
+    payload.loot.clear();
+    for participant in &mut payload.participants {
+        participant.damage = 0;
+        participant.xp_gained = 0;
+    }
+    let mut store = store();
+    record(
+        &mut store,
+        &[abandon, fight("victoire", 5, &[("Bouftou", 1)])],
+    );
+
+    // L'abandon commence à la minute 0, la victoire à la minute 5.
+    let mut rows = store.fights().unwrap();
+    rows.sort_by_key(|row| row.started_at);
+    let flags: Vec<bool> = rows.iter().map(|row| row.abandoned).collect();
+    assert_eq!(flags, [true, false]);
+
+    let stats = store.period_stats(0, i64::MAX, &catalog()).unwrap();
+    assert_eq!((stats.combats.won, stats.combats.lost), (1, 0));
+}

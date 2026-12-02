@@ -1599,6 +1599,26 @@ impl App {
             match copy {
                 Ok(path) => {
                     test.log(format!("base copiée : {}", path.display()));
+                    // Comme l'overlay à son démarrage (`spawn_history_thread`) : la copie est
+                    // reclassée d'après le référentiel livré, pour que l'essai montre ce que
+                    // l'utilisateur verra.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while self.catalog.load().is_empty() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let backfill =
+                        overlay_history::HistoryStore::open(&path).and_then(|mut store| {
+                            store.backfill_dungeons(overlay_history::Referentiels {
+                                catalog: &self.catalog.load(),
+                                dungeons: &self.dungeons.load(),
+                            })
+                        });
+                    match backfill {
+                        Ok(count) => test.log(format!("donjons reclassés : {count} combats")),
+                        Err(err) => {
+                            test.fail(format!("reclassement des donjons impossible : {err}"))
+                        }
+                    }
                     self.history = Some(panels::history::HistoryHost::open_path(
                         tab,
                         Ok(path),
@@ -4477,7 +4497,7 @@ impl App {
         commit: options_modal::OptionsCommit,
     ) {
         let candidate = PathBuf::from(commit.path.trim());
-        match discovery::validate_log_path(&candidate) {
+        match options_modal::check_committed_log_path(&candidate, &self.log_path) {
             Ok(()) => {
                 // **Le moteur n'est rechargé que si le chemin a CHANGÉ.** Jusqu'au 2026-09-12,
                 // « Valider » renvoyait `ChangeLogPath` à chaque clic, chemin identique compris :
@@ -4748,7 +4768,7 @@ impl App {
                 tracing::info!("[options] chemin refusé : {}", err.message());
                 if let Some(overlay) = self.windows.get_mut(&options_window_id) {
                     if let Some(state) = &mut overlay.options_state {
-                        state.error = Some(err.message().to_string());
+                        options_modal::reject_log_path(state, err.message());
                     }
                     overlay.next_redraw_at = Some(std::time::Instant::now());
                 }
@@ -6174,6 +6194,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // **Les suivis qui viennent d'aboutir**, avant tout le reste du tick : leur retrait ne
         // dépend ni d'une fenêtre visible ni d'un rendu (voir `tick_watchlist_completions`).
+        // **Mode veille** : plus aucune fenêtre (aucun jeu ouvert, Carte fermée), le GPU partagé
+        // et l'atlas sont rendus au système — voir `overlay_ui::frame::release_shared_gpu`.
+        if self.windows.is_empty() && overlay_ui::frame::release_shared_gpu() {
+            tracing::info!("[veille] plus aucune fenêtre — GPU partagé libéré.");
+        }
         self.tick_watchlist_completions();
         self.tick_watchlist_definitions();
         self.tick_quests();
@@ -6395,6 +6420,18 @@ fn launch_history_process(source: &str) {
 async fn init_gpu(window: Arc<Window>) -> GpuState {
     // Voir spikes/s1-window-windows/README.md pour le détail complet de ce qui suit — bugs
     // wgpu-hal corrigés par le patch vendored, choix d'alpha prémultiplié, etc.
+    //
+    // Instance, adaptateur, device et queue : UN seul jeu pour tout le processus (voir la doc de
+    // `overlay_ui::frame::GpuShared` — un device DX12 par fenêtre menait l'overlay à ~1 Go).
+    // La première fenêtre les crée ; les suivantes ne créent que leur surface.
+    if let Some(shared) = overlay_ui::frame::shared_gpu() {
+        let surface = shared
+            .instance
+            .create_surface(Arc::clone(&window))
+            .expect("création de la surface (DirectComposition visual)");
+        return finish_gpu(window, &shared, surface);
+    }
+
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         backend_options: wgpu::BackendOptions {
@@ -6443,6 +6480,28 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
         .await
         .expect("création du device");
 
+    let shared = overlay_ui::frame::set_shared_gpu(overlay_ui::frame::GpuShared {
+        instance,
+        adapter,
+        device,
+        queue,
+    });
+    finish_gpu(window, &shared, surface)
+}
+
+/// Partie propre à chaque fenêtre d'`init_gpu` : configure sa surface sur le device partagé et
+/// crée son contexte egui et son renderer.
+fn finish_gpu(
+    window: Arc<Window>,
+    shared: &overlay_ui::frame::GpuShared,
+    surface: wgpu::Surface<'static>,
+) -> GpuState {
+    let overlay_ui::frame::GpuShared {
+        instance,
+        adapter,
+        device,
+        queue,
+    } = shared.clone();
     let size = window.inner_size();
     // Même clamp défensif qu'à la reconfiguration (voir `reconfigure_surface` côté
     // Windows, `WindowEvent::Resized` côté Linux) : une erreur wgpu est FATALE par défaut,
@@ -6483,8 +6542,16 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
         None,
         None,
     );
-    let egui_renderer =
+    let mut egui_renderer =
         egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+    // Atlas du design system : UNE texture GPU pour tout le processus, enregistrée ici par
+    // chaque fenêtre (voir `frame::design_atlas_view`).
+    let atlas = egui_renderer.register_native_texture(
+        &device,
+        &overlay_ui::frame::design_atlas_view(shared),
+        wgpu::FilterMode::Linear,
+    );
+    overlay_ui::design::DesignSystem::install(&egui_ctx, atlas);
 
     GpuState {
         instance,

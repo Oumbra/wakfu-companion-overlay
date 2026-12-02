@@ -16,9 +16,9 @@
 //! summon_names`. Volontairement PAS un héritage complet du camp de l'invocateur (le web
 //! lui-même n'affiche jamais l'invocation comme une ligne à part, avec sa propre classe/icône —
 //! seul le filtrage compte ici) : ce serait aller au-delà de ce que `StatsStoreService` fait
-//! réellement, contraire à la raison d'être du choix QuickJS (§2 du plan). `summoned_by`
-//! lui-même reste résolu par le TS vendu (`log-parser.ts::parseFighterJoin`), protégé côté hôte
-//! par `hostIsKnownMonsterName` (voir `quickjs_engine.rs`) contre un vrai monstre qui se révèle
+//! réellement, contraire à la parité avec le site (§2 du plan). `summoned_by`
+//! lui-même reste résolu par le parseur (`log_parser.rs::parse_fighter_join`), protégé
+//! par le garde-fou « monstre connu » (voir `parser_engine.rs`) contre un vrai monstre qui se révèle
 //! (mimique, brèche) — jamais avalé à tort par le repli "invocation sans annonce" du parser.
 //!
 //! **Combats multiples simultanés** (2026-09-01, retour utilisateur multi-compte en test réel) :
@@ -170,7 +170,7 @@ pub struct FighterDamage {
     pub total_heal: i64,
     /// Armure DONNÉE par ce combattant (jamais l'armure qu'il reçoit d'un tiers, ni une perte
     /// d'armure : le parser vendu n'émet `LogEntry::Armor` que pour un gain, voir `ARMOR_RE` dans
-    /// `engine-js/src/log-parser.ts`) — pendant exact de `total_heal`, alimenté de la même façon,
+    /// `log_parser.rs`) — pendant exact de `total_heal`, alimenté de la même façon,
     /// pour les DEUX camps (un ennemi qui se blinde compte comme un allié qui blinde son groupe).
     /// `#[serde(default)]` : un fichier `fight-*.json` persisté avant ce champ reste chargeable,
     /// à `0` (même raison que `xp_gained` ci-dessous).
@@ -1277,7 +1277,7 @@ impl SessionState {
                 }
             }
             // Armure DONNÉE (jamais une perte : le parser vendu filtre le signe `-`, voir
-            // `ARMOR_RE` dans `engine-js/src/log-parser.ts`), pour les DEUX camps — même chemin
+            // `ARMOR_RE` dans `log_parser.rs`), pour les DEUX camps — même chemin
             // d'attribution que les dégâts et les soins (`fighter_mut` résout le siège exact d'un
             // nom porté par plusieurs combattants, et refuse une invocation, dont l'action a déjà
             // été réattribuée à son invocateur par le parser).
@@ -2413,11 +2413,11 @@ fn build_trade_sync_event(
     })
 }
 
-/// Frontière métier complète (§2 du plan) : `LineBatch` → `LogEntry` (QuickJS) → `SessionSnapshot`
+/// Frontière métier complète (§2 du plan) : `LineBatch` → `LogEntry` (`log_parser`) → `SessionSnapshot`
 /// (agrégation Rust). Un thread dédié le possède (§3) ; jamais partagé entre threads directement,
 /// voir `overlay-ui` (`engine_thread`) pour le câblage réel (`ArcSwap<SessionSnapshot>` publié vers l'UI).
 pub struct Engine {
-    parser: crate::quickjs_engine::LogParserEngine,
+    parser: crate::parser_engine::LogParserEngine,
     state: SessionState,
     /// `true` tant que le dernier lot ingéré faisait partie d'un rattrapage (voir
     /// `LineBatch::is_initial_load`) — sert à ne réinitialiser le parser et l'état de session
@@ -2440,7 +2440,7 @@ pub struct Engine {
     /// combat encore actif. Ce champ distingue les deux cas : au tout premier rattrapage, `state`
     /// est de toute façon déjà vide (le reset est un no-op) ; à toute rotation SUIVANTE, `state`
     /// contient un vécu de session légitime (combats en cours, totaux) qui doit survivre — seul le
-    /// PARSER (contexte transitoire QuickJS, resynchronisation avec la position de lecture) a
+    /// PARSER (contexte transitoire, resynchronisation avec la position de lecture) a
     /// besoin d'être réinitialisé, jamais `state`.
     state_initialized: bool,
     /// Roster déclaré par l'utilisateur (compte, lot L4) — délibérément PORTÉ PAR `Engine`, pas
@@ -2449,8 +2449,8 @@ pub struct Engine {
     /// reconnexion/rotation de `wakfu.log` si on le stockait là.
     roster: Option<RosterIndex>,
     /// Catalogue (lot L3) — PORTÉ PAR `Engine`, même raison que `roster` ci-dessus. Copie
-    /// indépendante de celle relayée à `self.parser` (`quickjs_engine::LogParserEngine::catalog`,
-    /// interne, utilisée uniquement pour `hostIsKnownMonsterName`) : celle-ci sert à résoudre
+    /// indépendante de celle relayée à `self.parser` (`parser_engine::LogParserEngine::catalog`,
+    /// interne, utilisée uniquement pour le garde-fou « monstre connu ») : celle-ci sert à résoudre
     /// `monsterId`/`itemId`/`dungeonId` (L5, §7.1) au moment de construire un `SyncEvent`, un
     /// besoin que `SessionState` (recréé à chaque rattrapage) ne peut pas porter lui-même.
     catalog: Option<std::sync::Arc<CatalogIndex>>,
@@ -2562,7 +2562,7 @@ struct ResolvedQuestBurst {
 }
 
 impl Engine {
-    pub fn new() -> Result<Self, crate::quickjs_engine::EngineError> {
+    pub fn new() -> Result<Self, crate::parser_engine::EngineError> {
         Self::with_stores(
             crate::watchlist::default_store_path(),
             crate::fight_store::default_store_dir(),
@@ -2581,7 +2581,7 @@ impl Engine {
     /// (avec un chemin de fichier temporaire) depuis `tests/`, jamais `Engine::new()`.
     pub fn with_watchlist_store(
         store_path: std::path::PathBuf,
-    ) -> Result<Self, crate::quickjs_engine::EngineError> {
+    ) -> Result<Self, crate::parser_engine::EngineError> {
         Self::with_stores(store_path, crate::fight_store::default_store_dir())
     }
 
@@ -2601,7 +2601,7 @@ impl Engine {
     pub fn with_stores(
         store_path: std::path::PathBuf,
         fight_store_dir: std::path::PathBuf,
-    ) -> Result<Self, crate::quickjs_engine::EngineError> {
+    ) -> Result<Self, crate::parser_engine::EngineError> {
         let mut state = SessionState::default();
         let restored_fights = crate::fight_store::load_ongoing_fights(&fight_store_dir);
         let has_restored_fights = !restored_fights.is_empty();
@@ -2609,7 +2609,7 @@ impl Engine {
             state.restore_fight(fight);
         }
         Ok(Self {
-            parser: crate::quickjs_engine::LogParserEngine::new()?,
+            parser: crate::parser_engine::LogParserEngine::new(),
             state,
             in_initial_sweep: false,
             state_initialized: has_restored_fights,
@@ -2685,12 +2685,12 @@ impl Engine {
         self.roster = roster;
     }
 
-    /// Relaie le catalogue (lot L3, `overlay_engine::catalog`) au parser QuickJS (voir
-    /// `quickjs_engine.rs::LogParserEngine::set_catalog`) — protège `hostIsKnownMonsterName`
+    /// Relaie le catalogue (lot L3, `overlay_engine::catalog`) au parser (voir
+    /// `parser_engine.rs::LogParserEngine::set_catalog`) — protège le garde-fou « monstre connu »
     /// contre un vrai monstre qui se révèle (mimique, brèche) confondu à tort avec une invocation
     /// (voir la doc de module). Appelé par l'hôte à chaque (re)chargement du catalogue, comme
     /// `set_roster`/`set_watchlist_entries` — n'affecte que les `FighterJoined` futurs, jamais un
-    /// combat déjà résolu. Prend un `Arc` (voir sa doc côté `quickjs_engine.rs`), pas une valeur
+    /// combat déjà résolu. Prend un `Arc` (voir sa doc côté `parser_engine.rs`), pas une valeur
     /// possédée : simple partage de référence avec l'`Arc<ArcSwap<CatalogIndex>>` déjà détenu par
     /// l'hôte, jamais de copie du catalogue entier.
     pub fn set_catalog(&mut self, catalog: std::sync::Arc<CatalogIndex>) {
@@ -2915,13 +2915,13 @@ impl Engine {
     pub fn ingest_batch(
         &mut self,
         batch: &overlay_ingest::LineBatch,
-    ) -> Result<Vec<LogEntry>, crate::quickjs_engine::EngineError> {
+    ) -> Result<Vec<LogEntry>, crate::parser_engine::EngineError> {
         if batch.is_initial_load && !self.in_initial_sweep {
             // Nouveau rattrapage (reconnexion ou rotation, §5.3) : le PARSER repart toujours de
-            // zéro (contexte transitoire QuickJS resynchronisé avec la position de lecture). La
+            // zéro (contexte transitoire resynchronisé avec la position de lecture). La
             // watchlist n'est PAS réinitialisée ici (voir son champ ci-dessus) : ses compteurs
             // sont un suivi persistant, pas un état de combat.
-            self.parser.reset()?;
+            self.parser.reset();
             // `state`, en revanche, n'est vidé qu'au TOUT PREMIER rattrapage (voir
             // `state_initialized`) — jamais à une rotation ultérieure en cours de session, qui
             // effacerait à tort un combat encore actif (retour utilisateur 2026-09-02, vidéo à
@@ -2950,7 +2950,7 @@ impl Engine {
             if !Self::is_client_cut_line(line) {
                 continue;
             }
-            let run = self.parser.parse_lines(&batch.lines[run_start..index])?;
+            let run = self.parser.parse_lines(&batch.lines[run_start..index]);
             for entry in &run {
                 self.apply_entry(entry, batch.is_initial_load, &mut touched_fight_ids);
             }
@@ -2962,9 +2962,7 @@ impl Engine {
             // personnage retrouve à la reconnexion est simplement recréé par la jointure `[_FL_]`
             // qui suit, des deux côtés.
             for fight_id in self.state.suspend_all_ongoing_fights(Self::line_time(line)) {
-                if let Err(err) = self.parser.close_fight(fight_id) {
-                    tracing::warn!(fight_id, %err, "le parser n'a pas pu oublier ce combat");
-                }
+                self.parser.close_fight(fight_id);
             }
             // Une extraction de pacte ne survit pas au client fermé (incident du 2026-11-28 : une
             // fenêtre ouverte juste avant « UI Closed » captait le butin des combats du
@@ -2972,7 +2970,7 @@ impl Engine {
             self.flush_pact_window(batch.is_initial_load);
             run_start = index + 1;
         }
-        let run = self.parser.parse_lines(&batch.lines[run_start..])?;
+        let run = self.parser.parse_lines(&batch.lines[run_start..]);
         for entry in &run {
             self.apply_entry(entry, batch.is_initial_load, &mut touched_fight_ids);
         }
@@ -3023,9 +3021,8 @@ impl Engine {
     /// `SessionState::suspend_all_ongoing_fights`, et l'incident réel documenté sur
     /// `SessionState::abandon_fight`.
     ///
-    /// Reconnue ICI, en Rust, plutôt que dans le parser JS partagé avec le web : ce dernier ne
-    /// décrit que des faits de jeu, et une comparaison de sous-chaîne sur chaque ligne coûte moins
-    /// qu'un passage supplémentaire par QuickJS.
+    /// Reconnue ICI, en Rust, plutôt que dans le parser : ce dernier ne décrit que des faits
+    /// de jeu, et une coupure du client n'en est pas un.
     fn is_client_cut_line(line: &str) -> bool {
         const CLIENT_CUT_MARKERS: [&str; 3] = [
             // « Sending DisconnectionMessage to Servers. Reason : {UI Closed} »

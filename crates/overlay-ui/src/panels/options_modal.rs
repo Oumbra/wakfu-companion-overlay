@@ -702,11 +702,35 @@ pub enum OptionsModalAction {
 /// personne ne saurait dire, au site d'appel, quel booléen est lequel.
 ///
 /// Ne porte aucune garantie de validité (voir doc de module) : `path` est le texte BRUT du champ,
-/// pas un `PathBuf` vérifié — c'est l'hôte qui tranche, via
-/// `overlay_ingest::discovery::validate_log_path`.
+/// pas un `PathBuf` vérifié — c'est l'hôte qui tranche, via [`check_committed_log_path`].
 ///
 /// **`PartialEq` seul, plus `Eq`** : `countdown_toast` porte une durée en secondes, et un `f32`
 /// n'est pas `Eq` — voir [`OptionsModalAction`], qui perd le sien pour la même raison.
+/// Le chemin de log saisi bloque-t-il « Valider » ? Seul un chemin **modifié** est vérifié.
+///
+/// Incident du 2026-12-02 : le dossier `zaap\gamesLogs\wakfu\logs` avait disparu du poste (jeu
+/// fermé, nettoyage du launcher). Le moteur s'en accommode — l'absence n'est pas une erreur, il
+/// sonde jusqu'au retour du fichier —, mais « Valider » revérifiait le chemin inchangé, le
+/// refusait, et bloquait du même coup les groupes de suivi, les alertes et tous les réglages :
+/// l'erreur ne s'affichant que sur l'onglet Paramètres, le bouton semblait ne rien faire.
+pub fn check_committed_log_path(
+    candidate: &std::path::Path,
+    current: &std::path::Path,
+) -> Result<(), overlay_ingest::discovery::LogPathError> {
+    if candidate == current {
+        return Ok(());
+    }
+    overlay_ingest::discovery::validate_log_path(candidate)
+}
+
+/// Refus du chemin par l'hôte : l'erreur s'affiche sur l'onglet Paramètres, qu'on montre donc —
+/// comme un conflit de raccourcis montre l'onglet Raccourcis. Sans bascule, l'utilisateur qui
+/// valide depuis un autre onglet ne voit rien se passer.
+pub fn reject_log_path(state: &mut OptionsModalState, message: &str) {
+    state.error = Some(message.to_string());
+    state.tab = OptionsTab::Parametres;
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct OptionsCommit {
     /// Chemin brut tel que tapé/affiché dans le champ au moment du clic.
@@ -2074,6 +2098,31 @@ mod tests {
         assert!(state.is_dirty());
         state.chat_draft = state.initial.chat.clone();
         assert!(!state.is_dirty());
+    }
+
+    /// Incident du 2026-12-02 : `wakfu.log` absent du poste, chemin inchangé — « Valider » doit
+    /// passer (le moteur attend le fichier), sinon groupes de suivi et réglages restent bloqués.
+    #[test]
+    fn chemin_inchange_absent_ne_bloque_pas_valider() {
+        let absent = std::path::Path::new("Z:/introuvable/wakfu.log");
+        assert!(check_committed_log_path(absent, absent).is_ok());
+        // Un chemin MODIFIÉ reste vérifié.
+        let autre = std::path::Path::new("Z:/autre/wakfu.log");
+        assert!(check_committed_log_path(autre, absent).is_err());
+    }
+
+    /// Chemin refusé depuis un autre onglet : l'onglet Paramètres, seul à afficher l'erreur,
+    /// s'ouvre — sinon « Valider » semble ne rien faire.
+    #[test]
+    fn chemin_refuse_montre_l_onglet_parametres() {
+        let mut state = fenetre_ouverte("/jeu/wakfu.log", false);
+        state.tab = OptionsTab::Raccourcis;
+        reject_log_path(&mut state, "Fichier introuvable à ce chemin.");
+        assert_eq!(state.tab, OptionsTab::Parametres);
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Fichier introuvable à ce chemin.")
+        );
     }
 
     /// Deux actions sur la même combinaison : « Valider » REFUSE sur place (l'OS rejetterait le

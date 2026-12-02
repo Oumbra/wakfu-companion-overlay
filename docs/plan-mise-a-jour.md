@@ -54,7 +54,7 @@ automatique.
 | Déjà dans l'arbre de dépendances : `sha2` 0.10 et `flate2` 1.1 (directes), `semver` 1.0 (transitive), `rustls`/`ring` (via `ureq`) | `Cargo.lock` | Intégrité SHA-256 et gzip gratuits. Absents : `minisign`/ed25519 (pourtant nommés au §10 du plan), `zstd`, `bsdiff`. |
 | Côté serveur : 25 routes `functions/api/v1/**`, aucun binding Cloudflare (ni R2, ni KV, ni D1 — décision documentée), gabarit `catalog_meta` + `GET /catalog/version` + `indexHash`, Functions free : **10 ms CPU/requête**, 100 000 requêtes/jour | `wrangler.toml`, `server/README.md` | Une façade `/api/v1/overlay/release` est possible sans base ni binding (§3.2), mais pas nécessaire au départ. |
 | Aucune page de téléchargement, aucun lien vers une Release sur le site | `src/` du dépôt web | À ajouter le jour de la première Release (hors périmètre de la mise à jour, mais logique). |
-| Le §11 du plan prévoit un « bundle moteur mis à jour sans nouvelle version du binaire » ; ce bundle fait **31 Ko** et est embarqué | `quickjs_engine.rs:15` | Un second canal signé pour 31 Ko n'a plus de sens une fois le binaire auto-mis à jour : à retirer du plan (§10, décision 7). |
+| Le §11 du plan prévoyait un « bundle moteur mis à jour sans nouvelle version du binaire » ; ce bundle faisait **31 Ko** et était embarqué (bundle supprimé le 2026-12-02, le parseur étant désormais en Rust natif) | `quickjs_engine.rs:15` (fichier supprimé le 2026-12-02) | Un second canal signé pour 31 Ko n'a plus de sens une fois le binaire auto-mis à jour : à retirer du plan (§10, décision 7). |
 
 ---
 
@@ -626,6 +626,12 @@ plus de « version du web » à suivre. Garder ce canal aurait coûté un second
 second chemin téléchargement/vérification/chargement, et une matrice exe × bundle à gérer, pour
 31 Ko embarqués dans un exe qui se met déjà à jour. Le §11 du plan d'architecture est à amender en
 phase 0.
+
+**Note du 2026-12-02.** Ce canal n'a pas de suite : le bundle, le dossier `engine-js/` et
+`quickjs_engine.rs` ont été supprimés. Le `LogParser` est désormais porté en Rust natif
+(`log_parser.rs`, `parser_engine.rs`) et évolue directement avec l'exe. Il n'y a donc plus de
+fichier moteur à signer, téléverser ni charger à chaud, et la question de la matrice exe × bundle
+ne se pose plus.
 
 **Interface (même jour)** : section « Mise à jour » sans rappel de la version (déjà dans la
 bannière), ligne d'info « dernière vérification il y a X · version Y disponible · Z Mo (différentiel) »,

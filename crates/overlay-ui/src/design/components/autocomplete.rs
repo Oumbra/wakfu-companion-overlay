@@ -182,6 +182,9 @@ pub struct AutocompleteFilter {
     /// L'icône du filtre — contenu, comme les images d'entrée (voir la doc de module), taille
     /// native comprise.
     pub icon: Option<SizedTexture>,
+    /// Zone de `icon` à peindre, en UV. Toute la texture par défaut ; un glyphe du design system
+    /// n'en occupe qu'une case de l'atlas — voir [`AutocompleteFilter::design_icon`].
+    pub icon_uv: egui::Rect,
     /// Infobulle du bouton.
     pub tooltip: String,
     /// Teinte de l'icône (2026-11-30) — la même que les entrées de la catégorie, pour que le
@@ -192,12 +195,16 @@ pub struct AutocompleteFilter {
     pub tint_highlight: Option<egui::Color32>,
 }
 
+/// Toute la texture, en UV.
+const FULL_UV: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+
 impl AutocompleteFilter {
     /// Le bouton « Tout ».
     pub fn all(tooltip: impl Into<String>, icon: Option<SizedTexture>) -> Self {
         Self {
             category: None,
             icon,
+            icon_uv: FULL_UV,
             tooltip: tooltip.into(),
             tint: None,
             tint_highlight: None,
@@ -209,10 +216,18 @@ impl AutocompleteFilter {
         Self {
             category: Some(category),
             icon,
+            icon_uv: FULL_UV,
             tooltip: tooltip.into(),
             tint: None,
             tint_highlight: None,
         }
+    }
+
+    /// Prend pour icône un glyphe du design system (une case de l'atlas partagé).
+    pub fn design_icon(mut self, icon: crate::design::DsTex) -> Self {
+        self.icon = Some(SizedTexture::new(icon.id, icon.size));
+        self.icon_uv = icon.uv;
+        self
     }
 
     /// Teinte l'icône du filtre — voir [`AutocompleteFilter::tint`].
@@ -916,6 +931,7 @@ impl<'a> Autocomplete<'a> {
                 let boite = cell.shrink(tokens::AUTOCOMPLETE_FILTER_ICON_PAD);
                 let peint = fit::contain_rect(boite, icon.size);
                 egui::Image::from_texture(SizedTexture::new(icon.id, peint.size()))
+                    .uv(filtre.icon_uv)
                     .tint(teinte)
                     .paint_at(ui, peint);
             }

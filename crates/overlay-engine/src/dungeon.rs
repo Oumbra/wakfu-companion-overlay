@@ -123,9 +123,29 @@ impl DungeonIndex {
     pub fn from_json(data: &serde_json::Value) -> Self {
         let mut index = Self::default();
         let rows: Vec<RawDungeonRow> = serde_json::from_value(data.clone()).unwrap_or_default();
+        // Un même monstre peut être le boss de plusieurs lignes : la Bilbymoule Nacrée (2464) est
+        // le boss du Hammamamoule (68) ET l'un des boss de la brèche ultime de Frigost (170).
+        // L'index garde le donjon classique : la brèche ultime se reconnaît à part, par son
+        // ensemble de boss (`find_ultimate_breach_by_boss_monsters`). Avant le 2026-12-02, la
+        // dernière ligne lue gagnait, et un run du Hammamamoule devenait une brèche.
+        let is_breach = |t: WakfuDungeonType| {
+            matches!(
+                t,
+                WakfuDungeonType::Breach | WakfuDungeonType::UltimateBreach
+            )
+        };
+        let mut type_by_id: HashMap<i64, WakfuDungeonType> = HashMap::new();
         for row in rows {
+            type_by_id.insert(row.id, row.dungeon_type);
             for boss_id in &row.boss_monster_id {
-                index.dungeon_id_by_boss_monster_id.insert(*boss_id, row.id);
+                let keep_existing = index
+                    .dungeon_id_by_boss_monster_id
+                    .get(boss_id)
+                    .and_then(|id| type_by_id.get(id))
+                    .is_some_and(|t| !is_breach(*t) || is_breach(row.dungeon_type));
+                if !keep_existing {
+                    index.dungeon_id_by_boss_monster_id.insert(*boss_id, row.id);
+                }
             }
             index.by_id.insert(
                 row.id,
@@ -262,6 +282,35 @@ mod tests {
         let index = DungeonIndex::from_json(&sample());
         let dungeon = index.find_by_boss_monster_id(24875).unwrap();
         assert_eq!(dungeon.id, 65);
+    }
+
+    /// Bilbymoule Nacrée (2464) : boss du Hammamamoule (68) et de la brèche ultime de Frigost
+    /// (170). Le donjon classique gagne, dans les deux ordres de lecture.
+    #[test]
+    fn un_boss_partage_avec_une_breche_resout_le_donjon_classique() {
+        let hammamamoule = serde_json::json!({
+            "id": 68, "fr": "Le Hammamamoule", "bossMonsterId": [2464],
+            "monsterFamilyId": [31], "type": "THREE_ROOMS",
+        });
+        let breche = serde_json::json!({
+            "id": 170, "fr": "Brèche dimensionnelle de Frigost", "bossMonsterId": [2464, 4913],
+            "monsterFamilyId": [31, 16], "type": "ULTIMATE_BREACH",
+        });
+        for rows in [
+            serde_json::json!([hammamamoule.clone(), breche.clone()]),
+            serde_json::json!([breche, hammamamoule]),
+        ] {
+            let index = DungeonIndex::from_json(&rows);
+            assert_eq!(index.find_by_boss_monster_id(2464).unwrap().id, 68);
+            assert_eq!(index.find_by_boss_monster_id(4913).unwrap().id, 170);
+            assert_eq!(
+                index
+                    .find_ultimate_breach_by_boss_monsters(&[2464, 4913])
+                    .unwrap()
+                    .id,
+                170
+            );
+        }
     }
 
     #[test]

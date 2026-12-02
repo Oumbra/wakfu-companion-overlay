@@ -28,7 +28,9 @@
 //! `Tile` depuis que le décor des boutons est reconnu comme un embout — la répétition reste
 //! disponible pour une future bande décorative réellement continue.
 
-use egui::{Color32, Mesh, Painter, Rect, Shape, TextureHandle, Vec2};
+use egui::{Color32, Mesh, Painter, Rect, Shape, Vec2};
+
+use super::DsTex;
 
 /// Marges figées d'une texture 9-slice, **en pixels de la texture source**. Deux exigences, la
 /// seconde souvent bien plus contraignante que la première (toutes deux mesurées par
@@ -158,20 +160,14 @@ fn split_axis(
 /// redimensionnement, qui écraserait justement ce qu'on cherche à préserver. Un bouton de 8px de
 /// haut n'a plus ni arrondi ni liseré complets, mais il est peint — pas de panique, pas de trou
 /// noir à l'écran, et l'anomalie se voit sur la capture.
-pub fn paint(
-    painter: &Painter,
-    rect: Rect,
-    texture: &TextureHandle,
-    slice: &NineSlice,
-    tint: Color32,
-) {
+pub fn paint(painter: &Painter, rect: Rect, texture: &DsTex, slice: &NineSlice, tint: Color32) {
     painter.add(shape(rect, texture, slice, tint));
 }
 
 /// Construit la forme d'un 9-slice **sans la peindre** — pour un appelant qui doit la poser dans un
 /// emplacement réservé plus tôt (`Painter::add` puis `Painter::set`), c'est-à-dire tout conteneur
 /// dont le cadre enveloppe un contenu de hauteur inconnue. Voir `design::collapsible`.
-pub fn shape(rect: Rect, texture: &TextureHandle, slice: &NineSlice, tint: Color32) -> Shape {
+pub fn shape(rect: Rect, texture: &DsTex, slice: &NineSlice, tint: Color32) -> Shape {
     shape_scaled(rect, texture, slice, tint, 1.0)
 }
 
@@ -180,7 +176,7 @@ pub fn shape(rect: Rect, texture: &TextureHandle, slice: &NineSlice, tint: Color
 pub fn paint_scaled(
     painter: &Painter,
     rect: Rect,
-    texture: &TextureHandle,
+    texture: &DsTex,
     slice: &NineSlice,
     tint: Color32,
     scale: f32,
@@ -204,12 +200,12 @@ pub fn paint_scaled(
 /// côté destination (rognées par l'intérieur, jamais compressées au-delà de `scale`).
 pub fn shape_scaled(
     rect: Rect,
-    texture: &TextureHandle,
+    texture: &DsTex,
     slice: &NineSlice,
     tint: Color32,
     scale: f32,
 ) -> Shape {
-    let tex: Vec2 = texture.size_vec2();
+    let tex: Vec2 = texture.size;
     if tex.x < 1.0 || tex.y < 1.0 || rect.width() <= 0.0 || rect.height() <= 0.0 || scale <= 0.0 {
         return Shape::Noop;
     }
@@ -242,7 +238,7 @@ pub fn shape_scaled(
     let cols = split_axis(rect.width(), tex.x, l, r, l_src, r_src, slice.fill_x);
     let rows = split_axis(rect.height(), tex.y, t, b, t_src, b_src, slice.fill_y);
 
-    let mut mesh = Mesh::with_texture(texture.id());
+    let mut mesh = Mesh::with_texture(texture.id);
     for (ry, (y0, y1)) in rows.dst.iter().enumerate() {
         let (v0, v1) = rows.uv[ry];
         for (rx, (x0, x1)) in cols.dst.iter().enumerate() {
@@ -251,7 +247,7 @@ pub fn shape_scaled(
                 egui::pos2(rect.min.x + x0, rect.min.y + y0),
                 egui::pos2(rect.min.x + x1, rect.min.y + y1),
             );
-            let uv = Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+            let uv = texture.uv_of(Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1)));
             mesh.add_rect_with_uv(dst, uv, tint);
         }
     }

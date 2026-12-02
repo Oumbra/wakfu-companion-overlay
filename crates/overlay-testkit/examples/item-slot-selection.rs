@@ -98,9 +98,7 @@ fn main() {
             overlay_ui::style::apply(&ctx);
             // Un glyphe du manifeste en guise d'icône : la planche juge le CADRE et sa sélection,
             // pas l'icône — et le harnais n'a pas de catalogue distant.
-            let icone = egui::load::SizedTexture::from_handle(
-                design::DesignSystem::get(&ctx).icon(DsIcon::Kamas),
-            );
+            let icone = design::DesignSystem::standalone_icon(&ctx, DsIcon::Kamas);
 
             ui.spacing_mut().item_spacing.y = 8.0;
 

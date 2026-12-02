@@ -44,6 +44,14 @@ const FAUX_DONJONS: &[(i64, &str, i64, i64, &str)] = &[(
     "monsters/117601816.png",
 )];
 
+/// **Boss de donjon corrigés** (2026-12-02, demande utilisateur) : le jeu désigne parfois comme
+/// `bossMonsterId` un monstre qui n'est pas le boss du donjon. Repaire des Super-Vilains (79) :
+/// Merkator (2708) au lieu de Lardevil (2714, `isBoss`). Ses combats n'étaient pas reconnus comme
+/// un donjon à trois joueurs.
+///
+/// `(id du donjon, ids des boss)` — remplace la liste du jeu.
+const CORRECTIONS_BOSS: &[(i64, &[i64])] = &[(79, &[2714])];
+
 /// Miroir de `RARITY_SORT_ORDER` (`compact-index.ts`).
 fn rarete_ordre(rarete: &str) -> i64 {
     match rarete {
@@ -285,7 +293,10 @@ pub fn run(repository: &Path, sortie: &Path) -> Result<(), String> {
                 "level": donjon["level"],
                 "bracket": donjon["bracket"],
                 "type": donjon["type"],
-                "bossMonsterId": liste_ids(&donjon["bossMonsterId"]),
+                "bossMonsterId": CORRECTIONS_BOSS
+                    .iter()
+                    .find(|(id, _)| donjon["id"].as_i64() == Some(*id))
+                    .map_or_else(|| liste_ids(&donjon["bossMonsterId"]), |(_, boss)| json!(boss)),
                 "monsterFamilyId": liste_ids(&donjon["monsterFamilyId"]),
                 "hasPreBossArchi": donjon["has_pre_boss_archi"].as_bool() == Some(true),
                 "picture": format!("bossIllustrations/{}.png", donjon["id"]),
