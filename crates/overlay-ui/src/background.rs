@@ -102,6 +102,20 @@ pub fn spawn_history_thread(
                     return;
                 }
             };
+            // Correction du référentiel des donjons : les combats déjà en base sont reclassés dès
+            // le démarrage, sans attendre le prochain combat.
+            wait_for_referentiel(&catalog);
+            let backfill = overlay_history::HistoryStore::open(&path).and_then(|mut store| {
+                store.backfill_dungeons(overlay_history::Referentiels {
+                    catalog: &catalog.load(),
+                    dungeons: &dungeons.load(),
+                })
+            });
+            match backfill {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(combats = count, "historique : donjons reclassés"),
+                Err(err) => tracing::warn!(%err, "reclassement des donjons impossible"),
+            }
             while let Ok(first) = rx.recv() {
                 let mut events = first;
                 while let Ok(more) = rx.try_recv() {

@@ -1599,6 +1599,26 @@ impl App {
             match copy {
                 Ok(path) => {
                     test.log(format!("base copiée : {}", path.display()));
+                    // Comme l'overlay à son démarrage (`spawn_history_thread`) : la copie est
+                    // reclassée d'après le référentiel livré, pour que l'essai montre ce que
+                    // l'utilisateur verra.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while self.catalog.load().is_empty() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let backfill =
+                        overlay_history::HistoryStore::open(&path).and_then(|mut store| {
+                            store.backfill_dungeons(overlay_history::Referentiels {
+                                catalog: &self.catalog.load(),
+                                dungeons: &self.dungeons.load(),
+                            })
+                        });
+                    match backfill {
+                        Ok(count) => test.log(format!("donjons reclassés : {count} combats")),
+                        Err(err) => {
+                            test.fail(format!("reclassement des donjons impossible : {err}"))
+                        }
+                    }
                     self.history = Some(panels::history::HistoryHost::open_path(
                         tab,
                         Ok(path),

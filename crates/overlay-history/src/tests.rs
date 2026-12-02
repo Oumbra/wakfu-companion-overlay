@@ -524,3 +524,51 @@ fn un_donjon_ajoute_apres_coup_rattache_les_combats_anciens() {
     );
     assert_eq!(fight_row(&store, "plus-tard").0, None);
 }
+
+/// Hammamamoule (2026-12-02) : un combat de boss rangé dans un autre donjon par une version
+/// antérieure est détaché puis rattaché au donjon que révèle le référentiel corrigé, avec sa salle.
+#[test]
+fn un_boss_mal_range_est_reclasse_au_demarrage() {
+    let mut store = store();
+    record(
+        &mut store,
+        &[
+            fight("salle", 0, &[("Bouftou", 1)]),
+            fight("boss", 5, &[("Bouftou Royal", 2)]),
+        ],
+    );
+    // L'état laissé par l'ancienne version : le boss dans un autre donjon, la salle orpheline.
+    let conn = store.connection();
+    conn.execute(
+        "UPDATE fights SET dungeon_id = 170, dungeon_run_key = 'boss', fight_type = 'BREACH'
+         WHERE signature = 'boss'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE fights SET dungeon_id = NULL, dungeon_run_key = NULL WHERE signature = 'salle'",
+        [],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM meta WHERE key = ?1", [DUNGEON_BACKFILL_KEY])
+        .unwrap();
+
+    let (catalog, dungeons) = (catalog(), dungeons());
+    let referentiels = Referentiels {
+        catalog: &catalog,
+        dungeons: &dungeons,
+    };
+    assert!(store.backfill_dungeons(referentiels).unwrap() > 0);
+    for signature in ["salle", "boss"] {
+        let (dungeon, key, _) = fight_row(&store, signature);
+        assert_eq!(dungeon, Some(100), "{signature}");
+        assert_eq!(key.as_deref(), Some("boss"), "{signature}");
+    }
+    assert_eq!(
+        fight_row(&store, "boss").2.as_deref(),
+        Some("DUNGEON_THREE_ROOMS")
+    );
+    // Une fois par version du référentiel : le second appel ne relit rien.
+    assert_eq!(store.backfill_dungeons(referentiels).unwrap(), 0);
+}
+
