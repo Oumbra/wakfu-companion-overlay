@@ -92,13 +92,22 @@ pub struct PeriodStats {
 
 /// Un combat de la période, avec ce que les règles ci-dessus en retiennent.
 struct FightRow {
+    /// Faux pour un abandon (`read::ABANDONED_SQL`) : ni victoire ni défaite, il ne compte pas.
     won: bool,
+    abandoned: bool,
     challenges_passed: i64,
     challenges_failed: i64,
     kamas: i64,
     xp: i64,
     dungeon_id: Option<i64>,
     enemies: Vec<Enemy>,
+}
+
+impl FightRow {
+    /// 1 pour une défaite ; un abandon n'en est pas une.
+    fn lost(&self) -> i64 {
+        i64::from(!self.won && !self.abandoned)
+    }
 }
 
 /// L'id d'un ennemi, s'il est connu du référentiel.
@@ -229,7 +238,7 @@ impl HistoryStore {
                 continue;
             };
             stats.combats.won += i64::from(fight.won);
-            stats.combats.lost += i64::from(!fight.won);
+            stats.combats.lost += fight.lost();
             stats.combats.challenges_passed += fight.challenges_passed;
             stats.combats.challenges_failed += fight.challenges_failed;
             stats.kamas.from_combat += fight.kamas;
@@ -253,12 +262,12 @@ impl HistoryStore {
                     if has_boss {
                         sums.totals.won += i64::from(fight.won);
                         sums.totals.dungeon_runs += i64::from(fight.won);
-                        sums.totals.lost += i64::from(!fight.won);
+                        sums.totals.lost += fight.lost();
                     }
                 }
                 Group::Family(_) => {
                     sums.totals.won += i64::from(fight.won);
-                    sums.totals.lost += i64::from(!fight.won);
+                    sums.totals.lost += fight.lost();
                 }
             }
         }
@@ -428,12 +437,14 @@ impl HistoryStore {
         let mut fights: HashMap<i64, FightRow> = HashMap::new();
         let mut order: Vec<i64> = Vec::new();
         {
-            let mut stmt = conn.prepare_cached(
+            let sql = format!(
                 "SELECT id, won, challenges_passed, challenges_failed, kamas_gained, xp_gained,
-                    dungeon_id
+                    dungeon_id, {}
                  FROM fights WHERE started_at >= ?1 AND started_at < ?2
                  ORDER BY started_at, id",
-            )?;
+                crate::read::ABANDONED_SQL
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
             let mut rows = stmt.query(params![since_ms, until_ms])?;
             while let Some(row) = rows.next()? {
                 let id: i64 = row.get(0)?;
@@ -441,7 +452,8 @@ impl HistoryStore {
                 fights.insert(
                     id,
                     FightRow {
-                        won: row.get(1)?,
+                        won: row.get::<_, bool>(1)? && !row.get::<_, bool>(7)?,
+                        abandoned: row.get(7)?,
                         challenges_passed: row.get(2)?,
                         challenges_failed: row.get(3)?,
                         kamas: row.get::<_, Option<i64>>(4)?.unwrap_or(0),

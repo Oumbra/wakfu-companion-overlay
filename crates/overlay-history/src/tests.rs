@@ -572,3 +572,35 @@ fn un_boss_mal_range_est_reclasse_au_demarrage() {
     assert_eq!(store.backfill_dungeons(referentiels).unwrap(), 0);
 }
 
+/// Combat de 13 s des Super-Vilains (2026-12-02) : gagné selon le log, mais sans dégât, sans gain
+/// ni butin. C'est un abandon : ni victoire ni défaite dans les totaux.
+#[test]
+fn un_combat_sans_rien_en_moins_d_une_minute_est_un_abandon() {
+    let mut abandon = fight("abandon", 0, &[("Bouftou", 1)]);
+    let HistoryPayload::Fight(payload) = &mut abandon.payload else {
+        unreachable!()
+    };
+    payload.duration_ms = Some(13_000);
+    payload.total_damage = 0;
+    payload.xp_gained = 0;
+    payload.kamas_gained = None;
+    payload.loot.clear();
+    for participant in &mut payload.participants {
+        participant.damage = 0;
+        participant.xp_gained = 0;
+    }
+    let mut store = store();
+    record(
+        &mut store,
+        &[abandon, fight("victoire", 5, &[("Bouftou", 1)])],
+    );
+
+    // L'abandon commence à la minute 0, la victoire à la minute 5.
+    let mut rows = store.fights().unwrap();
+    rows.sort_by_key(|row| row.started_at);
+    let flags: Vec<bool> = rows.iter().map(|row| row.abandoned).collect();
+    assert_eq!(flags, [true, false]);
+
+    let stats = store.period_stats(0, i64::MAX, &catalog()).unwrap();
+    assert_eq!((stats.combats.won, stats.combats.lost), (1, 0));
+}
