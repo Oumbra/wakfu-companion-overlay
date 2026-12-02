@@ -961,6 +961,15 @@ DERNIER instantané compte.
 > ~310 Mo privés (pilote DX12, mesuré) : c'est lui qui a décidé de sortir l'historique de
 > l'overlay.
 
+> **Mesure du 2026-12-02 — un device GPU et un atlas pour tout le processus.** Une fenêtre OS par
+> panneau et par jeu : 14 fenêtres avec deux jeux. Chacune créait son instance, son adaptateur et
+> son device DX12, et téléversait ses 118 textures du design system : ~900 Mo affichés par le
+> Gestionnaire des tâches (1,36 Go privés). Désormais un seul device (`frame::shared_gpu`) et un
+> seul atlas des textures (`design/atlas.rs`, une poignée egui par fenêtre). Release, 14 fenêtres :
+> **121 Mo** (206 Mo privés) ; 1 fenêtre : 90 Mo. Relevé de l'utilisateur, deux comptes en jeu :
+> ~350 Mo. Écartés : Vulkan (275 Mo pour 10 fenêtres, chaque swapchain coûte plus cher), OpenGL
+> (pas d'alpha). Règle : **jamais de ressource GPU créée par fenêtre** si elle peut être partagée.
+
 | Poste | Estimation | Note |
 | --- | --- | --- |
 | Runtime graphique (winit + wgpu + pilote DX12/Vulkan) | 70–120 Mo | Poste dominant, largement hors de notre contrôle |
