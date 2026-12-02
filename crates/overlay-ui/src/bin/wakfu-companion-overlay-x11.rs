@@ -4680,7 +4680,7 @@ mod linux_main {
                 .instance
                 .create_surface(Arc::clone(&window))
                 .expect("création de la surface X11");
-            return Self::finish_gpu(window, &shared, surface);
+            return finish_gpu(window, &shared, surface);
         }
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -4730,7 +4730,7 @@ mod linux_main {
             device,
             queue,
         });
-        Self::finish_gpu(window, &shared, surface)
+        finish_gpu(window, &shared, surface)
     }
 
     /// Partie propre à chaque fenêtre d'`init_gpu` : configure sa surface sur le device partagé
