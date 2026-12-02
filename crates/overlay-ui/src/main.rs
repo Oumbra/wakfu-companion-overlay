@@ -4477,7 +4477,7 @@ impl App {
         commit: options_modal::OptionsCommit,
     ) {
         let candidate = PathBuf::from(commit.path.trim());
-        match discovery::validate_log_path(&candidate) {
+        match options_modal::check_committed_log_path(&candidate, &self.log_path) {
             Ok(()) => {
                 // **Le moteur n'est rechargé que si le chemin a CHANGÉ.** Jusqu'au 2026-09-12,
                 // « Valider » renvoyait `ChangeLogPath` à chaque clic, chemin identique compris :
@@ -4748,7 +4748,7 @@ impl App {
                 tracing::info!("[options] chemin refusé : {}", err.message());
                 if let Some(overlay) = self.windows.get_mut(&options_window_id) {
                     if let Some(state) = &mut overlay.options_state {
-                        state.error = Some(err.message().to_string());
+                        options_modal::reject_log_path(state, err.message());
                     }
                     overlay.next_redraw_at = Some(std::time::Instant::now());
                 }
