@@ -1,8 +1,7 @@
-//! Miroir Rust exact de `engine-js/src/log-entry.model.ts` — une seule implémentation de
-//! *sémantique* (le TS vendu, exécuté par QuickJS), ce module n'en décrit que la **forme** pour
-//! pouvoir la désérialiser côté Rust. Ne jamais ajouter de champ ou de variante ici qui n'existe
-//! pas dans le TS source : toute divergence de forme romprait la désérialisation en silence sur
-//! les champs inconnus (`serde` ignore par défaut les champs JSON non déclarés).
+//! Entrées produites par le parseur natif (`log_parser`) — miroir, à l'origine, de
+//! `log-entry.model.ts` du site, dont le `LogParser` tournait sous QuickJS jusqu'au 2026-12-02.
+//! Les attributs `serde` (noms camelCase) datent de cette époque, où chaque lot traversait la
+//! frontière JS en JSON ; ils restent, sans coût, pour qui voudrait sérialiser une entrée.
 //!
 //! Champs renommés depuis le camelCase TS (`fightId`, `isControlledByAI`, …) vers le snake_case
 //! Rust via `#[serde(rename = "...")]`, un par un plutôt que `rename_all_fields` — plus verbeux,
@@ -50,8 +49,8 @@ pub struct TradeSide {
     pub kamas: i64,
 }
 
-/// Miroir exact de l'union `LogEntry` (`engine-js/src/log-entry.model.ts`) — voir le fichier
-/// source vendu pour la documentation de chaque variante, non dupliquée ici.
+/// Une entrée de `wakfu.log` reconnue par le parseur — voir `log_parser` pour la règle qui
+/// produit chaque variante.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LogEntry {
@@ -243,6 +242,35 @@ impl LogEntry {
     /// `time` (`HH:MM:SS,mmm`) est présent sur toutes les variantes — utile pour trier/afficher
     /// sans `match` exhaustif à chaque appelant.
     pub fn time(&self) -> &str {
+        match self {
+            LogEntry::Chat { time, .. }
+            | LogEntry::KamaGain { time, .. }
+            | LogEntry::KamaLoss { time, .. }
+            | LogEntry::XpGain { time, .. }
+            | LogEntry::SpellCast { time, .. }
+            | LogEntry::Damage { time, .. }
+            | LogEntry::Heal { time, .. }
+            | LogEntry::Armor { time, .. }
+            | LogEntry::EnemyDefeated { time, .. }
+            | LogEntry::EnemyFled { time, .. }
+            | LogEntry::CombatDefeatMarker { time, .. }
+            | LogEntry::TurnEnded { time, .. }
+            | LogEntry::CombatStart { time }
+            | LogEntry::CombatEnd { time, .. }
+            | LogEntry::Loot { time, .. }
+            | LogEntry::ClientLifecycle { time, .. }
+            | LogEntry::MarketOccupation { time, .. }
+            | LogEntry::ItemLoss { time, .. }
+            | LogEntry::InteractiveWalkon { time }
+            | LogEntry::ChallengeResult { time, .. }
+            | LogEntry::LogDateAnchor { time, .. }
+            | LogEntry::FighterJoined { time, .. }
+            | LogEntry::TradeCompleted { time, .. } => time,
+        }
+    }
+
+    /// Accès en écriture à `time` (signature de déduplication du parseur, sans l'heure).
+    pub fn time_mut(&mut self) -> &mut String {
         match self {
             LogEntry::Chat { time, .. }
             | LogEntry::KamaGain { time, .. }

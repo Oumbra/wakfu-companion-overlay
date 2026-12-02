@@ -106,6 +106,19 @@ pub struct SpellTurn {
     pub by_element: Vec<(String, i64)>,
 }
 
+/// **Abandon** : expression SQL (sur la table `fights`, sans alias) vraie pour une « victoire » qui
+/// n'en est pas une. Le log n'écrit aucun marqueur d'abandon, et le parseur déclare victoire dès que
+/// tous les alliés ne sont pas KO : un combat quitté au premier tour reste donc `won`. Heuristique
+/// (2026-12-02, combat de 13 s contre les Super-Vilains) : aucun dégât de personne, ni XP, ni kamas,
+/// ni butin, en moins d'une minute. Les trois conditions de gain sont nécessaires : des victoires à
+/// 0 dégât existent (kamas ou butin seuls, imports du site sans dégâts) et restent des victoires.
+pub(crate) const ABANDONED_SQL: &str = "(fights.won = 1 AND fights.total_damage = 0
+    AND fights.xp_gained = 0 AND COALESCE(fights.kamas_gained, 0) = 0
+    AND fights.duration_ms IS NOT NULL AND fights.duration_ms < 60000
+    AND NOT EXISTS (SELECT 1 FROM fight_loot l WHERE l.fight_id = fights.id AND l.quantity > 0)
+    AND NOT EXISTS (SELECT 1 FROM fight_participants p
+        WHERE p.fight_id = fights.id AND p.damage > 0))";
+
 /// Un combat, ses combattants (dans l'ordre d'écriture) et son butin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FightRow {
@@ -114,6 +127,8 @@ pub struct FightRow {
     pub started_at: i64,
     pub duration_ms: Option<i64>,
     pub won: bool,
+    /// Abandon déduit ([`ABANDONED_SQL`]) : toujours avec `won`, qui ne doit alors pas compter.
+    pub abandoned: bool,
     pub turns: i64,
     pub xp_gained: i64,
     pub kamas_gained: Option<i64>,
@@ -128,13 +143,14 @@ pub struct FightRow {
 impl HistoryStore {
     /// Tous les combats, du plus récent au plus ancien, avec leurs combattants et leur butin.
     pub fn fights(&self) -> Result<Vec<FightRow>, HistoryError> {
+        let sql = format!(
+            "SELECT id, started_at, duration_ms, won, turns, xp_gained, kamas_gained,
+                dungeon_id, dungeon_run_key, fight_type, {ABANDONED_SQL}
+             FROM fights ORDER BY started_at DESC, id"
+        );
         let mut fights: Vec<FightRow> = self
             .conn
-            .prepare_cached(
-                "SELECT id, started_at, duration_ms, won, turns, xp_gained, kamas_gained,
-                    dungeon_id, dungeon_run_key, fight_type
-                 FROM fights ORDER BY started_at DESC, id",
-            )?
+            .prepare_cached(&sql)?
             .query_map([], |row| {
                 Ok(FightRow {
                     id: row.get(0)?,
@@ -147,6 +163,7 @@ impl HistoryStore {
                     dungeon_id: row.get(7)?,
                     dungeon_run_key: row.get(8)?,
                     fight_type: row.get(9)?,
+                    abandoned: row.get(10)?,
                     participants: Vec::new(),
                     loot: Vec::new(),
                 })

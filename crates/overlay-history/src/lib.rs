@@ -64,7 +64,7 @@ pub enum HistoryError {
 const UNTYPED_FIGHTS_PER_RECORD: i64 = 500;
 
 /// Rattrapage des runs déjà fait pour ce référentiel de donjons — changer la clé le relance.
-const DUNGEON_BACKFILL_KEY: &str = "dungeon_backfill:2026-11-28";
+const DUNGEON_BACKFILL_KEY: &str = "dungeon_backfill:2026-12-02";
 
 fn import_done_key(uid: &str) -> String {
     format!("import_done:{uid}")
@@ -163,17 +163,9 @@ impl HistoryStore {
         )?;
         report.dungeon_attached = attached.len();
         touched.extend(attached);
-        // Une fois par version du référentiel des donjons : les combats de boss déjà en base qu'un
-        // donjon ajouté depuis réclame (le faux « Donjon Chacha », 2026-11-28).
-        if !referentiels.dungeons.is_empty()
-            && account::meta_get(&tx, DUNGEON_BACKFILL_KEY)?.is_none()
-        {
-            let attached =
-                derive::backfill_dungeon_runs(&tx, referentiels.catalog, referentiels.dungeons)?;
-            report.dungeon_attached += attached.len();
-            touched.extend(attached);
-            account::meta_set(&tx, DUNGEON_BACKFILL_KEY, "1")?;
-        }
+        let attached = backfill_once(&tx, referentiels)?;
+        report.dungeon_attached += attached.len();
+        touched.extend(attached);
         let untyped: Vec<i64> = tx
             .prepare_cached("SELECT id FROM fights WHERE fight_type IS NULL LIMIT ?1")?
             .query_map([UNTYPED_FIGHTS_PER_RECORD], |row| row.get(0))?
@@ -184,6 +176,23 @@ impl HistoryStore {
         derive::recompute_fight_types(&tx, &touched, referentiels.catalog, referentiels.dungeons)?;
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Rejoue **une fois** par version du référentiel des donjons le rattachement des combats déjà
+    /// en base, sans attendre un lot d'événements : à appeler au démarrage. Renvoie le nombre de
+    /// combats rattachés ou corrigés.
+    pub fn backfill_dungeons(
+        &mut self,
+        referentiels: Referentiels<'_>,
+    ) -> Result<usize, HistoryError> {
+        let tx = self.conn.transaction()?;
+        let mut touched = backfill_once(&tx, referentiels)?;
+        let count = touched.len();
+        touched.sort_unstable();
+        touched.dedup();
+        derive::recompute_fight_types(&tx, &touched, referentiels.catalog, referentiels.dungeons)?;
+        tx.commit()?;
+        Ok(count)
     }
 
     /// Le compte du site dont l'historique est importé — voir `account`. Pose la clé du site sur
@@ -252,6 +261,21 @@ impl HistoryStore {
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Une fois par version du référentiel des donjons ([`DUNGEON_BACKFILL_KEY`]) : les combats déjà
+/// en base qu'un donjon ajouté ou corrigé depuis réclame (le faux « Donjon Chacha », 2026-11-28 ;
+/// Super-Vilains et Hammamamoule, 2026-12-02). Renvoie les combats rattachés ou corrigés.
+fn backfill_once(
+    tx: &rusqlite::Transaction<'_>,
+    referentiels: Referentiels<'_>,
+) -> Result<Vec<i64>, HistoryError> {
+    if referentiels.dungeons.is_empty() || account::meta_get(tx, DUNGEON_BACKFILL_KEY)?.is_some() {
+        return Ok(Vec::new());
+    }
+    let attached = derive::backfill_dungeon_runs(tx, referentiels.catalog, referentiels.dungeons)?;
+    account::meta_set(tx, DUNGEON_BACKFILL_KEY, "1")?;
+    Ok(attached)
 }
 
 #[cfg(test)]

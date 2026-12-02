@@ -16,8 +16,7 @@
 //!   « Journal détaillé » de la fenêtre Options ([`set_verbose`]).
 //! - **Rien de personnel en `info`** (constat C6 de `docs/analyse-rgpd.md`, 2026-09-18) : ni nom
 //!   de personnage, ni pseudonyme d'autre joueur, ni chemin portant le nom de compte du système
-//!   (`overlay_ingest::privacy::redact_path`), ni code d'appairage, ni contenu d'un lot refusé
-//!   (`EngineError::Deserialize` n'en rend que la forme). Tout cela existe encore, en `debug!`,
+//!   (`overlay_ingest::privacy::redact_path`), ni code d'appairage, ni contenu d'une ligne du chat. Tout cela existe encore, en `debug!`,
 //!   derrière la case ci-dessus — décochée par défaut. Le fichier est local et n'est jamais
 //!   téléversé, mais il vit 14 jours et s'envoie tel quel avec un rapport de bug : ce qu'il
 //!   contient par défaut est ce qu'on accepte de voir partir avec.
@@ -74,7 +73,7 @@ const DEFAULT_FILTER: &str = "info,wgpu_hal=warn,wgpu_core=warn,naga=warn";
 /// Filtre du mode « Journal détaillé » : `debug` sur le code de l'appli, dépendances graphiques
 /// toujours muselées (un `debug` global sur `wgpu`/`naga` noierait le fichier en quelques
 /// secondes, et ce n'est pas ce que l'utilisateur demande en cochant la case).
-const VERBOSE_FILTER: &str = "debug,wgpu_hal=warn,wgpu_core=warn,naga=warn,rquickjs=info";
+const VERBOSE_FILTER: &str = "debug,wgpu_hal=warn,wgpu_core=warn,naga=warn";
 
 /// **Plafond de taille du journal, par jour** (16 Mio) — constat C6 de `docs/analyse-rgpd.md`.
 ///

@@ -18257,7 +18257,7 @@
 {"bossMonsterId":[2582],"bracket":155,"fr":"Château du Wa Wabbit","hasPreBossArchi":false,"id":72,"level":141,"monsterFamilyId":[105],"picture":"bossIllustrations/72.png","type":"THREE_PLAYERS"},
 {"bossMonsterId":[2556],"bracket":140,"fr":"Palais Lenald","hasPreBossArchi":false,"id":73,"level":126,"monsterFamilyId":[102],"picture":"bossIllustrations/73.png","type":"FOUR_ROOMS"},
 {"bossMonsterId":[2605],"bracket":155,"fr":"Laboratoire de Womewo","hasPreBossArchi":false,"id":74,"level":141,"monsterFamilyId":[106],"picture":"bossIllustrations/74.png","type":"THREE_ROOMS"},
-{"bossMonsterId":[2708],"bracket":110,"fr":"Repaire des Super-Vilains","hasPreBossArchi":false,"id":79,"level":96,"monsterFamilyId":[115],"picture":"bossIllustrations/79.png","type":"THREE_PLAYERS"},
+{"bossMonsterId":[2714],"bracket":110,"fr":"Repaire des Super-Vilains","hasPreBossArchi":false,"id":79,"level":96,"monsterFamilyId":[115],"picture":"bossIllustrations/79.png","type":"THREE_PLAYERS"},
 {"bossMonsterId":[2774],"bracket":65,"fr":"Donjon Bwork","hasPreBossArchi":false,"id":80,"level":51,"monsterFamilyId":[36],"picture":"bossIllustrations/80.png","type":"THREE_ROOMS"},
 {"bossMonsterId":[2768],"bracket":65,"fr":"L'Antre oubliée","hasPreBossArchi":false,"id":81,"level":51,"monsterFamilyId":[35],"picture":"bossIllustrations/81.png","type":"TWO_ROOMS"},
 {"bossMonsterId":[2827],"bracket":125,"fr":"Fosse du Tourmenteur","hasPreBossArchi":false,"id":82,"level":111,"monsterFamilyId":[109],"picture":"bossIllustrations/82.png","type":"THREE_PLAYERS"},

@@ -1,243 +1,106 @@
-//! `LogParser` vendu (voir `engine-js/`), embarqué en QuickJS (`rquickjs`) — validé par le spike
-//! S2 (`spikes/s2-engine-quickjs/`, ~28 000 lignes/s sur un vrai `wakfu.log`).
+//! Enveloppe du parseur natif ([`crate::log_parser::LogParser`]) : le pont entre les
+//! `LineBatch` d'`overlay-ingest` et l'agrégation de session ([`crate::session::Engine`]).
 //!
-//! Volontairement mono-thread et non `Send` (QuickJS n'est pas thread-safe) : c'est cohérent avec
-//! le modèle d'exécution du plan (§3), où l'Engine possède un thread dédié rien qu'à lui.
+//! Remplace l'ancien `LogParser` TypeScript exécuté sous QuickJS (retiré le 2026-12-02, après un
+//! test différentiel qui a donné les mêmes entrées sur les logs de test et sur 20 000 lignes
+//! synthétiques, pour des lots de 1 à 2 000 lignes). L'API est restée la même (`&self`, catalogue
+//! remplaçable en place) pour ne rien changer chez les appelants.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use arc_swap::ArcSwap;
-use rquickjs::{Context, Function, Object, Runtime};
 
 use crate::catalog::CatalogIndex;
+use crate::log_parser::LogParser;
 use crate::model::LogEntry;
 
-const ENGINE_BUNDLE: &str = include_str!("../engine-js/dist/engine.bundle.js");
-
+/// Erreur du moteur de parsing — **aucune variante** : le parseur natif ne peut pas échouer (une
+/// ligne qu'il ne comprend pas est simplement ignorée). Le type reste pour la signature publique
+/// d'[`crate::session::Engine`] (`new`, `ingest_batch`), que ses appelants traitent déjà comme
+/// faillible ; une valeur de ce type ne peut pas exister.
 #[derive(Debug, thiserror::Error)]
-pub enum EngineError {
-    #[error("erreur QuickJS : {0}")]
-    QuickJs(#[from] rquickjs::Error),
-    /// Échec de désérialisation d'un lot analysé par le parser vendu.
-    ///
-    /// **Ni le JSON reçu ni le message brut de `serde_json` ne sont rendus par `Display`**
-    /// (constat C6 de `docs/analyse-rgpd.md`) : le lot contient les entrées `Chat { author,
-    /// message }` du moment, et le message de `serde_json` cite volontiers la valeur fautive
-    /// (« invalid type: string "…" »). Recopier l'un ou l'autre dans un journal conservé 14 jours
-    /// contredisait la promesse « le contenu du chat n'est ni transmis ni écrit sur disque » — et
-    /// ce chemin-là est précisément celui qu'emprunte un incident, donc le plus susceptible d'être
-    /// joint à un rapport de bug.
-    ///
-    /// Ce qu'il reste, [`DeserializeContext`], suffit à situer et à rejouer le défaut : nature de
-    /// l'erreur, position, taille du lot, et les valeurs de `kind` qu'il portait. Le détail
-    /// complet reste accessible à l'appelant par [`std::error::Error::source`], à ne journaliser
-    /// qu'en `debug` (réglage « Journal détaillé »).
-    #[error("désérialisation d'un LogEntry a échoué : {context}")]
-    Deserialize {
-        source: serde_json::Error,
-        context: DeserializeContext,
-    },
-}
+pub enum EngineError {}
 
-/// Ce qu'on garde d'un lot que `serde` a refusé : sa FORME, jamais son contenu — voir
-/// [`EngineError::Deserialize`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeserializeContext {
-    /// `data` (JSON valide mais forme inattendue), `syntax`, `eof` ou `io`.
-    pub classification: &'static str,
-    /// Position de l'erreur dans le JSON produit par le parser vendu — 1-based, `serde_json`.
-    pub line: usize,
-    pub column: usize,
-    /// Taille du lot refusé, en octets : distingue une entrée isolée d'un rattrapage entier.
-    pub bytes: usize,
-    /// Les valeurs du champ discriminant `kind` portées par le lot, dédupliquées et ordonnées —
-    /// vide si le JSON n'est même pas analysable en `serde_json::Value`. Ce sont des noms de
-    /// VARIANTES (`chat`, `fighter-joined`…), pas des données de joueur.
-    pub kinds: Vec<String>,
-}
-
-impl std::fmt::Display for DeserializeContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} à la ligne {} colonne {}, lot de {} octet(s)",
-            self.classification, self.line, self.column, self.bytes
-        )?;
-        if self.kinds.is_empty() {
-            f.write_str(", aucun `kind` lisible")
-        } else {
-            write!(f, ", kind(s) : {}", self.kinds.join(", "))
-        }
-    }
-}
-
-impl DeserializeContext {
-    fn new(json: &str, source: &serde_json::Error) -> Self {
-        use serde_json::error::Category;
-        Self {
-            classification: match source.classify() {
-                Category::Io => "erreur d'entrée/sortie",
-                Category::Syntax => "JSON mal formé",
-                Category::Data => "forme inattendue",
-                Category::Eof => "JSON tronqué",
-            },
-            line: source.line(),
-            column: source.column(),
-            bytes: json.len(),
-            kinds: kinds_of(json),
-        }
-    }
-}
-
-/// Relit le lot uniquement pour en extraire les valeurs de `kind` — le seul champ dont on sait
-/// qu'il ne porte aucune donnée de joueur (c'est le tag `#[serde(tag = "kind")]` de
-/// [`LogEntry`], donc un ensemble fermé de noms de variantes). Tout le reste est laissé de côté.
-fn kinds_of(json: &str) -> Vec<String> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
-    let entries: Vec<&serde_json::Value> = match &value {
-        serde_json::Value::Array(items) => items.iter().collect(),
-        other => vec![other],
-    };
-    let mut kinds: Vec<String> = entries
-        .iter()
-        .filter_map(|entry| entry.get("kind"))
-        .filter_map(serde_json::Value::as_str)
-        // Une valeur de `kind` inattendue reste un nom de variante côté parser vendu, mais rien
-        // ne le garantit si le JSON est corrompu : bornée, pour ne pas recopier une ligne entière.
-        .map(|kind| kind.chars().take(32).collect::<String>())
-        .collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    kinds
-}
-
-fn deserialize<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, EngineError> {
-    serde_json::from_str(json).map_err(|source| EngineError::Deserialize {
-        context: DeserializeContext::new(json, &source),
-        source,
-    })
-}
-
-/// Enveloppe QuickJS + `LogParser` vendu. Ne connaît **que** le parsing ligne à ligne — la
+/// Parseur ligne à ligne et catalogue qu'il consulte. Ne connaît **que** le parsing — la
 /// sémantique `is_initial_load` / reset (§5.3) est gérée par [`crate::session::Engine`], qui
 /// enveloppe celui-ci ; voir sa documentation pour l'explication complète.
 pub struct LogParserEngine {
-    // Jamais relu directement après la construction : sa seule raison d'être est de garder le
-    // runtime QuickJS vivant tant que `context` existe (le contexte emprunte le runtime).
-    _runtime: Runtime,
-    context: Context,
-    /// Catalogue consulté par `hostIsKnownMonsterName` (voir `new`) — `Arc<ArcSwap<_>>` plutôt
-    /// qu'une copie figée à la construction : `set_catalog` le met à jour EN PLACE (appelé par
-    /// `crate::session::Engine::set_catalog`, lui-même relayé par l'hôte au fil du chargement du
-    /// catalogue réseau/disque, voir `overlay-ui`), et la fermeture JS ci-dessous lit la version
-    /// courante à CHAQUE appel — jamais besoin de re-enregistrer la fonction JS après un
-    /// rafraîchissement.
+    /// `Mutex` pour garder l'API en `&self` ; jamais contendu (un seul thread moteur, §3).
+    parser: Mutex<LogParser>,
+    /// Catalogue consulté par le garde-fou « monstre connu » du parseur — `Arc<ArcSwap<_>>` :
+    /// `set_catalog` le met à jour EN PLACE et la fermeture lit la version courante à chaque appel.
     catalog: Arc<ArcSwap<CatalogIndex>>,
 }
 
+impl Default for LogParserEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LogParserEngine {
-    pub fn new() -> Result<Self, EngineError> {
-        let runtime = Runtime::new()?;
-        let context = Context::full(&runtime)?;
+    pub fn new() -> Self {
         let catalog = Arc::new(ArcSwap::from_pointee(CatalogIndex::default()));
-
-        context.with(|ctx| -> Result<(), rquickjs::Error> {
-            // Posé sur les globals AVANT d'évaluer le bundle : `entry.ts` le lit dès l'évaluation
-            // du module (construction du singleton `LogParser`, voir sa doc) — l'ordre inverse
-            // laisserait `globalThis.hostIsKnownMonsterName` indéfini pour ce premier appel.
-            //
-            // Miroir de `StatsStoreService` (`isKnownMonsterName: (name) =>
-            // this.catalog.isKnownWakfuMonsterName(name)`) : seule façon de protéger un vrai
-            // monstre qui se révèle en cours de combat (mimique, brèche) contre le repli
-            // "invocation sans annonce" du parser vendu — sans ce garde-fou, N'IMPORTE QUEL
-            // combattant qui rejoint dans la fenêtre `SUMMON_JOIN_WINDOW_MS` suivant une annonce
-            // d'invocation SANS RAPPORT se voit à tort attribuer `summonedBy`, voir
-            // `session.rs::upsert_fighter`. Retour utilisateur 2026-09-02 (capture d'écran à
-            // l'appui) : une invocation de mécanisme apparaissait à tort côté ennemis, faute de
-            // suivre `summonedBy` — corrigé côté Rust par `upsert_fighter`, mais qui dépend de ce
-            // garde-fou pour ne jamais avaler à tort un vrai monstre.
-            let catalog_for_closure = Arc::clone(&catalog);
-            let is_known_monster_name = Function::new(ctx.clone(), move |name: String| -> bool {
-                catalog_for_closure
-                    .load()
-                    .find_monster_icon(&name, None)
-                    .is_some()
-            })?;
-            ctx.globals()
-                .set("hostIsKnownMonsterName", is_known_monster_name)?;
-            ctx.eval::<(), _>(ENGINE_BUNDLE)
-        })?;
-
-        Ok(Self {
-            _runtime: runtime,
-            context,
+        // Miroir de `StatsStoreService` côté site (`isKnownMonsterName`) : seule façon de protéger
+        // un vrai monstre qui se révèle en cours de combat (mimique, brèche) contre le repli
+        // « invocation sans annonce » du parseur — sans ce garde-fou, N'IMPORTE QUEL combattant qui
+        // rejoint dans la fenêtre suivant une annonce d'invocation SANS RAPPORT se voit attribuer
+        // `summonedBy` à tort (retour utilisateur 2026-09-02, voir `session.rs::upsert_fighter`).
+        let catalog_for_closure = Arc::clone(&catalog);
+        let parser = LogParser::new(Box::new(move |name: &str| {
+            catalog_for_closure
+                .load()
+                .find_monster_icon(name, None)
+                .is_some()
+        }));
+        Self {
+            parser: Mutex::new(parser),
             catalog,
-        })
+        }
     }
 
-    /// Remplace le catalogue consulté par `hostIsKnownMonsterName` — appelé par
+    fn parser(&self) -> MutexGuard<'_, LogParser> {
+        // Un panic sous le verrou ne laisse rien d'incohérent qui vaille de tout arrêter : le
+        // parseur se resynchronise de lui-même sur les lignes suivantes.
+        self.parser
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Remplace le catalogue consulté par le garde-fou « monstre connu » — appelé par
     /// `crate::session::Engine::set_catalog`, lui-même relayé par l'hôte (`overlay-ui`) à chaque
-    /// (re)chargement du catalogue (cache disque puis réseau, voir `overlay-sync::catalog_cache`).
-    /// Prend directement l'`Arc` déjà détenu par l'hôte (son propre `Arc<ArcSwap<CatalogIndex>>`,
-    /// voir `main.rs`) plutôt qu'une valeur possédée : `CatalogIndex` n'a aucune raison d'être
-    /// `Clone` (~11 700 entrées), un simple partage de référence suffit ici comme partout ailleurs
-    /// dans l'overlay où ce catalogue circule. Un catalogue vide (`CatalogIndex::default`, valeur
-    /// initiale de `new` avant tout appel) ne fait échouer aucun combat en cours : le garde-fou
-    /// refuse simplement toute protection tant qu'il n'a rien à consulter, comportement historique
-    /// du parser vendu (voir sa doc).
+    /// (re)chargement du catalogue. Un catalogue vide (valeur initiale) ne fait échouer aucun
+    /// combat : le garde-fou ne protège simplement personne tant qu'il n'a rien à consulter.
     pub fn set_catalog(&self, catalog: Arc<CatalogIndex>) {
         self.catalog.store(catalog);
     }
 
     /// Analyse un lot de lignes déjà lues (voir `overlay_ingest::LineBatch::lines`) et vide dans
-    /// la foulée l'éventuel enregistrement multi-lignes en attente (`entry.ts::flush`, voir sa
-    /// doc : c'est l'usage prévu, pas seulement une fin de fichier — sans effet de bord si rien
-    /// n'était en attente).
-    pub fn parse_lines(&self, lines: &[String]) -> Result<Vec<LogEntry>, EngineError> {
-        self.context.with(|ctx| {
-            let engine: Object = ctx.globals().get("wakfuEngine")?;
-
-            let parse_batch: Function = engine.get("parseBatch")?;
-            let joined = lines.join("\n");
-            let batch_json: String = parse_batch.call((joined,))?;
-            let mut entries: Vec<LogEntry> = deserialize(&batch_json)?;
-
-            let flush: Function = engine.get("flush")?;
-            let flushed_json: String = flush.call(())?;
-            if !flushed_json.is_empty() {
-                entries.push(deserialize(&flushed_json)?);
-            }
-
-            Ok(entries)
-        })
+    /// la foulée l'éventuel enregistrement multi-lignes en attente (sans effet si rien n'attendait).
+    pub fn parse_lines(&self, lines: &[String]) -> Vec<LogEntry> {
+        let mut parser = self.parser();
+        let mut entries: Vec<LogEntry> = lines
+            .iter()
+            .flat_map(|line| line.split('\n'))
+            .filter_map(|line| parser.parse_line(line))
+            .collect();
+        entries.extend(parser.flush());
+        entries
     }
 
     /// Réinitialise tout l'état interne du parser — à appeler au début d'une nouvelle « session »
     /// de lecture (reconnexion ou rotation, jamais au milieu d'un rattrapage qui continuerait sur
     /// plusieurs lots, voir [`crate::session::Engine`]).
-    pub fn reset(&self) -> Result<(), EngineError> {
-        self.context.with(|ctx| {
-            let engine: Object = ctx.globals().get("wakfuEngine")?;
-            let reset: Function = engine.get("resetParser")?;
-            reset.call::<(), ()>(())
-        })?;
-        Ok(())
+    pub fn reset(&self) {
+        self.parser().reset();
     }
 
     /// Fait oublier au parser un combat qui n'aura jamais son `[FIGHT] End fight` (client fermé en
-    /// plein combat) — voir `LogParser.closeFight` et [`crate::session::Engine::ingest_batch`], qui
-    /// l'appelle pour chaque combat qu'il suspend. Sans cela, le parser continue de désigner ce
-    /// combat fantôme comme seul combat actif et lui rattache toute ligne sans nom (butin, gain de
-    /// kamas hors combat) — c'est le bug que le web a corrigé de la même façon, depuis son store.
-    pub fn close_fight(&self, fight_id: i64) -> Result<(), EngineError> {
-        self.context.with(|ctx| {
-            let engine: Object = ctx.globals().get("wakfuEngine")?;
-            let close: Function = engine.get("closeFight")?;
-            close.call::<(i64,), ()>((fight_id,))
-        })?;
-        Ok(())
+    /// plein combat) — voir [`crate::session::Engine::ingest_batch`], qui l'appelle pour chaque
+    /// combat qu'il suspend. Sans cela, le parser continue de désigner ce combat fantôme comme seul
+    /// combat actif et lui rattache toute ligne sans nom (butin, gain de kamas hors combat).
+    pub fn close_fight(&self, fight_id: i64) {
+        self.parser().close_fight(fight_id);
     }
 }
 
@@ -246,52 +109,10 @@ mod tests {
     use super::*;
     use crate::model::LogEntry;
 
-    /// Garde-fou du constat C6 : ce que l'erreur de désérialisation rend lisible ne doit JAMAIS
-    /// contenir le lot — un message de chat s'y retrouverait, et de là dans le journal de session.
-    #[test]
-    fn l_erreur_de_deserialisation_ne_recopie_pas_le_lot() {
-        // Forme volontairement fautive (`damage` attendu en nombre) sur une entrée de chat :
-        // c'est exactement le cas que le constat décrit.
-        let lot = r#"[{"kind":"chat","time":"10:00:00","channel":"commerce","author":"Oumbra","message":"WTS mon secret"},{"kind":"fight-start","fightId":"pas un nombre"}]"#;
-        let err =
-            deserialize::<Vec<LogEntry>>(lot).expect_err("ce lot ne doit pas se désérialiser");
-        let rendu = err.to_string();
-        for interdit in ["WTS mon secret", "Oumbra", "pas un nombre"] {
-            assert!(
-                !rendu.contains(interdit),
-                "l'erreur rendue ne doit pas contenir {interdit:?} : {rendu}"
-            );
-        }
-        // …tout en restant diagnostiquable : nature, position, taille et variantes du lot.
-        let EngineError::Deserialize { context, .. } = &err else {
-            panic!("variante inattendue : {err}");
-        };
-        assert_eq!(context.bytes, lot.len());
-        assert_eq!(context.kinds, vec!["chat", "fight-start"]);
-        assert!(
-            rendu.contains("chat"),
-            "les `kind` situent le lot : {rendu}"
-        );
-    }
-
-    /// Un lot syntaxiquement cassé ne livre aucun `kind` — et surtout aucun fragment de ligne.
-    #[test]
-    fn l_erreur_sur_un_json_casse_reste_muette() {
-        let lot = r#"[{"kind":"chat","author":"Oumbra","message":"WTS mon secr"#;
-        let err = deserialize::<Vec<LogEntry>>(lot).expect_err("JSON tronqué");
-        let rendu = err.to_string();
-        assert!(!rendu.contains("Oumbra"), "{rendu}");
-        assert!(!rendu.contains("WTS"), "{rendu}");
-        let EngineError::Deserialize { context, .. } = &err else {
-            panic!("variante inattendue : {err}");
-        };
-        assert!(context.kinds.is_empty(), "{:?}", context.kinds);
-    }
-
     /// Lignes réelles (format vendu, mêmes textes que `log-parser.spec.ts` côté web — voir son test
     /// "identifie une invocation SANS aucune annonce 'Invoque' détectable") : "SorHon" fait tomber
     /// des "Rocher" au sol via `INVOCATION_INSTANTIATED_RE`, SANS annonce "X: Invoque ..." — le seul
-    /// repli qu'`hostIsKnownMonsterName` doit pouvoir bloquer si "Rocher" est un vrai monstre
+    /// repli qu'`garde-fou « monstre connu »` doit pouvoir bloquer si "Rocher" est un vrai monstre
     /// catalogué (voir `LogParserEngine::new`).
     fn lignes_sorhon_rocher() -> Vec<String> {
         [
@@ -349,12 +170,12 @@ mod tests {
     /// 452 ms (la plus tardive observée) l'est toujours.
     #[test]
     fn un_relancer_rapide_du_meme_sort_nest_plus_deduplique() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
-        let entries = engine.parse_lines(&lignes_relancers(724)).expect("parsing");
+        let engine = LogParserEngine::new();
+        let entries = engine.parse_lines(&lignes_relancers(724));
         assert_eq!(casts(&entries), 2, "relancer réel à 724 ms");
 
-        engine.reset().expect("reset");
-        let entries = engine.parse_lines(&lignes_relancers(452)).expect("parsing");
+        engine.reset();
+        let entries = engine.parse_lines(&lignes_relancers(452));
         assert_eq!(casts(&entries), 1, "copie multi-compte à 452 ms");
     }
 
@@ -362,8 +183,8 @@ mod tests {
     /// au combat courant, avec les secondes reportées.
     #[test]
     fn la_fin_de_tour_du_joueur_est_un_evenement_rattache_au_combat() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
-        let entries = engine.parse_lines(&lignes_relancers(724)).expect("parsing");
+        let engine = LogParserEngine::new();
+        let entries = engine.parse_lines(&lignes_relancers(724));
         let turn_ended = entries
             .iter()
             .find(|e| matches!(e, LogEntry::TurnEnded { .. }))
@@ -401,10 +222,8 @@ mod tests {
 
     #[test]
     fn un_degat_sur_cible_ambigue_reste_dans_le_combat_ou_quelquun_a_agi() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
-        let entries = engine
-            .parse_lines(&lignes_deux_combats_concurrents())
-            .expect("parsing");
+        let engine = LogParserEngine::new();
+        let entries = engine.parse_lines(&lignes_deux_combats_concurrents());
         let damages: Vec<(Option<i64>, String, i64)> = entries
             .iter()
             .filter_map(|e| match e {
@@ -431,7 +250,7 @@ mod tests {
     /// crédité au Sacrieur, libellé du nom du passif.
     #[test]
     fn le_retour_de_flamme_du_sacrieur_est_un_soin_negatif() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
+        let engine = LogParserEngine::new();
         let lignes: Vec<String> = [
             " INFO 10:00:00,000 [T] (a:1) - [_FL_] fightId=1 Oumbra breed : 11 [1] isControlledByAI=false obstacleId : -1 join the fight at {P}",
             " INFO 10:00:00,001 [T] (a:1) - [_FL_] fightId=1 Grokoko breed : 10 [-1] isControlledByAI=true obstacleId : -1 join the fight at {P}",
@@ -442,7 +261,7 @@ mod tests {
         .into_iter()
         .map(str::to_string)
         .collect();
-        let entries = engine.parse_lines(&lignes).expect("parsing");
+        let entries = engine.parse_lines(&lignes);
         let damages: Vec<(String, String, i64)> = entries
             .iter()
             .filter_map(|e| match e {
@@ -485,10 +304,8 @@ mod tests {
 
     #[test]
     fn sans_catalogue_le_repli_dinvocation_avale_nimporte_quel_nouveau_venu() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
-        let entries = engine
-            .parse_lines(&lignes_sorhon_rocher())
-            .expect("parsing");
+        let engine = LogParserEngine::new();
+        let entries = engine.parse_lines(&lignes_sorhon_rocher());
         assert_eq!(
             rocher_summoned_by(&entries),
             Some("SorHon".to_string()),
@@ -498,13 +315,11 @@ mod tests {
 
     #[test]
     fn un_monstre_catalogue_nest_jamais_avale_par_le_repli_dinvocation() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
+        let engine = LogParserEngine::new();
         engine.set_catalog(Arc::new(CatalogIndex::from_json(&serde_json::json!({
             "monsters": [[1, "Rocher", "999", -1, 0, 0, 0]],
         }))));
-        let entries = engine
-            .parse_lines(&lignes_sorhon_rocher())
-            .expect("parsing");
+        let entries = engine.parse_lines(&lignes_sorhon_rocher());
         assert_eq!(
             rocher_summoned_by(&entries),
             None,
@@ -517,14 +332,14 @@ mod tests {
     /// canal public ne redate plus l'historique ; seule la ligne technique du client fait foi.
     #[test]
     fn une_fausse_date_dans_le_chat_n_ancre_pas_l_historique() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
+        let engine = LogParserEngine::new();
         let lines = [
             " INFO 14:18:46,005 [main] (eEt:113) - 1.92 (build -1 [2026-08-20 @ 14H18min45])",
             " INFO 14:20:00,000 [AWT-EventQueue-0] (aZr:94) - [Commerce] Escroc : vends Gelano [2019-01-01 @ 00H00min00]",
             " INFO 14:20:01,000 [AWT-EventQueue-0] (aZr:94) - [Commerce] Escroc : encore",
         ]
         .map(String::from);
-        let entries = engine.parse_lines(&lines).expect("parsing");
+        let entries = engine.parse_lines(&lines);
         let anchors: Vec<_> = entries
             .iter()
             .filter_map(|entry| match entry {
@@ -570,15 +385,13 @@ mod tests {
             .collect()
     }
 
-    /// Règle de mécanique de combat vendue (`engine-js/src/combat-mechanics/`) : contre
+    /// Règle de mécanique de combat (`FightParseState::resolve_ignemikhal`) : contre
     /// Ignemikhal, le dégât répercuté par « Protection pourpre » est crédité au lanceur du sort
     /// précédent, pas au dernier monstre à avoir reçu le passif.
     #[test]
     fn protection_pourpre_est_creditee_au_lanceur_contre_ignemikhal() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
-        let entries = engine
-            .parse_lines(&lignes_protection_pourpre("Ignemikhal"))
-            .expect("parsing");
+        let engine = LogParserEngine::new();
+        let entries = engine.parse_lines(&lignes_protection_pourpre("Ignemikhal"));
         assert_eq!(
             degats_sur(&entries, "Ignemikhal"),
             vec![("Anonyme-Cra1".to_string(), "Protection pourpre".to_string())]
@@ -588,10 +401,8 @@ mod tests {
     /// Sans Ignemikhal dans le combat, la règle reste inactive : résolution générique inchangée.
     #[test]
     fn protection_pourpre_reste_generique_sans_ignemikhal() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
-        let entries = engine
-            .parse_lines(&lignes_protection_pourpre("Autre Boss"))
-            .expect("parsing");
+        let engine = LogParserEngine::new();
+        let entries = engine.parse_lines(&lignes_protection_pourpre("Autre Boss"));
         assert_eq!(
             degats_sur(&entries, "Autre Boss"),
             vec![("Elitendard".to_string(), "Protection pourpre".to_string())]
@@ -603,12 +414,12 @@ mod tests {
     /// monstre porteur du passif — mêmes totaux que `ignemikhal.mechanic.spec.ts`.
     #[test]
     fn protection_pourpre_sur_le_combat_reel() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
+        let engine = LogParserEngine::new();
         let lignes: Vec<String> = include_str!("../tests/ignemikhal_protection_pourpre.log")
             .lines()
             .map(str::to_string)
             .collect();
-        let entries = engine.parse_lines(&lignes).expect("parsing");
+        let entries = engine.parse_lines(&lignes);
         let mut par_attaquant = std::collections::BTreeMap::<String, i64>::new();
         let mut nombre = 0;
         for entry in &entries {
@@ -680,7 +491,7 @@ mod tests {
     /// statut posé par un joueur qui se propage d'un monstre à l'autre revient au joueur.
     #[test]
     fn les_effets_sont_suivis_par_porteur() {
-        let engine = LogParserEngine::new().expect("moteur QuickJS");
+        let engine = LogParserEngine::new();
         let lignes = lignes_effets(&[
             ("20:00:00,000", "JOIN Anonyme-Ouginak1 false"),
             ("20:00:00,001", "JOIN Anonyme-Eniripsa1 false"),
@@ -727,7 +538,7 @@ mod tests {
                 "Grokokolantha: -1 585 PV (Feu) (Bombe collante)",
             ),
         ]);
-        let entries = engine.parse_lines(&lignes).expect("parsing");
+        let entries = engine.parse_lines(&lignes);
         let attendu = |k: &str, cible: &str, auteur: &str| {
             (k.to_string(), cible.to_string(), auteur.to_string())
         };

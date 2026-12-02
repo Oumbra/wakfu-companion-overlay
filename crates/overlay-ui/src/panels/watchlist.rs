@@ -1861,12 +1861,9 @@ fn paint_pill_glyph(
         // quart de tour autour de son centre : il remplit alors `rect`.
         let upright =
             egui::Rect::from_center_size(rect.center(), egui::vec2(rect.height(), rect.width()));
-        let mut mesh = egui::Mesh::with_texture(ds.icon(icon).id());
-        mesh.add_rect_with_uv(
-            upright,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            tint,
-        );
+        let tex = ds.icon(icon);
+        let mut mesh = egui::Mesh::with_texture(tex.id);
+        mesh.add_rect_with_uv(upright, tex.uv, tint);
         mesh.rotate(
             egui::emath::Rot2::from_angle(std::f32::consts::FRAC_PI_2),
             rect.center(),

@@ -600,4 +600,19 @@ mod tests {
         let dungeons = dungeons_fixture();
         assert!(find_dungeon_for_enemies(&catalog, &dungeons, &names(&["Inconnu"])).is_none());
     }
+
+    /// Repaire des Super-Vilains (2026-12-02) : le référentiel livré désigne Lardevil, le boss du
+    /// catalogue, et non Merkator (correction `CORRECTIONS_BOSS` de `tools/referentiel`).
+    #[test]
+    fn super_vilains_resolus_par_lardevil_dans_le_referentiel_livre() {
+        let referentiel = crate::referentiel::load();
+        let dungeon = find_dungeon_for_enemies(
+            &referentiel.catalog,
+            &referentiel.dungeons,
+            &names(&["Lardevil", "Merkator"]),
+        )
+        .unwrap();
+        assert_eq!(dungeon.id, 79);
+        assert!(referentiel.dungeons.find_by_boss_monster_id(2708).is_none());
+    }
 }

@@ -107,6 +107,7 @@ pub(crate) fn backfill_dungeon_runs(
     if dungeons.is_empty() {
         return Ok(Vec::new());
     }
+    let released = release_misattributed_bosses(tx, catalog, dungeons)?;
     let candidates: Vec<(i64, i64, i64)> = {
         let mut statement = tx.prepare_cached(
             "SELECT f.id, f.started_at, p.monster_id
@@ -135,9 +136,44 @@ pub(crate) fn backfill_dungeon_runs(
             dungeons,
         )?);
     }
+    // Un combat détaché sans run retrouvé garde son type à recalculer.
+    attached.extend(released);
     attached.sort_unstable();
     attached.dedup();
     Ok(attached)
+}
+
+/// **Combats de boss mal attribués** (2026-12-02) : un combat rattaché à un donjon que le
+/// référentiel corrigé ne lui donne plus — le boss d'Hammamamoule, partagé avec une brèche ultime,
+/// rangé dans la brèche — perd son donjon et sa clé de run, pour que le rattrapage le rattache au
+/// bon. Seuls les combats qui révèlent eux-mêmes un AUTRE donjon sont concernés : une salle
+/// rattachée par son run ne révèle rien et reste en place. Rend les combats détachés.
+fn release_misattributed_bosses(
+    tx: &Transaction<'_>,
+    catalog: &CatalogIndex,
+    dungeons: &DungeonIndex,
+) -> rusqlite::Result<Vec<i64>> {
+    let attributed: Vec<(i64, i64)> = {
+        let mut statement =
+            tx.prepare_cached("SELECT id, dungeon_id FROM fights WHERE dungeon_id IS NOT NULL")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    let mut released = Vec::new();
+    let mut statement = tx.prepare_cached(
+        "UPDATE fights SET dungeon_id = NULL, dungeon_run_key = NULL WHERE id = ?1",
+    )?;
+    for (id, stored) in attributed {
+        let enemies = enemy_names(tx, id)?;
+        let detected = find_dungeon_for_enemies(catalog, dungeons, &enemies);
+        if detected.is_some_and(|dungeon| dungeon.id != stored) {
+            statement.execute([id])?;
+            released.push(id);
+        }
+    }
+    Ok(released)
 }
 
 fn recompute_runs_in(

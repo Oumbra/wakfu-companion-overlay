@@ -1,4 +1,4 @@
-//! Parité du parseur vendu (`engine-js/`) avec celui du site : ce fichier couvre les trois
+//! Parité du parseur (`log_parser`) avec celui du site : ce fichier couvre les trois
 //! signaux portés le 2026-09-19 depuis `wakfu-companion` — cycle de vie du client
 //! (`client-lifecycle`), perte d'objet (`item-loss`, signature du démantèlement) et fermeture de
 //! session marchand/HDV par « On annule » —, plus l'oubli du combat fantôme par le parser

@@ -90,11 +90,18 @@ impl GenderPair {
 /// (classe, sexe, grisé, côté en pixels) — clé d'un portrait réduit.
 type FitKey = (&'static str, Gender, bool, u32);
 
-pub struct PortraitAtlas {
+/// Textures natives (couleur + grisées), décodées au premier portrait demandé — voir
+/// [`PortraitAtlas::load`].
+struct NativeTextures {
     color: HashMap<&'static str, GenderPair>,
     /// Version grisée précalculée de chaque portrait — voir la doc de module pour pourquoi ce
     /// n'est pas un simple `tint()` à l'affichage.
     grey: HashMap<&'static str, GenderPair>,
+}
+
+pub struct PortraitAtlas {
+    ctx: egui::Context,
+    native: std::sync::OnceLock<NativeTextures>,
     /// Portraits réduits à la taille exacte où ils sont peints — voir [`Self::texture_fit`].
     /// Clé : (classe, sexe, grisé, côté en pixels). `Mutex` : l'atlas est partagé en lecture
     /// seule par les panneaux, ce cache est la seule chose qu'il remplit après son chargement.
@@ -102,36 +109,47 @@ pub struct PortraitAtlas {
 }
 
 impl PortraitAtlas {
-    /// Décode et charge les 38 assets embarqués (19 classes × 2 sexes), une texture couleur et une
-    /// texture grisée par portrait — appelé une seule fois, dès qu'un `egui::Context` existe (voir
-    /// `main.rs::resumed`). Panique si un asset embarqué est corrompu : c'est un bug de build, pas
-    /// un cas runtime à tolérer (contrairement à un flux réseau, voir `RemoteIconStore`).
+    /// Prépare l'atlas **sans rien décoder** : les 76 textures (19 classes × 2 sexes, couleur et
+    /// grisée) ne sont chargées qu'au premier portrait demandé (2026-12-02, budget mémoire §8).
+    /// Chaque fenêtre a son propre contexte egui, donc ses propres textures GPU — et sous DX12
+    /// chaque petite texture occupe au moins une page de 64 Kio : ~5 Mo payés par Suivi, Récap,
+    /// Options, la bascule… qui n'en affichent jamais un seul. Seules Combat, Quêtes et
+    /// l'historique les chargent désormais, à leur première frame qui en peint un. Panique au
+    /// décodage si un asset embarqué est corrompu : c'est un bug de build, pas un cas runtime à
+    /// tolérer (contrairement à un flux réseau, voir `RemoteIconStore`).
     pub fn load(ctx: &egui::Context) -> Self {
-        let mut color = HashMap::with_capacity(CLASS_PROFILE_ASSETS.len());
-        let mut grey = HashMap::with_capacity(CLASS_PROFILE_ASSETS.len());
-        for (class_name, f_bytes, m_bytes) in CLASS_PROFILE_ASSETS {
-            let (color_f, grey_f) = load_portrait(ctx, class_name, Gender::F, f_bytes);
-            let (color_m, grey_m) = load_portrait(ctx, class_name, Gender::M, m_bytes);
-            color.insert(
-                *class_name,
-                GenderPair {
-                    f: color_f,
-                    m: color_m,
-                },
-            );
-            grey.insert(
-                *class_name,
-                GenderPair {
-                    f: grey_f,
-                    m: grey_m,
-                },
-            );
-        }
         Self {
-            color,
-            grey,
+            ctx: ctx.clone(),
+            native: std::sync::OnceLock::new(),
             fitted: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn native(&self) -> &NativeTextures {
+        self.native.get_or_init(|| {
+            let ctx = &self.ctx;
+            let mut color = HashMap::with_capacity(CLASS_PROFILE_ASSETS.len());
+            let mut grey = HashMap::with_capacity(CLASS_PROFILE_ASSETS.len());
+            for (class_name, f_bytes, m_bytes) in CLASS_PROFILE_ASSETS {
+                let (color_f, grey_f) = load_portrait(ctx, class_name, Gender::F, f_bytes);
+                let (color_m, grey_m) = load_portrait(ctx, class_name, Gender::M, m_bytes);
+                color.insert(
+                    *class_name,
+                    GenderPair {
+                        f: color_f,
+                        m: color_m,
+                    },
+                );
+                grey.insert(
+                    *class_name,
+                    GenderPair {
+                        f: grey_f,
+                        m: grey_m,
+                    },
+                );
+            }
+            NativeTextures { color, grey }
+        })
     }
 
     /// Comme [`Self::texture`], pour un portrait peint **plus petit** que ses 48 px natifs dans un
@@ -202,7 +220,8 @@ impl PortraitAtlas {
         if !CLASS_PORTRAIT_ORDER.contains(&class_name) {
             return None;
         }
-        let map = if ko { &self.grey } else { &self.color };
+        let native = self.native();
+        let map = if ko { &native.grey } else { &native.color };
         map.get(class_name).map(|pair| pair.get(gender))
     }
 

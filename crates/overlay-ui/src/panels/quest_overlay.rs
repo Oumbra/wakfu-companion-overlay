@@ -683,13 +683,7 @@ fn paint_chevron(
         Color32::WHITE
     };
     if up {
-        let mut mesh = egui::Mesh::with_texture(design.icon(DsIcon::ChevronDown).id());
-        mesh.add_rect_with_uv(
-            glyph,
-            Rect::from_min_max(Pos2::new(0.0, 1.0), Pos2::new(1.0, 0.0)),
-            tint,
-        );
-        painter.add(egui::Shape::mesh(mesh));
+        design.paint_flipped_y(painter, glyph, DsIcon::ChevronDown, tint);
     } else {
         design.paint_icon(painter, glyph, DsIcon::ChevronDown, tint);
     }

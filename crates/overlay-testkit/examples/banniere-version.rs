@@ -53,7 +53,8 @@ fn dossier_sortie() -> std::path::PathBuf {
 /// avec la seconde sortie, qui passe bien par le composant.
 fn bandeau(ui: &mut egui::Ui, rect: Rect, taille_version: f32, version: &str) {
     let ds = DesignSystem::get(ui.ctx());
-    egui::Image::new(ds.texture(DsTexture::ModalHeader))
+    ds.texture(DsTexture::ModalHeader)
+        .image()
         .corner_radius(egui::CornerRadius {
             nw: tokens::WINDOW_RADIUS,
             ne: tokens::WINDOW_RADIUS,

@@ -25,11 +25,14 @@
 //! quelque chose qu'aucun composant ne sait faire, la réponse est **d'étendre le composant**, pas
 //! de repeindre à côté — c'est exactement ce que le skill `.claude/skills/ui-component/` outille.
 //!
-//! Chargement des textures : paresseux et mémorisé par `egui::Context` (`DesignSystem::get`). Aucun
-//! câblage à faire dans `render_content`/`main.rs`, et rien n'est téléversé sur le GPU tant qu'aucun
-//! composant n'est utilisé — le budget mémoire (300 Mo, §8 du plan) ne paie que ce qui est affiché.
+//! Textures : **un atlas unique** (`design::atlas`) pour tout le processus. L'overlay le téléverse
+//! une fois (`frame::design_atlas_view`) et chaque fenêtre l'enregistre auprès de son renderer
+//! (`DesignSystem::install`) — une copie GPU au total au lieu d'une par fenêtre (mesure du
+//! 2026-12-02 : ~30 Mo par fenêtre évités, budget mémoire de 300 Mo, §8 du plan). Sans `install`
+//! (harnais de rendu, exemples), `DesignSystem::get` compose et téléverse l'atlas dans le contexte.
 
 pub mod assets;
+pub mod atlas;
 pub mod components;
 pub mod fit;
 pub mod fonts;
@@ -104,14 +107,52 @@ pub use components::window::{window, FooterClick, Window, WindowChrome};
 /// Identifiant de mémorisation dans `egui::Context` — voir `DesignSystem::get`.
 const MEMO_ID: &str = "wakfu-overlay-design-system";
 
+/// Une image du design system **dans l'atlas** : la texture egui qui la porte, sa taille native et
+/// son rectangle UV. `Copy` : trois champs plats, aucune poignée à compter.
+///
+/// Toute coordonnée de texture « locale » (`0..1` sur l'image seule, miroir compris : `1..0`) passe
+/// par [`DsTex::uv_of`] avant d'entrer dans un `Mesh` — peindre avec `0..1` brut afficherait
+/// l'atlas entier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DsTex {
+    pub id: egui::TextureId,
+    /// Taille native, en pixels.
+    pub size: egui::Vec2,
+    /// Rectangle de l'image dans l'atlas, en coordonnées `0..1` de l'atlas.
+    pub uv: egui::Rect,
+}
+
+impl DsTex {
+    /// Taille native, en pixels — l'équivalent de `TextureHandle::size_vec2`.
+    pub fn size_vec2(&self) -> egui::Vec2 {
+        self.size
+    }
+
+    /// Convertit un rectangle UV local à l'image (`0..1`, éventuellement inversé) en UV d'atlas.
+    pub fn uv_of(&self, local: egui::Rect) -> egui::Rect {
+        let at = |p: egui::Pos2| {
+            egui::pos2(
+                self.uv.min.x + p.x * self.uv.width(),
+                self.uv.min.y + p.y * self.uv.height(),
+            )
+        };
+        egui::Rect::from_min_max(at(local.min), at(local.max))
+    }
+
+    /// L'image entière en `egui::Image`, à sa taille native (l'appelant peut la redimensionner).
+    pub fn image(&self) -> egui::Image<'static> {
+        egui::Image::new(egui::load::SizedTexture::new(self.id, self.size)).uv(self.uv)
+    }
+}
+
 struct Inner {
-    /// Indexé par `DsTexture::index()` — un `Vec` plutôt qu'une `HashMap` : le manifeste est une
-    /// table statique de taille connue, une table de hachage n'apporterait qu'un coût de hachage
-    /// à chaque frame.
-    textures: Vec<egui::TextureHandle>,
-    /// Indexé par `DsIcon::index()`. **Deux tables et non une**, parce que ce sont deux registres :
-    /// un fond se peint en 9-slice, un glyphe se met à l'échelle. Voir `design::icons`.
-    icons: Vec<egui::TextureHandle>,
+    /// Garde l'atlas vivant quand il a été téléversé par ce contexte (repli sans GPU partagé :
+    /// harnais de rendu, tests). `None` quand l'hôte l'a enregistré lui-même (`install`).
+    _atlas: Option<egui::TextureHandle>,
+    /// Indexé par `atlas::texture_slot` / `atlas::icon_slot` — d'abord les `DsTexture`, puis les
+    /// `DsIcon`. **Deux registres** malgré une seule table : un fond se peint en 9-slice, un glyphe
+    /// se met à l'échelle. Voir `design::icons`.
+    entries: Vec<DsTex>,
 }
 
 /// Poignée sur les textures du design system. `Clone` bon marché (un `Arc`) : les composants la
@@ -122,13 +163,13 @@ pub struct DesignSystem {
 }
 
 impl DesignSystem {
-    /// Récupère l'instance associée à `ctx`, en la chargeant au premier appel.
+    /// Récupère l'instance associée à `ctx`, en la chargeant au premier appel si l'hôte ne l'a pas
+    /// installée (`install`).
     ///
     /// La mémorisation passe par `Context::data` (données temporaires, jamais sérialisées). Le test
     /// « présent ? » et le chargement sont **séparés volontairement** : `Context::data_mut` prend le
     /// verrou d'écriture du contexte, et `Context::load_texture` le prend aussi — les imbriquer
-    /// interbloquerait. Charger hors du verrou puis insérer coûte, dans le pire cas (deux appels
-    /// concurrents au tout premier frame), un double chargement inoffensif.
+    /// interbloquerait.
     pub fn get(ctx: &egui::Context) -> Self {
         let id = egui::Id::new(MEMO_ID);
         if let Some(existing) = ctx.data(|d| d.get_temp::<DesignSystem>(id)) {
@@ -139,41 +180,84 @@ impl DesignSystem {
         loaded
     }
 
-    /// Téléverse toutes les textures du manifeste. Appelé par `get` ; public pour un harnais qui
-    /// voudrait maîtriser le moment du chargement.
+    /// Branche sur `ctx` l'atlas **déjà présent sur le GPU** sous `atlas` — la voie de l'overlay :
+    /// une texture wgpu pour tout le processus (`frame::design_atlas_view`), enregistrée par chaque
+    /// fenêtre auprès de son `egui_wgpu::Renderer`. Aucun décodage, aucun téléversement ici.
+    pub fn install(ctx: &egui::Context, atlas: egui::TextureId) {
+        let ds = Self::from_atlas(atlas, None);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(MEMO_ID), ds));
+    }
+
+    /// Compose l'atlas et le téléverse dans `ctx` — repli quand l'hôte n'a pas appelé `install`
+    /// (harnais de rendu, exemples). Coûte une copie GPU de l'atlas par contexte.
     pub fn load(ctx: &egui::Context) -> Self {
-        let textures = DsTexture::ALL
-            .iter()
-            .map(|texture| {
-                let spec = texture.spec();
-                upload(ctx, spec.name, spec.bytes)
-            })
-            .collect();
-        let icons = DsIcon::ALL
-            .iter()
-            .map(|icon| {
-                let spec = icon.spec();
-                upload(ctx, spec.name, spec.bytes)
-            })
-            .collect();
+        let handle = ctx.load_texture(
+            "design-atlas",
+            atlas::build_image(),
+            egui::TextureOptions::LINEAR,
+        );
         tracing::debug!(
             textures = DsTexture::ALL.len(),
             icones = DsIcon::ALL.len(),
-            "design system chargé (textures téléversées)"
+            "design system chargé (atlas téléversé dans ce contexte)"
         );
+        Self::from_atlas(handle.id(), Some(handle))
+    }
+
+    fn from_atlas(id: egui::TextureId, handle: Option<egui::TextureHandle>) -> Self {
+        let layout = atlas::layout();
+        let [aw, ah] = layout.size;
+        let (aw, ah) = (aw as f32, ah as f32);
+        let entries = layout
+            .slots
+            .iter()
+            .map(|s| DsTex {
+                id,
+                size: egui::vec2(s.w as f32, s.h as f32),
+                uv: egui::Rect::from_min_max(
+                    egui::pos2(s.x as f32 / aw, s.y as f32 / ah),
+                    egui::pos2((s.x + s.w) as f32 / aw, (s.y + s.h) as f32 / ah),
+                ),
+            })
+            .collect();
         Self {
-            inner: Arc::new(Inner { textures, icons }),
+            inner: Arc::new(Inner {
+                _atlas: handle,
+                entries,
+            }),
         }
     }
 
-    /// Poignée sur le glyphe `icon`.
-    pub fn icon(&self, icon: DsIcon) -> &egui::TextureHandle {
-        &self.inner.icons[icon.index()]
+    /// Le glyphe `icon` dans l'atlas.
+    pub fn icon(&self, icon: DsIcon) -> DsTex {
+        self.inner.entries[atlas::icon_slot(icon)]
+    }
+
+    /// Copie **isolée** d'un glyphe (UV pleine), pour les composants qui attendent l'image entière
+    /// d'une texture distante (`portrait`, `item_slot`) — les galeries et planches s'en servent comme
+    /// icône factice. Téléversée une fois par contexte et par glyphe. Jamais sur le chemin de
+    /// l'overlay : celui-ci passe par l'atlas ([`Self::icon`]).
+    pub fn standalone_icon(ctx: &egui::Context, icon: DsIcon) -> egui::load::SizedTexture {
+        let id = egui::Id::new((MEMO_ID, "standalone", icon.index()));
+        if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+            return egui::load::SizedTexture::from_handle(&handle);
+        }
+        let decoded = image::load_from_memory(icon.spec().bytes)
+            .expect("glyphe du design system invalide — asset corrompu au build")
+            .to_rgba8();
+        let size = [decoded.width() as usize, decoded.height() as usize];
+        let handle = ctx.load_texture(
+            "design-glyphe-isole",
+            egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw()),
+            egui::TextureOptions::LINEAR,
+        );
+        ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+        egui::load::SizedTexture::from_handle(&handle)
     }
 
     /// Taille native d'un glyphe, en pixels — celle à laquelle il a été détouré.
     pub fn icon_native_size(&self, icon: DsIcon) -> egui::Vec2 {
-        self.icon(icon).size_vec2()
+        self.icon(icon).size
     }
 
     /// Peint un glyphe dans `rect`, à l'échelle uniforme.
@@ -210,28 +294,30 @@ impl DesignSystem {
         mirrored: bool,
     ) {
         let (left, right) = if mirrored { (1.0, 0.0) } else { (0.0, 1.0) };
-        let mut mesh = egui::Mesh::with_texture(self.icon(icon).id());
+        let tex = self.icon(icon);
+        let mut mesh = egui::Mesh::with_texture(tex.id);
         mesh.add_rect_with_uv(
             rect,
-            egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(right, 1.0)),
+            tex.uv_of(egui::Rect::from_min_max(
+                egui::pos2(left, 0.0),
+                egui::pos2(right, 1.0),
+            )),
             tint,
         );
         painter.add(egui::Shape::mesh(mesh));
     }
 
-    pub fn texture(&self, texture: DsTexture) -> &egui::TextureHandle {
-        &self.inner.textures[texture.index()]
+    /// La texture `texture` dans l'atlas.
+    pub fn texture(&self, texture: DsTexture) -> DsTex {
+        self.inner.entries[atlas::texture_slot(texture)]
     }
 
     /// Taille native de la texture, en pixels — la taille à laquelle elle a été capturée dans le
     /// jeu, donc la référence des gabarits (voir `components::button::ButtonSize`).
     pub fn native_size(&self, texture: DsTexture) -> egui::Vec2 {
-        self.texture(texture).size_vec2()
+        self.texture(texture).size
     }
 
-    /// Peint une texture du manifeste dans `rect`, en 9-slice, avec le découpage déclaré pour elle.
-    /// C'est le seul chemin que doivent emprunter les composants — jamais `egui::Image::paint_at`,
-    /// qui déformerait les coins.
     /// Pose la texture dans un emplacement **réservé plus tôt** par `Painter::add`.
     ///
     /// Un conteneur dont le cadre enveloppe un contenu de hauteur inconnue ne peut pas peindre son
@@ -248,11 +334,11 @@ impl DesignSystem {
     ) {
         painter.set(
             slot,
-            nine_slice::shape(rect, self.texture(texture), &texture.spec().slice, tint),
+            nine_slice::shape(rect, &self.texture(texture), &texture.spec().slice, tint),
         );
     }
 
-    /// Peint la texture **retournée verticalement**.
+    /// Peint le glyphe **retourné verticalement**.
     ///
     /// Sert aux glyphes dont le jeu n'a qu'une orientation : le chevron d'un bloc repliable pointe
     /// vers le bas fermé et vers le haut ouvert, et le manifeste n'en porte qu'un. En fabriquer un
@@ -265,18 +351,22 @@ impl DesignSystem {
         icon: DsIcon,
         tint: egui::Color32,
     ) {
-        let mut mesh = egui::Mesh::with_texture(self.icon(icon).id());
+        let tex = self.icon(icon);
+        let mut mesh = egui::Mesh::with_texture(tex.id);
         // UV inversées sur l'axe vertical : v0 en bas, v1 en haut.
         mesh.add_rect_with_uv(
             rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(1.0, 0.0)),
+            tex.uv_of(egui::Rect::from_min_max(
+                egui::pos2(0.0, 1.0),
+                egui::pos2(1.0, 0.0),
+            )),
             tint,
         );
         painter.add(egui::Shape::mesh(mesh));
     }
 
-    /// Peint une **région** de la texture (`uv`, en coordonnées `0..1`) dans `rect`, à l'échelle
-    /// uniforme.
+    /// Peint une **région** de la texture (`uv`, en coordonnées `0..1` de l'image) dans `rect`, à
+    /// l'échelle uniforme.
     ///
     /// C'est le chemin d'une planche d'images (`DsTexture::LoaderSheet`) : le manifeste porte une
     /// texture par rôle, et une animation est un rôle — seize variantes `LoaderFrame00…15` seraient
@@ -290,11 +380,15 @@ impl DesignSystem {
         uv: egui::Rect,
         tint: egui::Color32,
     ) {
-        let mut mesh = egui::Mesh::with_texture(self.texture(texture).id());
-        mesh.add_rect_with_uv(rect, uv, tint);
+        let tex = self.texture(texture);
+        let mut mesh = egui::Mesh::with_texture(tex.id);
+        mesh.add_rect_with_uv(rect, tex.uv_of(uv), tint);
         painter.add(egui::Shape::mesh(mesh));
     }
 
+    /// Peint une texture du manifeste dans `rect`, en 9-slice, avec le découpage déclaré pour elle.
+    /// C'est le seul chemin que doivent emprunter les composants — jamais `egui::Image::paint_at`,
+    /// qui déformerait les coins.
     pub fn paint(
         &self,
         painter: &egui::Painter,
@@ -305,7 +399,7 @@ impl DesignSystem {
         nine_slice::paint(
             painter,
             rect,
-            self.texture(texture),
+            &self.texture(texture),
             &texture.spec().slice,
             tint,
         );
@@ -326,25 +420,10 @@ impl DesignSystem {
         nine_slice::paint_scaled(
             painter,
             rect,
-            self.texture(texture),
+            &self.texture(texture),
             &texture.spec().slice,
             tint,
             scale,
         );
     }
-}
-
-/// Décode un PNG embarqué et le téléverse sur le GPU sous le nom de cache `name`.
-///
-/// Partagée par les deux registres : le décodage ne dépend pas de ce que la texture représente.
-fn upload(ctx: &egui::Context, name: &'static str, bytes: &'static [u8]) -> egui::TextureHandle {
-    let decoded = image::load_from_memory(bytes)
-        .expect("texture du design system invalide — asset corrompu au build")
-        .to_rgba8();
-    let (width, height) = decoded.dimensions();
-    let image = egui::ColorImage::from_rgba_unmultiplied(
-        [width as usize, height as usize],
-        decoded.as_raw(),
-    );
-    ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
 }
