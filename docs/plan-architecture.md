@@ -1007,6 +1007,13 @@ DERNIER instantané compte.
 > **121 Mo** (206 Mo privés) ; 1 fenêtre : 90 Mo. Relevé de l'utilisateur, deux comptes en jeu :
 > ~350 Mo. Écartés : Vulkan (275 Mo pour 10 fenêtres, chaque swapchain coûte plus cher), OpenGL
 > (pas d'alpha). Règle : **jamais de ressource GPU créée par fenêtre** si elle peut être partagée.
+>
+> **Mode veille (2026-12-03).** Le partage avait un effet de bord : device et atlas vivaient dans
+> un `OnceLock`, donc jusqu'à la fin du processus. Hors jeu (Carte de démarrage fermée, aucun
+> client Wakfu), l'overlay gardait ~300 Mo au lieu des ~35 Mo d'avant. Ils sont désormais dans un
+> emplacement libérable (`frame::release_shared_gpu`), vidé dès qu'il ne reste aucune fenêtre et
+> recréé à la suivante. Release, sans jeu : **25 Mo privés** (53 Mo de working set). Règle :
+> **aucune ressource d'affichage ne survit à la dernière fenêtre.**
 
 | Poste | Estimation | Note |
 | --- | --- | --- |
