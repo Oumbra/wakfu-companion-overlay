@@ -4665,7 +4665,19 @@ mod linux_main {
     /// disponible ; sous Xvfb (aucun GPU réel), seul l'ICD logiciel installé (lavapipe le plus
     /// souvent) répond. Contrairement à `main.rs::init_gpu` (Windows, DX12/DirectComposition), ce
     /// choix de backend N'EST PAS partageable entre les deux binaires (voir la doc de `lib.rs`).
+    ///
+    /// Instance, adaptateur, device et queue : UN seul jeu pour tout le processus (voir la doc de
+    /// `overlay_ui::frame::GpuShared`) — la première fenêtre les crée, les suivantes ne créent
+    /// que leur surface.
     async fn init_gpu(window: Arc<Window>) -> GpuState {
+        if let Some(shared) = overlay_ui::frame::shared_gpu() {
+            let surface = shared
+                .instance
+                .create_surface(Arc::clone(&window))
+                .expect("création de la surface X11");
+            return Self::finish_gpu(window, shared, surface);
+        }
+
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -4707,6 +4719,28 @@ mod linux_main {
             .await
             .expect("création du device");
 
+        let shared = overlay_ui::frame::set_shared_gpu(overlay_ui::frame::GpuShared {
+            instance,
+            adapter,
+            device,
+            queue,
+        });
+        Self::finish_gpu(window, shared, surface)
+    }
+
+    /// Partie propre à chaque fenêtre d'`init_gpu` : configure sa surface sur le device partagé
+    /// et crée son contexte egui et son renderer.
+    fn finish_gpu(
+        window: Arc<Window>,
+        shared: &overlay_ui::frame::GpuShared,
+        surface: wgpu::Surface<'static>,
+    ) -> GpuState {
+        let overlay_ui::frame::GpuShared {
+            instance,
+            adapter,
+            device,
+            queue,
+        } = shared.clone();
         let size = window.inner_size();
         // Même clamp défensif qu'à la reconfiguration (voir `reconfigure_surface` côté
         // Windows, `WindowEvent::Resized` côté Linux) : une erreur wgpu est FATALE par défaut,
@@ -4747,8 +4781,16 @@ mod linux_main {
             None,
             None,
         );
-        let egui_renderer =
+        let mut egui_renderer =
             egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+        // Atlas du design system : UNE texture GPU pour tout le processus, enregistrée ici par
+        // chaque fenêtre (voir `frame::design_atlas_view`).
+        let atlas = egui_renderer.register_native_texture(
+            &device,
+            overlay_ui::frame::design_atlas_view(shared),
+            wgpu::FilterMode::Linear,
+        );
+        overlay_ui::design::DesignSystem::install(&egui_ctx, atlas);
 
         GpuState {
             // Conservée pour la même raison que côté Windows (voir la doc de

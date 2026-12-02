@@ -202,7 +202,6 @@ fn add_field(
     let quests = ctx.index.search(&state.search, false, usize::MAX);
     let exploits = ctx.index.search(&state.search, true, usize::MAX);
     let design = DesignSystem::get(ui.ctx());
-    let glyph = |icon: DsIcon| Some(egui::load::SizedTexture::from_handle(design.icon(icon)));
     let all = ctx
         .remote_icon_textures
         .resolve(
@@ -215,22 +214,16 @@ fn add_field(
     let mut filters = vec![design::AutocompleteFilter::all("Tout", all)];
     if !quests.is_empty() {
         filters.push(
-            design::AutocompleteFilter::category(
-                QUEST_FILTER,
-                "Quêtes",
-                glyph(DsIcon::BookOutlined),
-            )
-            .tinted(QUEST_TINT, QUEST_TINT_ON_HIGHLIGHT),
+            design::AutocompleteFilter::category(QUEST_FILTER, "Quêtes", None)
+                .design_icon(design.icon(DsIcon::BookOutlined))
+                .tinted(QUEST_TINT, QUEST_TINT_ON_HIGHLIGHT),
         );
     }
     if !exploits.is_empty() {
         filters.push(
-            design::AutocompleteFilter::category(
-                EXPLOIT_FILTER,
-                "Exploits",
-                glyph(DsIcon::TrophyOutlined),
-            )
-            .tinted(EXPLOIT_TINT, EXPLOIT_TINT_ON_HIGHLIGHT),
+            design::AutocompleteFilter::category(EXPLOIT_FILTER, "Exploits", None)
+                .design_icon(design.icon(DsIcon::TrophyOutlined))
+                .tinted(EXPLOIT_TINT, EXPLOIT_TINT_ON_HIGHLIGHT),
         );
     }
     let found: Vec<&QuestEntry> = quests.iter().chain(&exploits).copied().collect();

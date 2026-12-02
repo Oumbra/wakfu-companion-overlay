@@ -163,7 +163,8 @@ impl Window {
         // Bannière — arrondie sur les coins HAUTS uniquement pour épouser le coin de la fenêtre
         // (ses coins bas ne sont jamais visibles, masqués par le corps qui la recouvre en dessous).
         // Peinte par `egui::Image` et non par le 9-slice : un `Mesh` ne sait pas arrondir un coin.
-        egui::Image::new(ds.texture(DsTexture::ModalHeader))
+        ds.texture(DsTexture::ModalHeader)
+            .image()
             .corner_radius(egui::CornerRadius {
                 nw: tokens::WINDOW_RADIUS,
                 ne: tokens::WINDOW_RADIUS,

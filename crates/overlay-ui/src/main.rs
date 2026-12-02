@@ -6395,6 +6395,18 @@ fn launch_history_process(source: &str) {
 async fn init_gpu(window: Arc<Window>) -> GpuState {
     // Voir spikes/s1-window-windows/README.md pour le détail complet de ce qui suit — bugs
     // wgpu-hal corrigés par le patch vendored, choix d'alpha prémultiplié, etc.
+    //
+    // Instance, adaptateur, device et queue : UN seul jeu pour tout le processus (voir la doc de
+    // `overlay_ui::frame::GpuShared` — un device DX12 par fenêtre menait l'overlay à ~1 Go).
+    // La première fenêtre les crée ; les suivantes ne créent que leur surface.
+    if let Some(shared) = overlay_ui::frame::shared_gpu() {
+        let surface = shared
+            .instance
+            .create_surface(Arc::clone(&window))
+            .expect("création de la surface (DirectComposition visual)");
+        return finish_gpu(window, shared, surface);
+    }
+
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         backend_options: wgpu::BackendOptions {
@@ -6443,6 +6455,28 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
         .await
         .expect("création du device");
 
+    let shared = overlay_ui::frame::set_shared_gpu(overlay_ui::frame::GpuShared {
+        instance,
+        adapter,
+        device,
+        queue,
+    });
+    finish_gpu(window, shared, surface)
+}
+
+/// Partie propre à chaque fenêtre d'`init_gpu` : configure sa surface sur le device partagé et
+/// crée son contexte egui et son renderer.
+fn finish_gpu(
+    window: Arc<Window>,
+    shared: &overlay_ui::frame::GpuShared,
+    surface: wgpu::Surface<'static>,
+) -> GpuState {
+    let overlay_ui::frame::GpuShared {
+        instance,
+        adapter,
+        device,
+        queue,
+    } = shared.clone();
     let size = window.inner_size();
     // Même clamp défensif qu'à la reconfiguration (voir `reconfigure_surface` côté
     // Windows, `WindowEvent::Resized` côté Linux) : une erreur wgpu est FATALE par défaut,
@@ -6483,8 +6517,16 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
         None,
         None,
     );
-    let egui_renderer =
+    let mut egui_renderer =
         egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+    // Atlas du design system : UNE texture GPU pour tout le processus, enregistrée ici par
+    // chaque fenêtre (voir `frame::design_atlas_view`).
+    let atlas = egui_renderer.register_native_texture(
+        &device,
+        overlay_ui::frame::design_atlas_view(shared),
+        wgpu::FilterMode::Linear,
+    );
+    overlay_ui::design::DesignSystem::install(&egui_ctx, atlas);
 
     GpuState {
         instance,
