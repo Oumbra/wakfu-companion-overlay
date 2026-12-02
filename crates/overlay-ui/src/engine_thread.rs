@@ -99,8 +99,7 @@ pub enum EngineCommand {
     /// rendu bloqué : le thread de rendu lit le dernier `SessionSnapshot` publié, il redessine donc
     /// parfaitement un état qui, lui, ne bouge plus. Les deux causes possibles sont le tailer (un
     /// `poll()` qui ne rend plus rien de neuf — handle perdu, rotation mal vue, inode réutilisé) et
-    /// le parser (chaque lot rejeté par QuickJS, voir la branche d'erreur de la boucle d'ingestion,
-    /// qui abandonne les lignes sans publier). Cette commande répare les deux d'un coup : tailer
+    /// le parser (un état interne qui ne reconnaît plus rien des lignes lues). Cette commande répare les deux d'un coup : tailer
     /// neuf, parser réinitialisé par le rattrapage, session reconstruite depuis le fichier.
     ///
     /// **Déclenchée à la main** (`ShortcutAction::Refresh`, Windows seulement — le bouton
@@ -256,7 +255,7 @@ struct IngestWatchdog {
     /// retomber la taille, et c'est tout autant un fichier à relire.
     known_len: u64,
     /// Fin de la période de grâce qui suit une resynchronisation — `None` tant qu'aucune n'a eu
-    /// lieu. Une relecture complète coûte le fichier entier repassé dans QuickJS : si la panne
+    /// lieu. Une relecture complète coûte le fichier entier repassé dans le parser : si la panne
     /// résiste, mieux vaut réessayer toutes les [`RESYNC_COOLDOWN`] que toutes les
     /// [`STALL_TIMEOUT`].
     quiet_until: Option<std::time::Instant>,
@@ -552,7 +551,7 @@ pub fn spawn_engine_thread(
             let mut engine = match Engine::new() {
                 Ok(engine) => engine,
                 Err(err) => {
-                    tracing::error!("[erreur fatale] création de l'Engine QuickJS : {err}");
+                    tracing::error!("[erreur fatale] création de l'Engine : {err}");
                     return;
                 }
             };
@@ -563,7 +562,7 @@ pub fn spawn_engine_thread(
             // Dernier catalogue/référentiel de donjons déjà transmis à l'Engine (voir
             // `Engine::set_catalog`/`set_dungeons`) — comparés par pointeur à chaque tick pour ne
             // relayer qu'un VRAI changement. Pour le catalogue, protège
-            // `hostIsKnownMonsterName` (voir `quickjs_engine.rs`) contre un vrai monstre qui se
+            // le garde-fou « monstre connu » (voir `parser_engine.rs`) contre un vrai monstre qui se
             // révèle (mimique, brèche) confondu à tort avec une invocation.
             let mut last_seen_catalog: Option<Arc<CatalogIndex>> = None;
             let mut last_seen_dungeons: Option<Arc<DungeonIndex>> = None;
@@ -651,7 +650,7 @@ pub fn spawn_engine_thread(
             // reste — bornée à `ACCOUNT_SETTINGS_WAIT`, pour ne jamais laisser l'overlay muet. Les
             // lots sont retenus dans l'ordre exact du fichier (rattrapage puis direct,
             // `is_initial_load` conservé) et rejoués d'un trait au premier `AccountSettings`, par
-            // le même chemin que le direct — le parser QuickJS voit la même séquence que s'il avait
+            // le même chemin que le direct — le parser voit la même séquence que s'il avait
             // tout lu au fil de l'eau. `log_replayed`, lui, garde son sens de « fichier lu par le
             // watcher » : c'est ce que l'écran de chargement attend (`StartupProgress`).
             //
@@ -1315,7 +1314,7 @@ mod tests {
     /// La période de grâce est ABSOLUE : elle court jusqu'au bout même si des lots s'appliquent
     /// entre-temps. C'est ce qui borne le coût dans le pire cas — une panne qui revient aussitôt
     /// après chaque relecture (parser durablement en échec, par exemple) ferait sinon repasser le
-    /// fichier entier dans QuickJS toutes les huit secondes. Le prix payé est une panne SUIVANTE
+    /// fichier entier dans le parser toutes les huit secondes. Le prix payé est une panne SUIVANTE
     /// vue au bout de trente secondes plutôt que de huit, sans conséquence pour un garde-fou qui
     /// ne se déclenche qu'exceptionnellement.
     #[test]

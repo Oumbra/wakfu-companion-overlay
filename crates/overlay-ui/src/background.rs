@@ -39,7 +39,7 @@ use crate::startup::StartupProgress;
 /// session à attendre.
 ///
 /// Le MÊME `Arc<ArcSwap<CatalogIndex>>` est relayé au thread Engine (voir `spawn_engine_thread`,
-/// `Engine::set_catalog`) : il y sert de garde-fou `hostIsKnownMonsterName` (`quickjs_engine.rs`)
+/// `Engine::set_catalog`) : il y sert de garde-fou « monstre connu » (`parser_engine.rs`)
 /// contre un vrai monstre qui se révèle (mimique, brèche) confondu à tort avec une invocation.
 pub fn spawn_referentiel_thread(
     catalog: Arc<ArcSwap<CatalogIndex>>,

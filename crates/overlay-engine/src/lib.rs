@@ -1,6 +1,6 @@
 //! Frontière métier (docs/plan-architecture.md §2 et §9, lot L2) : transforme les `LineBatch`
-//! d'`overlay-ingest` en `LogEntry` typés (QuickJS + `LogParser` vendu depuis `wakfu-companion`,
-//! voir `engine-js/`) puis en `SessionSnapshot` agrégé (Rust, voir `session.rs`) — les deux
+//! d'`overlay-ingest` en `LogEntry` typés (parseur natif `log_parser`, port du `LogParser` de
+//! `wakfu-companion`) puis en `SessionSnapshot` agrégé (Rust, voir `session.rs`) — les deux
 //! premières briques que les panneaux de l'UI (L2) afficheront.
 
 pub mod app_dirs;
@@ -12,14 +12,15 @@ pub mod dungeon_run;
 pub mod fight_store;
 pub mod history;
 pub mod local_settings;
+pub mod log_parser;
 pub mod log_time;
 pub mod model;
 pub mod monster_family;
+pub mod parser_engine;
 pub mod profile;
 pub mod quest_lines;
 pub mod quest_progress;
 pub mod quests;
-pub mod quickjs_engine;
 pub mod recipe;
 pub mod referentiel;
 pub mod roster;
@@ -48,6 +49,7 @@ pub use model::{
     ChatChannel, ClientLifecycleEvent, DamageElement, FightResult, LogEntry, TradeItem, TradeSide,
 };
 pub use monster_family::{MonsterFamilyEntry, MonsterFamilyIndex};
+pub use parser_engine::{EngineError, LogParserEngine};
 pub use profile::{
     find_enabled_sound_item, find_sound_item, AlertProfile, LootAlert, SoundItemEntry,
     DEFAULT_ALERT_DURATION_SECONDS, DEFAULT_SOUND_ITEM_NAMES, MAX_ALERT_DURATION_SECONDS,
@@ -59,7 +61,6 @@ pub use quest_progress::{
     PendingSuccess, QuestReset, QuestTracking, TrackedQuest,
 };
 pub use quests::{QuestEntry, QuestIcon, QuestIndex, QuestKind};
-pub use quickjs_engine::{EngineError, LogParserEngine};
 pub use recipe::{flatten_for_tracking, resolve_recipe, RecipeIngredient};
 pub use roster::{Gender, Roster, RosterAccount, RosterCharacter, RosterIndex};
 pub use session::{
