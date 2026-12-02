@@ -58,7 +58,12 @@ seul) et la synchronisation serveur est abandonnée au profit d'un historique lo
 
 ## 2. Décision structurante n°1 — où vit la logique métier
 
-C'est **la** décision du projet. Elle conditionne tout le reste.
+> **Décision remplacée le 2026-12-02.** Le parseur TypeScript exécuté sous QuickJS (option B
+> ci-dessous) a été porté en Rust natif, et QuickJS a été retiré. Le texte qui suit relate la
+> décision de l'époque (2026-08-31 et spike S2) et reste en place comme historique. L'architecture
+> en vigueur est décrite dans « Décision actuelle (2026-12-02) », plus bas dans cette section.
+
+C'est **la** décision du projet (à l'époque). Elle conditionne tout le reste.
 
 ### Le vrai risque : la parité de `client_key`
 
@@ -88,7 +93,7 @@ runs de donjon, gating `isInitialLoad`).
 | Perf | Optimale | À valider (cf. spike S1) | Optimale sur le chemin chaud |
 | RAM | ~5–15 Mo | ~20–50 Mo | ~20–40 Mo |
 
-### ✅ Recommandation : **B pour la v1, derrière une frontière qui permet C plus tard**
+### Recommandation de l'époque : **B pour la v1, derrière une frontière qui permet C plus tard** (remplacée le 2026-12-02)
 
 Le budget de 300 Mo rend QuickJS (`rquickjs`) parfaitement abordable : moteur ~1 Mo de binaire,
 empreinte mémoire dominée par l'état métier lui-même. On embarque **le code TS existant** — parser,
@@ -111,7 +116,35 @@ pub trait EngineBackend {
 `QuickJsEngine` en v1 ; un futur `NativeEngine` (port Rust) peut le remplacer module par module,
 validé par le même harnais de parité (§2.2). La décision n'est jamais irréversible.
 
+### Décision actuelle (2026-12-02) : parseur natif, QuickJS retiré
+
+La recommandation B a été exécutée, puis remplacée. Le `LogParser` TypeScript du dépôt web a été
+porté en Rust (`crates/overlay-engine/src/log_parser.rs`) et enveloppé par `LogParserEngine`
+(`parser_engine.rs`). Ont été supprimés : QuickJS (`rquickjs`), `quickjs_engine.rs`, le dossier
+`engine-js/` (sources TypeScript, bundle `engine.bundle.js`), ainsi que la dépendance à Node.js et
+à esbuild.
+
+Motifs. Le dépôt web est abandonné (cap « tout en local » du 2026-11-27) : la garantie « zéro
+divergence par construction » ne sert plus, et le parseur doit évoluer seul. Un test différentiel
+a donné la même sortie entre QuickJS et Rust sur 5 857 lignes des logs de test et environ
+11 000 lignes synthétiques, pour tous les découpages de lots. L'empreinte de cette sortie est figée
+dans `crates/overlay-engine/tests/parseur_lots.rs`.
+
+Conséquences pour l'architecture :
+
+- Plus aucun JSON entre JS et Rust, et plus de `model.rs` désérialisé. `LogEntry` est un type Rust.
+- `LogParserEngine` est infaillible : `EngineError` est une enum vide, conservée seulement pour la
+  signature de `session::Engine`. Le scénario « le parser rejette tout » de la section 5.3 bis
+  n'existe plus.
+- Le garde-fou « monstre connu » (ex-`hostIsKnownMonsterName`) est une closure `KnownMonsterFn`
+  passée à `LogParser::new`, qui consulte le catalogue en temps réel.
+- Le budget mémoire ne compte plus de runtime QuickJS ni de bundle (voir §11).
+- Les sections qui décrivent QuickJS, le bundle ou `engine-js/` sont conservées comme historique.
+
 ### 2.1 Travail requis côté `wakfu-companion` (dépôt web)
+
+> **Caduc le 2026-12-02.** Cette cible de build headless n'a plus d'objet : le parseur est
+> désormais en Rust natif. Le texte est conservé comme historique.
 
 Le code métier y est aujourd'hui couplé à Angular (`@Injectable`, `inject()`, `signal()`). Il faut
 une **cible de build headless**, sans DOM ni DI :
@@ -124,8 +157,8 @@ une **cible de build headless**, sans DOM ni DI :
 3. Les E/S sont injectées par l'hôte : pas de `fetch`, pas d'IndexedDB, pas de `crypto.subtle`
    dans le bundle (le hachage `client_key` et le réseau restent Rust).
 4. ~~`npm run build:engine` → `dist/engine/wakfu-engine.mjs`, publié comme asset de GitHub Release.~~
-   **Caduc (2026-09-15)** : le bundle est vendu dans `crates/overlay-engine/engine-js/` et diverge
-   du dépôt web ; il voyage avec le binaire, mis à jour par le mécanisme de
+   **Caduc (2026-09-15, bundle supprimé le 2026-12-02)** : le bundle était vendu dans
+   `crates/overlay-engine/engine-js/` et divergeait du dépôt web ; il voyageait avec le binaire, mis à jour par le mécanisme de
    [`plan-mise-a-jour.md`](plan-mise-a-jour.md).
 
 C'est un lot de travail **dans le dépôt web**, à planifier là-bas — pas un détail d'intégration.
@@ -137,6 +170,10 @@ un script Node produit `expected-snapshot.json` + `expected-sync-events.json` ; 
 d'intégration rejoue le même fichier et compare octet à octet, `client_key` comprises.
 Ce test tourne en CI des deux côtés. C'est le seul filet qui garantit qu'un utilisateur web+overlay
 ne voit jamais de doublon.
+
+> **Mise à jour du 2026-12-02.** Le harnais côté web n'a plus d'objet (site abandonné). Le filet
+> actuel est `crates/overlay-engine/tests/parseur_lots.rs`, qui fige la sortie du parseur natif
+> relevée lors du test différentiel QuickJS/Rust.
 
 ---
 
@@ -153,7 +190,7 @@ ne voit jamais de doublon.
                         ┌──────────────────────────────────────────────┐
                         │ Thread ENGINE (mono-thread, propriétaire     │
                         │ de l'état)                                   │
-                        │  QuickJsEngine ⟵ wakfu-engine.mjs            │
+                        │  LogParserEngine (parseur natif Rust)        │
                         │  → UiSnapshot (ArcSwap)                      │
                         │  → SyncEvent (fight / purchase / trade)      │
                         └────┬──────────────────────────────┬──────────┘
@@ -192,7 +229,7 @@ wakfu-companion-overlay/
 │   ├── overlay-ingest/            # tail de wakfu.log
 │   │   └── src/{watcher.rs,tailer.rs,rotation.rs,discovery.rs}
 │   ├── overlay-engine/            # frontière métier
-│   │   └── src/{lib.rs,backend.rs,quickjs.rs,model.rs,snapshot.rs}
+│   │   └── src/{lib.rs,session.rs,log_parser.rs,parser_engine.rs,model.rs,catalog.rs,…}
 │   ├── overlay-sync/              # API + file persistante + auth
 │   │   └── src/{client.rs,pairing.rs,token_store.rs,queue.rs}  # auth native (L4) fait ; catalogue (L3) fait, embarqué depuis le 2026-11-27 ; file d'envoi (L5) faite, retirée le 2026-11-29
 │   ├── overlay-ui/                # egui : design system, panneaux, i18n
@@ -202,7 +239,6 @@ wakfu-companion-overlay/
 │   └── overlay-platform/          # tout le code spécifique OS
 │       └── src/{lib.rs,windows/{layered.rs,dcomp.rs,cursor.rs},linux/{x11.rs,cursor.rs}}
 ├── assets/
-│   ├── engine/wakfu-engine.mjs    # bundle headless (fallback include_str!)
 │   ├── catalog/catalog-index.json.gz  # repli hors-ligne
 │   └── sounds/, fonts/
 ├── tests/
@@ -213,7 +249,7 @@ wakfu-companion-overlay/
 ```
 
 Dépendances principales : `winit`, `wgpu`, `egui`/`egui-wgpu`/`egui-winit`, `notify`,
-`rquickjs`, `serde`/`serde_json`, `ureq` (rustls) — voir §7.3 pour pourquoi PAS `reqwest`/`tokio`,
+`serde`/`serde_json`, `ureq` (rustls) (`rquickjs` retiré le 2026-12-02) — voir §7.3 pour pourquoi PAS `reqwest`/`tokio`,
 `rusqlite` (bundled), `keyring`, `global-hotkey`, `sha2`, `arc-swap`, `crossbeam-channel`,
 `directories`, `tracing`, `chrono` (feature `clock` seulement — voir §5.4, conversion de fuseau
 LOCAL sans base de fuseaux IANA embarquée). Sur Windows : `windows` (Win32 + DirectComposition). Sur
@@ -320,7 +356,7 @@ du `CLAUDE.md` du dépôt web : le reproduire à l'identique, sinon les compteur
 `overlay-engine/src/session.rs`) — un fichier rotaté ne rejoue PAS l'historique déjà lu côté client
 Wakfu (vérifié en conditions réelles), donc vider `state` à ce moment-là effaçait un combat encore
 actif en jeu (allés/ennemis disparaissaient du panneau Combat pile à la rotation). Le PARSER, lui,
-est toujours réinitialisé à chaque rattrapage, rotation comprise (contexte transitoire QuickJS à
+est toujours réinitialisé à chaque rattrapage, rotation comprise (état transitoire du parseur à
 resynchroniser avec la position de lecture) — seul `state` (combats/totaux Rust) survit désormais
 au-delà du tout premier. Le dépôt web n'a pas ce problème dans les mêmes proportions (page
 généralement rechargée entière avant qu'une reconnexion ne survienne) ; ce n'est donc pas un écart
@@ -342,7 +378,9 @@ deux endroits où elle peut s'arrêter :
    (handle perdu, rotation mal vue) ;
 2. **le parser rejette tout** — les lots arrivent mais `Engine::ingest_batch` échoue à chaque fois
    (contexte QuickJS en échec durable) ; la boucle d'ingestion abandonne alors les lignes SANS
-   publier, et le tailer a déjà avancé son offset : elles sont perdues.
+   publier, et le tailer a déjà avancé son offset : elles sont perdues. *Cette cause est éteinte
+   depuis le 2026-12-02 : le parseur natif est infaillible (voir §2). Le texte demeure pour le
+   dépannage de la reprise.*
 
 **La réparation, unique pour les deux cas** : relire `wakfu.log` depuis sa première ligne et
 reconstruire la session à partir de ce qu'il contient — `EngineCommand::ResyncLog`
@@ -373,7 +411,7 @@ lot. L'écart de taille — une INÉGALITÉ, pas une croissance, une rotation fa
 garantit qu'on ne relit jamais un fichier que personne n'alimente : client fermé, joueur à l'arrêt,
 il n'y a alors rien à rattraper. Un lot REJETÉ ne compte jamais comme un progrès, c'est ce qui rend
 le cas 2 visible. Une période de grâce de 30 s suit chaque relecture : une panne qui résiste doit
-réessayer, pas repasser le fichier entier dans QuickJS toutes les huit secondes.
+réessayer, pas repasser le fichier entier dans le parseur toutes les huit secondes.
 
 **Le déclenchement manuel** : `ShortcutAction::Refresh` sous Windows — le « bouton nucléaire » du
 2026-09-02 (`App::force_refresh`), qui redessinait et réaffirmait le premier plan sans jamais
@@ -426,7 +464,7 @@ tournant sur un thread séparé du rendu.
 Le débit d'ingestion lui-même (« 80 000 lignes en combien de temps ») est un critère secondaire,
 d'expérience utilisateur (délai avant historique complet disponible), pas de fluidité : voir le
 spike S2 (`spikes/s2-engine-quickjs/README.md`), qui mesure ~28 000 lignes/s avec QuickJS sur le
-vrai `LogParser` — sous la cible initiale de ~40 000 lignes/s, mais sans jamais bloquer le rendu.
+vrai `LogParser` — sous la cible initiale de ~40 000 lignes/s, mais sans jamais bloquer le rendu. Cette mesure est celle de QuickJS. Le parseur natif qui le remplace depuis le 2026-12-02 divise par deux le temps de `xtask mem-budget` (87 800 lignes parsées et agrégées : 5,7 s → 2,7 s en release, soit ~32 000 lignes/s pour la chaîne complète), pour un RSS de 26,8 Mo au lieu de 28,8 Mo.
 Prérequis qui en découle pour L1 : publier des `UiSnapshot` intermédiaires pendant `isInitialLoad`
 (pas seulement à la fin), pour que la barre de progression avance réellement.
 
@@ -974,7 +1012,7 @@ DERNIER instantané compte.
 | --- | --- | --- |
 | Runtime graphique (winit + wgpu + pilote DX12/Vulkan) | 70–120 Mo | Poste dominant, largement hors de notre contrôle |
 | egui (atlas de police, buffers) | 10–20 Mo | |
-| QuickJS + bundle moteur | 5–15 Mo | Runtime + code |
+| ~~QuickJS + bundle moteur~~ | ~~5–15 Mo~~ | Disparu le 2026-12-02 : le parseur est en Rust natif, sa mémoire est comptée dans l'état métier |
 | État métier (session de jeu typique) | 20–60 Mo | Historique, combats, chat |
 | Catalogue en RAM (11 k objets, 4 langues + index) | 8–15 Mo | |
 | File SQLite + client HTTP + divers | 5–10 Mo | |
@@ -1264,7 +1302,7 @@ expert (validée avec réserves, toutes intégrées), décidée :
   l'utilisateur), le bloc montre ses sorts quoi qu'il en soit. Identifiant egui des médaillons
   désormais par emplacement (deux Grokoko partageaient le même `Id` : clic attribué aux deux).
 - **Deux corrections d'attribution (2026-09-13, retour utilisateur : « deux sorts du même nom
-  rapprochés, un seul affiché »)**, toutes deux dans le parseur vendu (`engine-js/`, consignées
+  rapprochés, un seul affiché »)**, toutes deux dans le parseur alors vendu (`engine-js/`, supprimé le 2026-12-02 ; consignées
   dans `VENDORED_FROM.txt` — l'overlay et le web n'ont pas les mêmes fonctionnalités, le parseur
   diverge normalement, décision utilisateur du 13 sept.) :
   - **Relancers avalés par la déduplication multi-compte** : `isDuplicate` jetait tout
@@ -1623,7 +1661,7 @@ Dépouillement de `crates/overlay-engine/tests/wakfu.log` (10 975 lignes, 133 fi
 - **Aucun début de tour n'est jamais logué.** Ni dans `[Information (combat)]`, ni dans `[FIGHT]`,
   `[FIGHT_STATE]`, `[FIGHT_REFACTOR]` ou `[_FL_]`.
 - Le seul marqueur de tour est une **fin** : « N secondes reportées pour le tour suivant. »
-  (`TURN_ENDED_RE` → `LogEntry::TurnEnded`, §5 et `engine-js/src/log-parser.ts`). Elle est émise
+  (`TURN_ENDED_RE` → `LogEntry::TurnEnded`, §5 et `crates/overlay-engine/src/log_parser.rs`, porté de `engine-js/src/log-parser.ts`). Elle est émise
   pour **chaque personnage du joueur**, toutes instances confondues (le log est partagé, §6.5),
   **même pour un tour passé sans agir** — observé à 20:35:00 sur un tour sans le moindre sort.
   Elle **ne porte aucun nom**.
@@ -3168,7 +3206,7 @@ glyphes est au manifeste (`tokens::ICON_BUTTON_CONTENT`, 18px pour un socle de 3
   local, par tout binaire compilé hors `release`.
   - ~~Le bundle moteur peut être mis à jour **sans** nouvelle version du binaire (asset versionné +
     signature)~~ — **retiré le 2026-09-15** (décision 7 du plan de mise à jour) : le bundle est
-    vendu et diverge volontairement du dépôt web (`engine-js/VENDORED_FROM.txt`, 2026-09-13), et
+    vendu et diverge volontairement du dépôt web (`engine-js/VENDORED_FROM.txt`, 2026-09-13 ; supprimé le 2026-12-02), et
     l'exe se met à jour tout seul ; un second canal signé pour 31 Ko n'a plus d'objet.
 - CI GitHub Actions : build Windows + Linux, tests de parité, budget mémoire, lint `clippy -D warnings`.
 - **Version de Rust épinglée** par `rust-toolchain.toml` (décision du 2026-09-10), et non plus
@@ -3198,11 +3236,11 @@ glyphes est au manifeste (`tokens::ICON_BUTTON_CONTENT`, 18px pour un socle de 3
 | Lot | Contenu | Critère de sortie |
 | --- | --- | --- |
 | **S1 — Spike rendu Windows** ✅ fait | Fenêtre transparente + always-on-top + click-through + DirectComposition + wgpu | Voir `spikes/s1-window-windows/README.md` : panneau egui semi-transparent confirmé par capture d'écran par-dessus une autre fenêtre, hotkey global de bascule confirmé sans focus, RSS ~87 Mo — **verdict : chemin DirectComposition via `wgpu-hal` (`DxgiFromVisual`) validé**, plus simple que prévu (§6.2 mis à jour) |
-| **S2 — Spike moteur** ✅ fait | Bundle headless TS + QuickJS, ingestion de `tests/wakfu.log` | Voir `spikes/s2-engine-quickjs/README.md` : correction confirmée (rejeu identique), débit ~28 000 l/s (sous la cible initiale de ~40 000 l/s, ×1,4), critère de fluidité UI reformulé en §5.5 — **verdict : choix QuickJS maintenu** |
+| **S2 — Spike moteur** ✅ fait | Bundle headless TS + QuickJS, ingestion de `tests/wakfu.log` | Voir `spikes/s2-engine-quickjs/README.md` : correction confirmée (rejeu identique), débit ~28 000 l/s (sous la cible initiale de ~40 000 l/s, ×1,4), critère de fluidité UI reformulé en §5.5 — **verdict : choix QuickJS maintenu** (remis en cause : QuickJS retiré le 2026-12-02, parseur porté en Rust) |
 | **S3 — Spike X11** ✅ fait | Équivalent S1 sous X11 + XWayland, **développé conjointement avec son harnais de test Xvfb** (voir §17.2) — implémentation et harnais en TDD, pas l'un après l'autre | **Spike validé (2026-09-03), critère de sortie atteint le 2026-09-04** (sauf point 5, question ouverte par nature — voir §17.2 « État »). Voir `spikes/s3-window-linux/README.md` pour le détail complet du spike : les trois prérequis de faisabilité vérifiés dans l'ordre — rendu logiciel Vulkan/lavapipe sous Xvfb confirmé avec du vrai code `wgpu`, WM EWMH (`openbox`) nécessaire et suffisant, scénario sans compositeur (repli opaque) validé comme cas par défaut et scénario avec compositeur en secondaire. Six bugs réels trouvés et corrigés dans le spike (dépendance système manquante, panique `TexturesDelta` en debug, double événement `global-hotkey` sous X11, piège de titre `xterm` dynamique, piège regex `xdotool search`, `[workspace]` manquant préexistant sur S1/S2 aussi). **Critère de sortie enrichi (2026-09-03, revue à 3 experts, §17.6) — rempli aux points 1/2/3/4 le 2026-09-04, voir §17.2 « État »** : le CODE **migré** vers `crates/overlay-platform/src/linux/` (7 tests unitaires topmost verts) ; le multi-fenêtres réel **câblé** — nouveau binaire `crates/overlay-ui/src/bin/wakfu-companion-overlay-x11.rs` (mode invité), validé sous Xvfb avec preuve visuelle (2 fenêtres Combat/Suivi réelles) ; le HARNAIS **extrait** vers `xtask visual-check` (Rust, garde RAII, assertions par le protocole X11) — toutes les assertions passent sur le VRAI binaire (ancrage, click-through 1→0→1, topmost/délai de grâce/réaffirmation), un second bug réel trouvé au passage (`xdotool search --name` incapable de matcher un tiret cadratin UTF-8 dans son pattern, contourné) |
 | **L7 — Outillage de test visuel (Niveau 1)** | Rendu offscreen déterministe des panneaux `overlay-ui` (crate `overlay-testkit`), voir §17.1 | Un changement de panneau (combat/watchlist) produit un diff visuel détecté automatiquement, sans Xvfb ni GPU physique, exécutable dans une session Claude cloud headless — critère détaillé en §17.6 |
 | **L1 — Ingestion** ✅ fait | tail, rotation, découverte de chemin, `isInitialLoad` | Voir `crates/overlay-ingest/` : rejeu, ligne partielle, troncature et rotation (suppression + recréation) couverts par des tests synchrones sur `Tailer::poll` ; watcher temps réel (`notify` + repli) vérifié séparément (`tests/watcher_smoke.rs`, manuel). Réserve trouvée puis corrigée le 2026-09-04 (§5.2) : la détection de rotation combine désormais l'identité de fichier ET un second signal (préfixe de contenu), qui ne dépend pas de l'hypothèse fausse « inode jamais réutilisé ». |
-| **L2 — UI** ✅ fait | dégâts, suivi, alertes, récap | Utilisable en jeu une soirée sans redémarrage — **fait** : `crates/overlay-engine/` (QuickJS + `LogParser` vendu → `LogEntry` → `SessionSnapshot`, + `watchlist.rs` — comptage du Suivi et alertes de décompte portés en Rust, voir §14 point 3) et `crates/overlay-ui/` (fenêtre S1, deux fenêtres overlay indépendantes Combat/Suivi — bande de tuiles, alertes son+toast sur décompte à 0), validés sur un vrai `wakfu.log`. **Fait (2026-09-02, suite)** : Alertes de drop version « ramassage avec son activé » — `overlay_engine::profile` lit `data.profile.soundItems` (`GET /api/v1/settings`), indépendant de la watchlist ; `Engine::drain_loot_alerts` déclenche toast + son (`alert_sound::play_loot_alert`, fichier mp3 identique au web) pour tout objet ramassé dont le son est activé au compte (objets par défaut `DEFAULT_SOUND_ITEM_NAMES` ou ajoutés par l'utilisateur, mêmes règles), suivi ou non — miroir de `registerLoot`/`ProfileService.findEnabledSoundItem`. **Fait (2026-09-02, refonte visuelle)** : le toast (`panels::watchlist::toast_card`) reproduit la carte du dépôt web (`loot-alert.component`) — icône réelle, titre/bordure `--accent`, nom (+ quantité), confettis tombants (dispersion tirée une fois par déclenchement, animée en continu tant que le toast est affiché), fermeture au clic sur la carte OU sur une croix EN PLUS de la minuterie fixe (les deux cohabitent, contrairement au réglage exclusif `ProfileService.alertManualClose` côté web, pas encore porté) ; toast affiché même watchlist vide (ramassage à son activé indépendant de la watchlist) ; fenêtre Suivi élargie/agrandie dynamiquement le temps qu'un toast est affiché (`watchlist_target_width`/`_height`), comme pour le nombre d'entrées. **Fait (2026-09-07, retour utilisateur : un Suivi jamais visible sur le site)** : les COMPTEURS du Suivi sont désormais répliqués vers le compte (`PATCH /api/v1/settings`, débounce + backoff, voir §14 point 3 pour le détail complet) — jusqu'ici locaux à l'overlay uniquement. **Reste** : rien. **Retiré (2026-09-02, décision du mainteneur, voir §9)** : thème configurable/mode daltonien ; disposition persistée par écran (poignée de glissement, `layout_store`, un temps implémentée puis retirée pour la même raison — un overlay n'est pas un site, pas de personnalisation de disposition) — palette fixe et ancrage automatique seul assumés. **Retiré (2026-09-18, décision du mainteneur, voir §9)** : indicateur visuel d'état de synchro dans l'UI (idle/pending/syncing/error) — les données finissent toujours par se synchroniser (retries + backoff, L5), rien d'alarmant à afficher à l'utilisateur |
+| **L2 — UI** ✅ fait | dégâts, suivi, alertes, récap | Utilisable en jeu une soirée sans redémarrage — **fait** : `crates/overlay-engine/` (QuickJS + `LogParser` vendu, remplacés le 2026-12-02 par le parseur natif → `LogEntry` → `SessionSnapshot`, + `watchlist.rs` — comptage du Suivi et alertes de décompte portés en Rust, voir §14 point 3) et `crates/overlay-ui/` (fenêtre S1, deux fenêtres overlay indépendantes Combat/Suivi — bande de tuiles, alertes son+toast sur décompte à 0), validés sur un vrai `wakfu.log`. **Fait (2026-09-02, suite)** : Alertes de drop version « ramassage avec son activé » — `overlay_engine::profile` lit `data.profile.soundItems` (`GET /api/v1/settings`), indépendant de la watchlist ; `Engine::drain_loot_alerts` déclenche toast + son (`alert_sound::play_loot_alert`, fichier mp3 identique au web) pour tout objet ramassé dont le son est activé au compte (objets par défaut `DEFAULT_SOUND_ITEM_NAMES` ou ajoutés par l'utilisateur, mêmes règles), suivi ou non — miroir de `registerLoot`/`ProfileService.findEnabledSoundItem`. **Fait (2026-09-02, refonte visuelle)** : le toast (`panels::watchlist::toast_card`) reproduit la carte du dépôt web (`loot-alert.component`) — icône réelle, titre/bordure `--accent`, nom (+ quantité), confettis tombants (dispersion tirée une fois par déclenchement, animée en continu tant que le toast est affiché), fermeture au clic sur la carte OU sur une croix EN PLUS de la minuterie fixe (les deux cohabitent, contrairement au réglage exclusif `ProfileService.alertManualClose` côté web, pas encore porté) ; toast affiché même watchlist vide (ramassage à son activé indépendant de la watchlist) ; fenêtre Suivi élargie/agrandie dynamiquement le temps qu'un toast est affiché (`watchlist_target_width`/`_height`), comme pour le nombre d'entrées. **Fait (2026-09-07, retour utilisateur : un Suivi jamais visible sur le site)** : les COMPTEURS du Suivi sont désormais répliqués vers le compte (`PATCH /api/v1/settings`, débounce + backoff, voir §14 point 3 pour le détail complet) — jusqu'ici locaux à l'overlay uniquement. **Reste** : rien. **Retiré (2026-09-02, décision du mainteneur, voir §9)** : thème configurable/mode daltonien ; disposition persistée par écran (poignée de glissement, `layout_store`, un temps implémentée puis retirée pour la même raison — un overlay n'est pas un site, pas de personnalisation de disposition) — palette fixe et ancrage automatique seul assumés. **Retiré (2026-09-18, décision du mainteneur, voir §9)** : indicateur visuel d'état de synchro dans l'UI (idle/pending/syncing/error) — les données finissent toujours par se synchroniser (retries + backoff, L5), rien d'alarmant à afficher à l'utilisateur |
 | **L3 — Catalogue** ✅ fait | fetch, cache, repli embarqué, index O(1) | Résolution d'objet identique au web sur les golden files — **fait (2026-09-02, retour utilisateur)** : `overlay_engine::catalog` (index O(1) par id/nom, depuis `GET /api/v1/catalog/`) + `overlay-sync` (fetch + cache disque `catalog_cache.rs`, offline-first) + `overlay-ui::remote_icons` (résolution/téléchargement/cache d'icônes réelles `wakassets` pour le panneau Suivi, vérifié en direct contre le déploiement dev). **Fait (2026-09-02, suite)** : `catalog::find_item_has_recipe` (drapeau recette) et `catalog::find_monster_classification`/`find_monster_family_id` (boss/archimonstre/dominant, priorité `MonsterClassification`, miroir de `resolveFightTypeClassification`) ; `dungeon.rs`/`monster_family.rs` — deux nouveaux index O(1) (par id, + réciproque boss→donjon) construits depuis `GET /api/v1/dungeons`/`GET /api/v1/monster-families` (`overlay_sync::client::fetch_dungeons`/`fetch_monster_families`, cache disque `reference_data_cache.rs`, sans endpoint `/version` dédié côté serveur donc toujours rechargés en tâche de fond) ; repli hors-ligne embarqué (`overlay_sync::catalog_cache::embedded_fallback`, `assets/catalog/catalog-index.json.gz` via `include_bytes!`, décompression `flate2`) branché dans `spawn_catalog_thread` (utilisé seulement si aucun cache disque ET réseau injoignable) ; golden files de non-régression (`crates/overlay-engine/tests/golden/*.json` + `tests/catalog_golden.rs`, cohérence croisée catalogue/donjons/familles). **Clôturé (2026-09-02, poste de dev avec accès réseau réel)** : les lots précédents avaient été développés dans un sandbox sans accès à Neon/`*.pages.dev` ni à `overlay-ui` (Windows-only, non buildable là-bas) — ce n'est plus le cas ici, les trois points bloquants ont donc été levés pour de vrai plutôt que redocumentés comme limite : (1) `claude-dev.wakfu-companion.com` confirmé joignable (`catalog/`, `catalog/version`, `dungeons`, `monster-families` en 200) ; (2) repli embarqué **régénéré depuis ce déploiement réel** via `cargo run -p overlay-sync --bin gen-catalog-fallback` — catalogue complet (~1,8 Mo bruts / ~489 Ko gzip), n'est plus un placeholder ; (3) petit indicateur « 📦⚠ catalogue daté » ajouté dans la zone Combat de `overlay-ui` (`catalog_stale: Arc<AtomicBool>`, posé par `spawn_catalog_thread` uniquement quand le repli embarqué est utilisé, tooltip explicatif) — remplace le `tracing::warn!` jusque-là invisible en jeu. `cargo build`/`test`/`clippy -D warnings`/`fmt --check` **propres sur les 5 crates du workspace, `overlay-ui` compris** (précédemment non vérifiable en sandbox). **Volontairement reporté, pas un blocage de clôture** : brancher `DungeonIndex`/`MonsterFamilyIndex` dans `overlay-ui` — aucun panneau §9 n'en a besoin aujourd'hui (`LogEntry` n'a pas de `dungeonId` par combat, voir `model.rs`), prévu pour un futur panneau Combat conscient du donjon, pas une régression de ce lot. |
 | **L4 — Auth native** ✅ fait | endpoints d'appairage (dépôt web) + trousseau | Connexion Discord/Google depuis l'overlay, session révocable — **fait** : 3 endpoints serveur (`/api/v1/auth/native/{pair,claim,poll}`, table `native_pairings`, `Authorization: Bearer` accepté par `_auth.ts`), page web `/pair`, crate `overlay-sync` (pairing bloquant + `keyring`/repli fichier + `GET /settings`), roster appliqué à `overlay-engine::session` (priorité sur `breed`), portraits de classe affichés dans le panneau Combat (`overlay-ui`). **Fait (2026-09-02, suite)** : révocation/déconnexion — raccourci global `Ctrl+Alt+D` (`App::disconnect_account`), commande `AuthCommand::Disconnect` traitée par le thread Auth (`spawn_auth_thread`, restructuré pour rester vivant après une connexion réussie plutôt que de se terminer, condition requise pour pouvoir déconnecter PUIS reconnecter sans redémarrer l'overlay) — efface le jeton (trousseau + repli fichier) et notifie le thread Engine (`EngineCommand::Disconnect`) qui repasse en mode invité (roster `None` → repli `breed`, Suivi vidé ; compteurs locaux déjà persistés conservés pour une reconnexion ultérieure). Vérification bout en bout **partiellement levée** (poste de dev avec accès réseau réel, comme pour L3) : `claude-dev.wakfu-companion.com` confirmé joignable sur les trois routes d'appairage natif (`pair` → 200 avec code+URL réels, `poll` → `pending`/`expired` conformes au format attendu par `pairing.rs`, `settings` sans/avec jeton invalide → 401 comme attendu) ; la complétion réelle d'un appairage (connexion Discord/Google dans un navigateur) reste non automatisable depuis ici et n'a donc pas été rejouée. **Clôturé (2026-09-02, suite — UI de pairing)** : le code d'appairage n'était visible qu'en console — nouvel état `AuthStatus::PairingStarted { pairing_code, verification_url }` (publié par `attempt_connect` dès que le code est obtenu, avant le premier sondage), affiché directement dans la fenêtre overlay (zone Combat) sous forme d'une carte compacte — code en grand (lisible/tapable), bouton copier (`egui::Context::copy_text`), bouton pour rouvrir la page de vérification (`open::that`, utile si l'ouverture automatique du navigateur a échoué ou si l'onglet a été fermé par erreur). **Refondu (2026-09-14, §9.1 undecies)** : la carte de la zone Combat et le raccourci de déconnexion ont laissé place à une **fenêtre de connexion** dédiée (`OverlayKind::Login`, `panels::login`), seule interface tant qu'aucun compte n'est lié — plus de mode invité, appairage lancé sur « Se connecter » seulement, annulable, déconnexion depuis la fenêtre Options ou l'icône de zone de notification. **Reste** : la complétion réelle d'un appairage (connexion Discord/Google) reste non automatisable depuis ce sandbox (limite d'environnement, pas une lacune du code), comme documenté ci-dessus |
 | **L5 — Synchro** ✅ fait | file SQLite, lots, backoff, idempotence | Rejeu 10× du même log ⇒ **aucun** doublon en base, y compris en alternant web et overlay — **fait (2026-09-02)** : `overlay_engine::history` (signatures + payloads fight/purchase/trade) + `overlay_engine::log_time` (dates réelles depuis `LogDateAnchor`) + `overlay_sync::queue::SyncQueue` (file SQLite idempotente, lots de 50, backoff 15s→5min, abandon après 10 tentatives non réseau — testé par rejeu 10x, critère de sortie ci-contre) + câblage `overlay-ui` (thread Sync dédié, activé/désactivé avec le compte). **Complété (2026-09-02, suite, depuis le dépôt web local)** : ventilation par sort/élément, xpGained par participant ET total du combat, résolution monsterId/itemId par catalogue, gameServer (déduit du roster), récupération de kamas HDV sans achat adjacent. **Clôturé (2026-09-02, suite — demande explicite du mainteneur de lever les deux limites restantes)** : regroupement de donjon multi-salles complet (`overlay_engine::dungeon_run`, port direct de `dungeon-run-grouping.util.ts` + `findDungeonForEnemies` 3 priorités, siblings renvoyés avec le rattachement une fois le run complété — voir §7.3) ET branchement réel `overlay-ui` (`spawn_dungeon_thread`, `GET /api/v1/dungeons` → `Engine::set_dungeons`) : `dungeonId`/`dungeonRunKey` sont désormais alimentés en production, plus seulement prêts côté moteur. **Reste** : rien — voir §7.3 pour le seul renoncement volontaire restant (`turns`, jamais utilisé) |
@@ -3253,7 +3291,7 @@ latence réelles, pas par goût du parallélisme.
 *Réserves formulées, intégrées au plan :*
 1. Le budget de 300 Mo est tenable mais **seulement s'il est mesuré en CI** — une cible non mesurée
    dérive toujours. → `xtask mem-budget`, §8.
-2. QuickJS mono-thread est un point de sérialisation : l'ingestion initiale de 80 000 lignes doit
+2. *(Historique : QuickJS retiré le 2026-12-02, voir §2.)* QuickJS mono-thread est un point de sérialisation : l'ingestion initiale de 80 000 lignes doit
    être **découpée en lots** et publier des snapshots intermédiaires, sinon l'UI paraît gelée même
    si elle ne l'est pas techniquement. → §5.5.
 3. La frontière `EngineBackend` doit exister **dès le premier commit**, même avec un seul
@@ -3316,7 +3354,7 @@ entre deux clients qui écrivent dans la même base est permanent et invisible.
 > ouvertes du virage sont listées au §13 du nouveau plan.
 
 1. ~~**Moteur** : QuickJS embarqué ou port Rust intégral ?~~ **Tranché par S2 (voir
-   `spikes/s2-engine-quickjs/`) : QuickJS embarqué, confirmé.** Correction validée sur
+   `spikes/s2-engine-quickjs/`) : QuickJS embarqué, confirmé.** Remis en cause le 2026-12-02 : le parseur est porté en Rust natif et QuickJS retiré. Correction validée sur
    `LogParser` (rejeu identique après `reset()`), débit ~28 000 lignes/s — sous la cible initiale
    mais sans conséquence grâce au threading (§5.5, reformulé). Reste à valider sur
    `StatsStoreService` (bien plus gros, couplé Angular) lors de l'extraction réelle côté
