@@ -24,61 +24,101 @@ pub struct GpuShared {
     pub queue: wgpu::Queue,
 }
 
-static SHARED_GPU: std::sync::OnceLock<GpuShared> = std::sync::OnceLock::new();
-
-/// Le GPU partagé du processus, s'il a déjà été créé (par la première fenêtre).
-pub fn shared_gpu() -> Option<&'static GpuShared> {
-    SHARED_GPU.get()
+/// Le GPU partagé et l'atlas du design system qui vit dessus.
+struct SharedSlot {
+    gpu: GpuShared,
+    atlas: Option<wgpu::TextureView>,
 }
 
-/// Enregistre le GPU partagé créé par la première fenêtre. Si un autre l'a déjà enregistré
+/// **Libérable, pas un `OnceLock`.** Hors jeu, l'overlay n'a plus aucune fenêtre : la Carte de
+/// démarrage se ferme dès les chargements faits, les panneaux n'existent que tant qu'un client
+/// Wakfu est ouvert. Un `OnceLock` gardait pourtant device et atlas jusqu'à la fin du processus :
+/// ~300 Mo en veille au lieu de ~35 Mo (relevé de l'utilisateur, 2026-12-02 — avant le partage,
+/// chaque fenêtre emportait son device en se fermant). [`release_shared_gpu`] le vide quand la
+/// dernière fenêtre disparaît ; la suivante en recrée un.
+static SHARED_GPU: std::sync::Mutex<Option<SharedSlot>> = std::sync::Mutex::new(None);
+
+fn slot() -> std::sync::MutexGuard<'static, Option<SharedSlot>> {
+    SHARED_GPU
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Le GPU partagé du processus, s'il existe (créé par la première fenêtre, pas encore libéré).
+pub fn shared_gpu() -> Option<GpuShared> {
+    slot().as_ref().map(|slot| slot.gpu.clone())
+}
+
+/// Enregistre le GPU partagé créé par la première fenêtre. Si un autre est déjà enregistré
 /// (impossible tant que les fenêtres naissent sur le seul thread de la boucle winit), c'est le
 /// premier qui reste.
-pub fn set_shared_gpu(shared: GpuShared) -> &'static GpuShared {
-    SHARED_GPU.get_or_init(|| shared)
+pub fn set_shared_gpu(shared: GpuShared) -> GpuShared {
+    slot()
+        .get_or_insert(SharedSlot {
+            gpu: shared,
+            atlas: None,
+        })
+        .gpu
+        .clone()
+}
+
+/// Libère le GPU partagé et l'atlas : à appeler quand le processus n'a plus aucune fenêtre (mode
+/// veille). Le device n'est réellement détruit qu'avec son dernier clone, celui des `GpuState`.
+/// Renvoie `true` s'il y avait quelque chose à libérer.
+pub fn release_shared_gpu() -> bool {
+    slot().take().is_some()
 }
 
 /// L'atlas du design system (`design::atlas`) sur le GPU partagé, téléversé au premier appel puis
 /// réutilisé par toutes les fenêtres : chacune l'enregistre auprès de son `Renderer`
 /// (`register_native_texture`) puis appelle `DesignSystem::install`. L'image CPU composée pour le
-/// téléversement est libérée aussitôt.
-pub fn design_atlas_view(shared: &GpuShared) -> &'static wgpu::TextureView {
-    static DESIGN_ATLAS: std::sync::OnceLock<wgpu::TextureView> = std::sync::OnceLock::new();
-    DESIGN_ATLAS.get_or_init(|| {
-        let image = crate::design::atlas::build_image();
-        let [w, h] = image.size.map(|v| v as u32);
-        let size = wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        };
-        let texture = shared.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("design-atlas"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        shared.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            image.as_raw(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * w),
-                rows_per_image: Some(h),
-            },
-            size,
-        );
-        texture.create_view(&wgpu::TextureViewDescriptor::default())
-    })
+/// téléversement est libérée aussitôt. Libéré avec le GPU partagé ([`release_shared_gpu`]).
+pub fn design_atlas_view(shared: &GpuShared) -> wgpu::TextureView {
+    let mut guard = slot();
+    if let Some(view) = guard.as_ref().and_then(|slot| slot.atlas.clone()) {
+        return view;
+    }
+    let view = upload_design_atlas(shared);
+    if let Some(slot) = guard.as_mut() {
+        slot.atlas = Some(view.clone());
+    }
+    view
+}
+
+fn upload_design_atlas(shared: &GpuShared) -> wgpu::TextureView {
+    let image = crate::design::atlas::build_image();
+    let [w, h] = image.size.map(|v| v as u32);
+    let size = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let texture = shared.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("design-atlas"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    shared.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        image.as_raw(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * w),
+            rows_per_image: Some(h),
+        },
+        size,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// État GPU/egui d'UNE fenêtre overlay (voir la doc d'`OverlayWindow` dans chaque binaire).

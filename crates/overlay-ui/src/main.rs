@@ -6194,6 +6194,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // **Les suivis qui viennent d'aboutir**, avant tout le reste du tick : leur retrait ne
         // dépend ni d'une fenêtre visible ni d'un rendu (voir `tick_watchlist_completions`).
+        // **Mode veille** : plus aucune fenêtre (aucun jeu ouvert, Carte fermée), le GPU partagé
+        // et l'atlas sont rendus au système — voir `overlay_ui::frame::release_shared_gpu`.
+        if self.windows.is_empty() && overlay_ui::frame::release_shared_gpu() {
+            tracing::info!("[veille] plus aucune fenêtre — GPU partagé libéré.");
+        }
         self.tick_watchlist_completions();
         self.tick_watchlist_definitions();
         self.tick_quests();
@@ -6424,7 +6429,7 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
             .instance
             .create_surface(Arc::clone(&window))
             .expect("création de la surface (DirectComposition visual)");
-        return finish_gpu(window, shared, surface);
+        return finish_gpu(window, &shared, surface);
     }
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -6481,7 +6486,7 @@ async fn init_gpu(window: Arc<Window>) -> GpuState {
         device,
         queue,
     });
-    finish_gpu(window, shared, surface)
+    finish_gpu(window, &shared, surface)
 }
 
 /// Partie propre à chaque fenêtre d'`init_gpu` : configure sa surface sur le device partagé et
@@ -6543,7 +6548,7 @@ fn finish_gpu(
     // chaque fenêtre (voir `frame::design_atlas_view`).
     let atlas = egui_renderer.register_native_texture(
         &device,
-        overlay_ui::frame::design_atlas_view(shared),
+        &overlay_ui::frame::design_atlas_view(shared),
         wgpu::FilterMode::Linear,
     );
     overlay_ui::design::DesignSystem::install(&egui_ctx, atlas);
