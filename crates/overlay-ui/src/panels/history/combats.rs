@@ -1261,7 +1261,18 @@ fn fight_summary(
     textures: &mut RemoteIconTextures,
 ) -> bool {
     let face = illustration(fight, ctx.catalog, ctx.dungeons);
-    let icon = face.and_then(|p| ctx.catalog.find_monster_icon(&p.name, p.monster_id));
+    // Un combat de donjon hors run (Super-Vilains : chaque combat est un donjon entier) porte
+    // l'illustration du donjon, comme l'en-tête d'un run ; sinon le visage de son ennemi.
+    let dungeon_picture = if in_run {
+        None
+    } else {
+        fight
+            .dungeon_id
+            .and_then(|id| ctx.dungeons.find_by_id(id))
+            .and_then(|d| d.picture.clone())
+    };
+    let icon = dungeon_picture
+        .or_else(|| face.and_then(|p| ctx.catalog.find_monster_icon(&p.name, p.monster_id)));
     // Le combat de boss d'un run déplié ne porte pas le badge : l'en-tête du run l'a déjà.
     let stone = if in_run && fight.dungeon_id.is_some() {
         None
