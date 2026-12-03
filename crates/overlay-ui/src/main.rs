@@ -6675,8 +6675,8 @@ fn main() {
     // Référentiels de sorts (classes et monstres) construits DÈS LE DÉMARRAGE, jamais au premier
     // sort affiché en combat — décision utilisateur du 13 sept. 2026 : deux fichiers de quelques
     // centaines de Ko, très loin du budget mémoire, et aucun à-coup en jeu.
-    let (class_spells, monster_spells) = overlay_engine::preload_spell_indexes();
-    tracing::info!("référentiels de sorts chargés : {class_spells} sorts de classe, {monster_spells} sorts de monstres");
+    let (class_spells, monster_spells, effects) = overlay_engine::preload_spell_indexes();
+    tracing::info!("référentiels de sorts chargés : {class_spells} sorts de classe, {monster_spells} sorts de monstres, {effects} états, effets et passifs");
 
     // Une seule racine de dossiers depuis le 2026-09-19 (constat C13) : ce que l'ancienne
     // contenait est déplacé avant toute lecture, et elle disparaît.
