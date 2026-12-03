@@ -78,6 +78,12 @@ target/debug/wakfu-companion-overlay.exe --autotest=<dossier>
   (fenêtre non fermée par la croix, référentiel absent…). Durée : ~10 s en debug.
 - Les coordonnées du scénario (`history_scenario`) sont relevées à 1100 × 820 points : un
   changement de mise en page de la fenêtre doit les mettre à jour.
+- Scénario `sorts` (`--autotest-scenario=sorts`, `spells_scenario`) : onglet Combats, deuxième
+  combat déplié, « Informations de combat » affichées en vue dégâts, puis premier ennemi, premier
+  allié et dernier ennemi dépliés — de quoi contrôler les icônes d'états, d'effets et de passifs.
+  Il vise des positions, pas des combats : quand l'utilisateur joue pendant l'essai, de nouveaux
+  combats décalent la liste, relire les captures avant de conclure. Piège vécu (2026-12-03) : à
+  10 points près, le clic « afficher » (990, 335) tombe sur le bouton « soins » voisin.
 - Les captures contiennent les données réelles de l'utilisateur : hors dépôt, publiées seulement
   en artefact privé.
 

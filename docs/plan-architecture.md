@@ -1302,8 +1302,19 @@ expert (validée avec réserves, toutes intégrées), décidée :
   Repli nom seul DANS ce fichier (combat restauré d'avant le champ `breed`), jamais vers le
   référentiel de classe. Les deux index partagent une table générique (`SpellTable<K>`) et l'UI
   passe par `overlay_engine::resolve_cast(fighter, spell)`, seul à savoir quel fichier répond.
-  Sort absent → « ? » + un avertissement nommant le fichier à compléter. Les deux index sont
-  construits **au démarrage de l'overlay** (`preload_spell_indexes`), jamais au premier sort.
+  Sort absent → « ? » + un avertissement nommant le fichier à compléter. Les trois index (voir
+  ci-dessous) sont construits **au démarrage de l'overlay** (`preload_spell_indexes`), jamais au
+  premier sort.
+- **Troisième référentiel, commun aux deux camps (2026-12-03, retour utilisateur : tuiles sombres
+  pour « Contre-attaque », « Enflammé », « Fracture », « Vigilance cochonne », « Hémophilie »…)** :
+  `assets/effects.json` (`overlay_engine::spells::EffectIndex`), 6 066 états, effets et passifs
+  extraits **hors jeu** des données du client par le skill privé `wakfu-effects-sync` — jamais lu
+  à l'exécution. Ordre de résolution d'un allié : sort exact (nom, classe) avec icône, puis passif
+  de sa classe (`breedId`, −2 = passif commun), puis sort de classe par nom seul ; ennemi :
+  `MonsterSpellIndex`. Si la réponse du camp manque ou n'a pas d'icône, `EffectIndex` répond par
+  nom (première entrée du fichier : effets, puis états, puis passifs). Les images d'états sont
+  servies sous `IconKind::State` (`states/<id>.png`) : wakassets d'abord, puis `cdn/states/` de
+  l'overlay pour les 16 absentes du CDN tiers (en ligne seulement après une fusion sur `main`).
 - **Ennemis nombreux** (cadre à défilement, > 6) : marques et clics sur les portraits visibles
   seulement ; **pas de défilement automatique** vers le dernier lanceur (le défilement reste à
   l'utilisateur), le bloc montre ses sorts quoi qu'il en soit. Identifiant egui des médaillons
