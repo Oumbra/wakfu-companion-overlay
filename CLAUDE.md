@@ -1,52 +1,51 @@
+<!--
+Documentation humaine. Les commentaires HTML sont retirés avant injection dans le contexte : 0 token.
+rtk — https://github.com/rtk-ai/rtk — proxy CLI qui condense les sorties de commandes.
+  Hook global PreToolUse `rtk hook claude` (réécrit la plupart des appels simples).
+  Session cloud : installé par le setup script de l'environnement (cache ~7 j) ;
+  repli si install.sh renvoie 403 : `cargo install --git https://github.com/rtk-ai/rtk --locked`.
+Caveman — https://github.com/JuliusBrussee/caveman — compresse la prose des réponses.
+  Install : `claude plugin marketplace add JuliusBrussee/caveman && claude plugin install caveman@caveman`
+  Niveau : `.caveman.json` (`defaultMode`) ; `CAVEMAN_DEFAULT_MODE` prime ; `/caveman lite|full|ultra|off`.
+  NE PAS installer `@caveman-ai/cli` (`caveman claude`, `caveman setup`) : proxy API local, double rtk.
+Kit complet (settings, LSP, règles ciblées) : voir README.md du kit.
+-->
+
 # Langue
 
 Toutes les réponses, explications et descriptions d'étapes communiquées à l'utilisateur sont
 rédigées **en français**, même si le code, les dépendances ou la documentation technique sont en
 anglais.
+ 
+# Shell : toujours via `rtk`
 
-# Commandes shell : passer par `rtk` (obligatoire)
+- Commande filtrable → `rtk <cmd>` : git, grep/rg/ast-grep, find/ls/tree/wc, read, npm/npx/tsc/lint/prettier/playwright/pip, gh/curl/json/diff. Jamais la forme native, même dans un pipe ou après `cd ... &&`.
+- Sans filtre dédié : `rtk err|test|summary <cmd>`.
+- Sortie condensée = résultat complet. Tronquée → `rtk recall <hash>`. `rtk proxy` seulement si sortie vide, contradictoire ou illisible ; `rtk run` seulement si le filtre casse (le dire).
+- Enchaîner les commandes liées dans un seul appel.
+- Outils dédiés (`Read`, `Grep`, `Glob`, `Edit`, `LSP`) avant le shell quand ils suffisent.
+- `rtk` absent (`command -v rtk` échoue) → le signaler une fois, commandes natives ensuite, ne pas l'installer.
 
-[`rtk`](https://github.com/rtk-ai/rtk) (`rtk --help` pour la liste complète) est un proxy CLI qui condense la sortie des commandes avant qu'elle n'atteigne le contexte — même signal, beaucoup moins de tokens. **Toute commande que `rtk` sait filtrer doit être préfixée par `rtk`**, jamais lancée en natif. Le hook global `PreToolUse` (`rtk hook claude`) réécrit déjà la plupart des appels simples ; le préfixe explicite reste la règle pour ne pas dépendre de ce filet (commandes composées, pipes, `cd ... &&`, scripts) et pour que la commande réellement exécutée soit celle affichée.
+# Style : Caveman
 
-| Besoin | Écrire | Pas |
-| --- | --- | --- |
-| Git (usage premier) | `rtk git status` / `diff` / `log` / `show` / `add` / `commit` / `checkout` / `push` / `pull` / `branch` / `fetch` / `stash` / `worktree` (accepte `-C`, `-c`, `--no-pager`) | `git ...` |
-| Recherche de contenu | `rtk grep ...`, `rtk rg ...`, `rtk ast-grep ...` | `grep`/`rg` natifs |
-| Fichiers et arborescence | `rtk find ...`, `rtk ls ...`, `rtk tree ...`, `rtk wc ...` | `find`/`ls`/`tree`/`wc` |
-| Lecture d'un fichier en shell | `rtk read <fichier>` | `cat`/`head`/`sed -n` |
-| npm / npx / outils du projet | `rtk npm run build`, `rtk npm start`, `rtk npx ...`, `rtk tsc`, `rtk lint`, `rtk prettier`, `rtk playwright ...`, `rtk pip ...` | appels natifs |
-| GitHub, HTTP, JSON | `rtk gh ...`, `rtk curl ...`, `rtk json ...`, `rtk diff ...` | `gh`/`curl`/`jq`/`diff` |
-| Commande sans filtre dédié | `rtk err <cmd>` (erreurs/avertissements seulement), `rtk test <cmd>` (échecs seulement), `rtk summary <cmd>` (résumé heuristique) | sortie brute |
+- Le français prime : Caveman compresse le style, pas la langue.
+- Jamais compressés : code, commandes, chemins, erreurs exactes, commits, docs, fichiers persistants, avertissements de sécurité, confirmations d'actions irréversibles.
+- Plugin absent → mêmes règles à la main (phrases courtes, zéro remplissage, pas de narration d'outils), ne pas l'installer.
 
-- Enchaîner plusieurs commandes liées dans un seul appel (`rtk git add -A && rtk git commit -m "..."`) plutôt que multiplier les tours.
-- Traiter la sortie condensée comme le résultat complet. Une sortie tronquée indique son propre chemin de récupération (`rtk recall <hash>`). Repasser en `rtk proxy <cmd>` (sortie brute, usage tracé) **uniquement** si le résultat est inutilisable : vide alors qu'une sortie était attendue, contredisant le code de sortie, ou illisible.
-- `rtk run <cmd>` (aucun filtre, aucun suivi) est réservé aux commandes qui cassent sous filtre — à justifier dans le message.
-- Les outils dédiés (`Read`, `Grep`, `Glob`, `Edit`) restent préférables au shell quand ils suffisent ; la règle ci-dessus vaut dès qu'on passe par Bash/PowerShell.
-- **Mode dégradé** : si `rtk` est absent (`command -v rtk` échoue — typiquement une session cloud dont l'environnement n'a pas de setup script, ou la machine d'un autre contributeur), le signaler **une seule fois** puis utiliser les commandes natives sans réessayer le préfixe. Ne pas tenter d'installer `rtk` soi-même : en session cloud il s'installe via le setup script de l'environnement (UI claude.ai/code, résultat mis en cache ~7 jours ; le script officiel `install.sh` peut échouer en 403 sur les release assets GitHub — repli `cargo install --git https://github.com/rtk-ai/rtk --locked`), en local c'est un choix de l'utilisateur. Le hook `PreToolUse` de `.claude/settings.json` est déjà protégé et devient un no-op sans `rtk`.
+# Économie de contexte
 
-# Style de réponse : Caveman (plugin `caveman@caveman`)
+- Localiser avant de lire : `LSP` (définition, références) ou `Grep`, puis `Read` avec `offset`/`limit`. Pas de lecture intégrale d'un gros fichier sans raison.
+- Ne pas relire un fichier déjà lu et non modifié depuis.
+- Modifier un fichier existant avec `Edit` ciblé, jamais `Write` complet.
+- Tests et builds ciblés (un fichier, un test, un module). Suite complète seulement sur demande ou avant commit.
+- Opérations verbeuses (logs, grosses suites de tests, doc web, exploration large) → sous-agent ; ne remonter que la conclusion.
+- Fin de tâche : 1 à 3 lignes (ce qui a changé, ce qu'il reste à vérifier). Pas de récapitulatif des étapes, pas de diff recopié.
+- Étape évidente et réversible : la faire, sans demander confirmation.
 
-Le plugin [caveman](https://github.com/JuliusBrussee/caveman) compresse la **prose** des réponses
-(articles, remplissage, narration des appels d'outils) sans toucher au code, aux commandes, aux
-chemins ni aux messages d'erreur exacts. Il complète rtk : rtk réduit ce que Claude *lit*, Caveman
-ce que Claude *écrit*.
+# Compact instructions
 
-- Installation : déclaré dans `.claude/settings.json` (`extraKnownMarketplaces` + `enabledPlugins`),
-  Claude Code le propose à l'ouverture du dépôt ; à la main :
-  `claude plugin marketplace add JuliusBrussee/caveman && claude plugin install caveman@caveman`.
-  En session cloud, c'est le setup script de l'environnement qui l'installe.
-- Niveau par défaut : `.caveman.json` à la racine (`defaultMode`, ici `lite`). Changer en session :
-  `/caveman lite|full|ultra|off` (`/caveman-help` rappelle les niveaux) ; `CAVEMAN_DEFAULT_MODE`
-  en variable d'environnement prime sur le fichier.
-- La règle « répondre en français » prime : Caveman compresse le style, pas la langue.
-- Hors périmètre (règle du plugin) : commits, docs, issues, fichiers mémoire et tout texte persistant
-  restent en prose normale ; les avertissements de sécurité et les confirmations d'actions
-  irréversibles aussi.
-- **Mode dégradé** : si le plugin est absent (le hook `SessionStart` le signale), appliquer les mêmes
-  règles à la main — phrases courtes, sans remplissage ni narration d'outils, termes techniques
-  exacts — sans tenter d'installer le plugin soi-même.
-- Ne pas installer le CLI/proxy `@caveman-ai/cli` (`caveman claude`, `caveman setup`) : il redirige
-  tout le trafic API vers un proxy local et double rtk sur les sorties de commandes.
+Garder : objectif en cours, décisions prises, chemins des fichiers modifiés, erreurs non résolues, prochaine étape.
+Jeter : sorties d'outils, contenus de fichiers relus, pistes abandonnées.
 
 # Branche de travail : `dev` — règle impérative
 

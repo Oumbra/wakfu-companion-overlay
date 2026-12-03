@@ -47,6 +47,16 @@
 //! de toute façon la même partout, et une icône *d'un autre monstre homonyme* dans les 69 cas
 //! ambigus, seulement quand le `breed` manque. Le repli ne traverse JAMAIS les deux fichiers : un
 //! monstre ne reçoit pas l'icône d'un sort de classe qui porterait le même nom, ni l'inverse.
+//!
+//! **Troisième référentiel, commun aux deux camps : `assets/effects.json`** ([`EffectIndex`],
+//! 2026-12-03). Le log nomme aussi entre parenthèses des dégâts qui ne sont pas des sorts : états
+//! (« Enflammé », « Fracture »), effets nommés d'un état ou d'un sort (« Technique Suprême du
+//! Lardoss », porté par l'état « Vigilance cochonne ») et passifs de classe (« Hémophilie »).
+//! Ils donnaient un « ? » ou une tuile sombre. [`resolve_spell`] s'y replie quand le référentiel
+//! du camp ne connaît pas le nom, ou le connaît sans image ; pour un allié, le passif de SA classe
+//! passe avant le repli sur le nom seul de `spells.json`. Ce fichier est généré (skill
+//! `wakfu-effects-sync`), jamais édité à la main ; les icônes d'états absentes de wakassets sont
+//! servies par `cdn/states/` de l'overlay.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -196,6 +206,13 @@ impl<K: Hash + Eq + Copy> SpellTable<K> {
     /// par covariance la table `SpellTable<&'static str>` à se lire comme `SpellTable<&'a str>`
     /// le temps de l'appel ; un index (sans durée de vie) laisse ensuite lire l'entrée dans la
     /// table statique, et rendre un `ResolvedSpell<'static>`.
+    /// Comme `entry_index`, sans le repli sur le nom seul : l'entrée de ce propriétaire, ou rien.
+    fn exact_index(&self, spell_name: &str, owner: K) -> Option<usize> {
+        self.by_name_and_owner
+            .get(&(normalize_wakfu_name(spell_name), owner))
+            .copied()
+    }
+
     fn entry_index(&self, spell_name: &str, owner: Option<K>) -> Option<usize> {
         let key = normalize_wakfu_name(spell_name);
         owner
@@ -264,13 +281,14 @@ impl MonsterSpellIndex {
     }
 }
 
-/// Construit les deux index embarqués maintenant plutôt qu'au premier sort affiché — à appeler au
-/// démarrage de l'overlay (voir la doc de module). Idempotent, sans effet si déjà fait. Renvoie le
-/// nombre d'entrées (classes, monstres) pour le journal de démarrage.
-pub fn preload_embedded() -> (usize, usize) {
+/// Construit les trois index embarqués (classes, monstres, effets) maintenant plutôt qu'au premier
+/// sort affiché — à appeler au démarrage de l'overlay (voir la doc de module). Idempotent, sans
+/// effet si déjà fait. Renvoie le nombre d'entrées (classes, monstres, effets) pour le journal.
+pub fn preload_embedded() -> (usize, usize, usize) {
     (
         SpellIndex::embedded().len(),
         MonsterSpellIndex::embedded().len(),
+        EffectIndex::embedded().len(),
     )
 }
 
@@ -305,16 +323,49 @@ pub fn resolve_spell(
     breed: Option<i64>,
     spell: &str,
 ) -> Option<ResolvedSpell<'static>> {
-    let (name, icon) = if is_ally {
-        let index = SpellIndex::embedded();
-        let idx = index.entry_index(spell, class_name)?;
-        let entry = &index.entries[idx];
-        (entry.name.as_str(), entry.icon.as_ref())
-    } else {
-        let entry = MonsterSpellIndex::embedded().find(spell, breed)?;
-        (entry.name.as_str(), entry.icon.as_ref())
+    let effects = EffectIndex::embedded();
+    let from_effect = |e: &'static EffectEntry| ResolvedSpell {
+        name: e.name.as_str(),
+        icon: Some(&e.icon),
     };
-    Some(ResolvedSpell { name, icon })
+    // Entrée du référentiel du camp : gagne si elle a une image ; sinon gardée pour la fin (tuile
+    // sombre) au cas où `effects.json` ne connaîtrait pas non plus le nom.
+    let camp: Option<ResolvedSpell<'static>> = if is_ally {
+        let index = SpellIndex::embedded();
+        // Le sort de la classe du lanceur d'abord, puis son passif homonyme, et seulement ensuite
+        // le repli sur le nom seul (sort d'une autre classe) : « Hémophilie » d'un Sram est son
+        // passif, pas l'état du même nom.
+        if let Some(idx) = class_name.and_then(|class| index.exact_index(spell, class)) {
+            let entry = &index.entries[idx];
+            if entry.icon.is_some() {
+                return Some(ResolvedSpell {
+                    name: entry.name.as_str(),
+                    icon: entry.icon.as_ref(),
+                });
+            }
+        }
+        if let Some(passive) = class_name.and_then(|class| effects.find_passive(spell, class)) {
+            return Some(from_effect(passive));
+        }
+        index.entry_index(spell, class_name).map(|idx| {
+            let entry = &index.entries[idx];
+            ResolvedSpell {
+                name: entry.name.as_str(),
+                icon: entry.icon.as_ref(),
+            }
+        })
+    } else {
+        MonsterSpellIndex::embedded()
+            .find(spell, breed)
+            .map(|entry| ResolvedSpell {
+                name: entry.name.as_str(),
+                icon: entry.icon.as_ref(),
+            })
+    };
+    match camp {
+        Some(resolved) if resolved.icon.is_some() => Some(resolved),
+        _ => effects.find(spell, None).map(from_effect).or(camp),
+    }
 }
 
 /// Chemin du référentiel qui répond pour ce camp — pour le message qui dit à l'utilisateur quel
@@ -362,7 +413,156 @@ pub const PICTURE_FOLDERS: &[(&str, IconKind)] = &[
     ("bossIllustrations", IconKind::BossIllustration),
     // L'image d'un faux donjon : son boss (`FAUX_DONJONS` de `tools/referentiel`, 2026-11-28).
     ("monsters", IconKind::Monster),
+    // États, effets nommés et passifs d'`assets/effects.json` (2026-12-03).
+    ("states", IconKind::State),
 ];
+
+/// Ce que `assets/effects.json` range sous un nom — voir [`EffectIndex`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EffectKind {
+    /// Effet nommé `[se] (Nom)` : le nom que le log écrit entre parenthèses pour un dégât porté
+    /// par un état ou un sort (« Technique Suprême du Lardoss », dégât de « Vigilance cochonne »).
+    Effect,
+    /// État (« Enflammé », « Fracture »), icône `states/<gfx>.png`.
+    State,
+    /// Passif de classe (« Hémophilie » chez le Sram), absent de `spells.json` qui ne garde que
+    /// les sorts actifs.
+    Passive,
+}
+
+/// Une entrée d'`assets/effects.json` — toujours avec une icône : le générateur écarte ce qui
+/// n'en a pas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectEntry {
+    /// Identifiant Ankama de l'effet, de l'état ou du sort passif — informatif.
+    pub id: i64,
+    /// Nom français, texte de l'infobulle.
+    pub name: String,
+    pub kind: EffectKind,
+    /// Classe d'un passif (clé interne, `"sram"`), `None` pour un état ou un effet.
+    pub class: Option<&'static str>,
+    pub icon: IconRef,
+}
+
+#[derive(Deserialize)]
+struct RawEffect {
+    id: i64,
+    fr: String,
+    kind: EffectKind,
+    #[serde(default, rename = "breedId")]
+    breed_id: Option<i64>,
+    picture: String,
+}
+
+/// Référentiel des états, effets nommés et passifs (`assets/effects.json`) — le repli de
+/// [`resolve_spell`] quand le référentiel du camp ne connaît pas un nom du log, ou le connaît sans
+/// image.
+///
+/// **Le fichier est généré, jamais édité à la main** : skill `wakfu-effects-sync` du dépôt des
+/// skills privés, qui lit les données du client hors jeu (`contents/bdata`, textes `i18n`) et les
+/// instantanés mémoire des sorts. Son **ordre est l'ordre de préférence** : pour un nom porté par
+/// plusieurs entrées, la première l'emporte. Le générateur écrit d'abord les effets nommés (c'est
+/// ce que le log nomme), l'icône la plus fréquente du nom en tête, puis les états, puis les passifs.
+/// Seule exception : un passif de la classe du lanceur passe avant tout (« Hémophilie » d'un Sram
+/// prend l'icône de son passif, comme en jeu, pas celle de l'état homonyme).
+#[derive(Debug, Default)]
+pub struct EffectIndex {
+    entries: Vec<EffectEntry>,
+    by_name: HashMap<String, usize>,
+    /// Passifs de classe portant ce nom, toutes classes (une poignée au plus) — voir `find_passive`.
+    passives_by_name: HashMap<String, Vec<usize>>,
+}
+
+const EFFECTS_JSON: &str = include_str!("../../../assets/effects.json");
+
+impl EffectIndex {
+    /// Index embarqué, construit une fois (voir [`preload_embedded`]). Panique si le JSON embarqué
+    /// est invalide : bug de build, détecté avant par `le_referentiel_des_effets_est_valide`.
+    pub fn embedded() -> &'static EffectIndex {
+        static INDEX: OnceLock<EffectIndex> = OnceLock::new();
+        INDEX.get_or_init(|| {
+            EffectIndex::from_json_str(EFFECTS_JSON)
+                .expect("assets/effects.json embarqué invalide — référentiel corrompu au build")
+        })
+    }
+
+    /// Construit l'index depuis le format d'`assets/effects.json` : tableau
+    /// `{ id, fr, kind: "effect"|"state"|"passive", breedId?, picture }`. Une image hors des
+    /// dossiers connus, ou un passif d'une classe inconnue, est ignoré avec un avertissement.
+    pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
+        let raw: Vec<RawEffect> = serde_json::from_str(json)?;
+        let mut index = EffectIndex::default();
+        for e in raw {
+            let Some(icon) = picture_icon(&e.picture) else {
+                tracing::warn!(effect = %e.fr, picture = %e.picture, "image d'effet hors des dossiers connus, entrée ignorée");
+                continue;
+            };
+            let class = match (e.kind, e.breed_id) {
+                // Passif commun à toutes les classes : même pseudo-classe que dans `spells.json`,
+                // jamais une classe de combattant, donc trouvé par le nom seul.
+                (EffectKind::Passive, Some(COMMON_BREED_ID)) => Some(COMMON_CLASS),
+                (EffectKind::Passive, Some(breed)) => match class_for_breed(breed) {
+                    Some(class) => Some(class),
+                    None => {
+                        tracing::warn!(effect = %e.fr, breed, "passif d'une classe inconnue, entrée ignorée");
+                        continue;
+                    }
+                },
+                _ => None,
+            };
+            let idx = index.entries.len();
+            let key = normalize_wakfu_name(&e.fr);
+            if class.is_some() {
+                index
+                    .passives_by_name
+                    .entry(key.clone())
+                    .or_default()
+                    .push(idx);
+            }
+            index.by_name.entry(key).or_insert(idx);
+            index.entries.push(EffectEntry {
+                id: e.id,
+                name: e.fr,
+                kind: e.kind,
+                class,
+                icon,
+            });
+        }
+        Ok(index)
+    }
+
+    /// Le passif `spell_name` de la classe `class` — `None` si la classe n'en a pas de ce nom.
+    pub fn find_passive(&self, spell_name: &str, class: &str) -> Option<&EffectEntry> {
+        self.passives_by_name
+            .get(&normalize_wakfu_name(spell_name))?
+            .iter()
+            .map(|&idx| &self.entries[idx])
+            .find(|e| e.class == Some(class))
+    }
+
+    /// Première entrée du fichier portant ce nom (voir la doc du type pour l'ordre), avec le
+    /// passif de `class` en priorité s'il existe.
+    pub fn find(&self, spell_name: &str, class: Option<&str>) -> Option<&EffectEntry> {
+        if let Some(entry) = class.and_then(|class| self.find_passive(spell_name, class)) {
+            return Some(entry);
+        }
+        self.entries
+            .get(*self.by_name.get(&normalize_wakfu_name(spell_name))?)
+    }
+
+    pub fn entries(&self) -> &[EffectEntry] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -611,6 +811,8 @@ mod tests {
 
     /// `resolve_cast` choisit le fichier d'après le camp : un allié ne trouve jamais un sort de
     /// monstre, un monstre jamais un sort de classe — même si le nom existe dans l'autre fichier.
+    /// Le seul repli commun est `effects.json` : « Hachure » chez un ennemi, c'est l'état Hachure
+    /// (`states/7514.png`), jamais l'icône du sort Ouginak.
     #[test]
     fn resolve_cast_ne_traverse_jamais_les_deux_referentiels() {
         let ally = fighter("Anonyme-Ouginak1", true, Some("ouginak"), Some(15));
@@ -618,13 +820,157 @@ mod tests {
 
         let hachure = resolve_cast(&ally, "Hachure").expect("sort de classe");
         assert_eq!(hachure.name, "Hachure");
-        assert_eq!(hachure.icon.unwrap().gfx_id, "6262");
-        assert!(resolve_cast(&enemy, "Hachure").is_none());
+        assert_eq!(hachure.icon.unwrap().image_path(), "spells/6262.png");
+        let etat = resolve_cast(&enemy, "Hachure").expect("état Hachure");
+        assert_eq!(etat.icon.unwrap().image_path(), "states/7514.png");
 
         let koko = resolve_cast(&enemy, "Coup d'Koko").expect("sort de monstre");
         assert_eq!(koko.name, "Coup d'Koko");
-        assert_eq!(koko.icon.unwrap().gfx_id, "3");
-        assert!(resolve_cast(&ally, "Coup d'Koko").is_none());
+        assert_eq!(koko.icon.unwrap().image_path(), "spells/3.png");
+        let etat = resolve_cast(&ally, "Coup d'Koko").expect("état Coup d'Koko");
+        assert_eq!(etat.icon.unwrap().kind, IconKind::State);
+    }
+
+    #[test]
+    fn un_nom_inconnu_partout_donne_none() {
+        assert!(resolve_spell(true, Some("iop"), None, "Rien de tel dans le jeu").is_none());
+        assert!(resolve_spell(false, None, Some(2714), "Rien de tel dans le jeu").is_none());
+    }
+
+    #[test]
+    fn le_referentiel_des_effets_est_valide() {
+        let index = EffectIndex::embedded();
+        assert!(index.len() >= 5000, "{} entrées seulement", index.len());
+        let raw: Vec<RawEffect> = serde_json::from_str(EFFECTS_JSON).unwrap();
+        assert_eq!(
+            raw.len(),
+            index.len(),
+            "une entrée a été écartée au chargement"
+        );
+        for e in &raw {
+            let icon = picture_icon(&e.picture).unwrap_or_else(|| {
+                panic!(
+                    "{} ({}) : image hors des dossiers connus : {}",
+                    e.fr, e.id, e.picture
+                )
+            });
+            assert_eq!(icon.image_path(), e.picture);
+            assert!(
+                matches!(icon.kind, IconKind::State | IconKind::Spell),
+                "{} : {}",
+                e.fr,
+                e.picture
+            );
+            assert_eq!(
+                e.kind == EffectKind::Passive,
+                e.breed_id.is_some(),
+                "{}",
+                e.fr
+            );
+        }
+        for kind in [EffectKind::Effect, EffectKind::State, EffectKind::Passive] {
+            assert!(
+                index.entries().iter().any(|e| e.kind == kind),
+                "{kind:?} absent"
+            );
+        }
+    }
+
+    /// Les icônes d'états absentes de wakassets sont servies par le CDN de l'overlay : chaque
+    /// `states/<gfx>.png` qui y est copié par le générateur doit être référencé, et réciproquement
+    /// le dossier ne doit pas se vider par accident.
+    #[test]
+    fn les_icones_d_etats_du_cdn_sont_presentes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cdn/states");
+        let files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("cdn/states")
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            files.len() >= 16,
+            "{} icônes seulement dans cdn/states",
+            files.len()
+        );
+        for file in &files {
+            let path = format!("states/{file}");
+            assert!(
+                EFFECTS_JSON.contains(&format!("\"picture\":\"{path}\"")),
+                "{path} copié sur le CDN mais jamais référencé par effects.json"
+            );
+            let bytes = std::fs::read(dir.join(file)).unwrap();
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{path} n'est pas un PNG"
+            );
+        }
+    }
+
+    /// Les tuiles sombres signalées le 2026-12-03 sur deux combats (Oumbra le Sram, Toudoux
+    /// Affaire, le Lardevil) : chaque nom du log résout l'icône que le jeu affiche.
+    #[test]
+    fn les_effets_du_log_ont_l_icone_du_jeu() {
+        for (is_ally, class, breed, name, expected) in [
+            (
+                true,
+                Some("sram"),
+                None,
+                "Rupture violente",
+                "states/5980.png",
+            ),
+            (true, Some("sram"), None, "Hémophilie", "spells/5123.png"),
+            (true, Some("iop"), None, "Contre-attaque", "states/5980.png"),
+            (true, Some("iop"), None, "Enflammé", "states/688.png"),
+            (true, Some("iop"), None, "Fracture", "states/5170.png"),
+            (
+                false,
+                None,
+                Some(2714),
+                "Vigilance cochonne",
+                "states/1813.png",
+            ),
+            (
+                false,
+                None,
+                Some(2714),
+                "Technique Suprême du Lardoss",
+                "states/1813.png",
+            ),
+        ] {
+            let resolved = resolve_spell(is_ally, class, breed, name)
+                .unwrap_or_else(|| panic!("{name} : introuvable"));
+            let icon = resolved
+                .icon
+                .unwrap_or_else(|| panic!("{name} : tuile sans icône"));
+            assert_eq!(icon.image_path(), expected, "{name}");
+        }
+    }
+
+    /// Le passif ne vaut que pour sa classe : « Hémophilie » chez un ennemi ou un allié d'une
+    /// autre classe, c'est l'état (`states/1016.png`).
+    #[test]
+    fn un_passif_ne_vaut_que_pour_sa_classe() {
+        for (is_ally, class) in [(true, Some("iop")), (false, None), (true, None)] {
+            let resolved = resolve_spell(is_ally, class, None, "Hémophilie").unwrap();
+            assert_eq!(resolved.icon.unwrap().image_path(), "states/1016.png");
+        }
+    }
+
+    /// L'ordre du fichier départage les homonymes ; un passif de la classe demandée passe devant.
+    #[test]
+    fn effect_index_respecte_l_ordre_du_fichier() {
+        let index = EffectIndex::from_json_str(
+            r#"[{"id":1,"fr":"A","kind":"effect","picture":"states/1.png"},
+                {"id":2,"fr":"a","kind":"state","picture":"states/2.png"},
+                {"id":3,"fr":"A","kind":"passive","breedId":4,"picture":"spells/3.png"},
+                {"id":4,"fr":"B","kind":"state","picture":"autre/4.png"},
+                {"id":5,"fr":"C","kind":"passive","breedId":999,"picture":"spells/5.png"}]"#,
+        )
+        .unwrap();
+        assert_eq!(index.len(), 3, "dossier inconnu et classe inconnue écartés");
+        assert_eq!(index.find("A", None).unwrap().id, 1);
+        assert_eq!(index.find("A", Some("iop")).unwrap().id, 1);
+        assert_eq!(index.find("A", Some("sram")).unwrap().id, 3);
+        assert!(index.find("B", None).is_none());
     }
 
     #[test]

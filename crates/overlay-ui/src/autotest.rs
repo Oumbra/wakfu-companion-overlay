@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 /// L'option de ligne de commande : `--autotest=<dossier>`.
 pub const FLAG: &str = "--autotest";
-/// Le scénario joué : `--autotest-scenario=historique` (défaut) ou `memoire`.
+/// Le scénario joué : `--autotest-scenario=historique` (défaut), `memoire` ou `sorts`.
 pub const SCENARIO_FLAG: &str = "--autotest-scenario";
 
 /// Délai entre deux étapes : le temps que les frames injectées soient peintes.
@@ -59,6 +59,7 @@ pub fn scenario(args: impl IntoIterator<Item = String>) -> Option<(Vec<Step>, &'
     match name.as_str() {
         "historique" => Some((history_scenario(), "recap")),
         "memoire" => Some((memory_scenario(), "echanges")),
+        "sorts" => Some((spells_scenario(), "combats")),
         _ => None,
     }
 }
@@ -574,6 +575,65 @@ pub fn memory_scenario() -> Vec<Step> {
         Step::ExpectClosed,
         settle,
         Step::Memory("fenêtre fermée, 2 s plus tard"),
+    ]
+}
+
+/// Le scénario des icônes de sorts : le combat le plus récent déplié en vue cumulée, puis les
+/// sorts du premier ennemi, du premier allié et du dernier ennemi — de quoi voir les tuiles d'états, d'effets et de
+/// passifs (`overlay_engine::EffectIndex`) avec leurs icônes téléchargées.
+pub fn spells_scenario() -> Vec<Step> {
+    let icons = Step::Pause(Duration::from_secs(3));
+    vec![
+        Step::WaitReady,
+        Step::Pause(Duration::from_secs(2)),
+        Step::Click {
+            x: 550.0,
+            y: 293.0,
+            label: "deuxième combat",
+        },
+        Step::Pause(Duration::from_secs(1)),
+        Step::Capture("sorts-1-combat"),
+        Step::Click {
+            x: 990.0,
+            y: 335.0,
+            label: "afficher",
+        },
+        Step::Click {
+            x: 936.0,
+            y: 335.0,
+            label: "dégâts",
+        },
+        icons.clone(),
+        Step::Capture("sorts-2-informations"),
+        Step::Click {
+            x: 680.0,
+            y: 392.0,
+            label: "premier ennemi",
+        },
+        icons.clone(),
+        Step::Capture("sorts-3-ennemi"),
+        Step::Click {
+            x: 200.0,
+            y: 392.0,
+            label: "premier allié",
+        },
+        icons.clone(),
+        Step::Capture("sorts-4-allie"),
+        // Le dernier ennemi de la liste (ici Lardevil) : ses sorts propres, ouverts sans
+        // refermer les autres pour qu'une seule capture les montre tous.
+        Step::Click {
+            x: 680.0,
+            y: 604.0,
+            label: "dernier ennemi",
+        },
+        icons,
+        Step::Capture("sorts-5-dernier-ennemi"),
+        Step::Click {
+            x: 1071.0,
+            y: 28.0,
+            label: "croix",
+        },
+        Step::ExpectClosed,
     ]
 }
 
