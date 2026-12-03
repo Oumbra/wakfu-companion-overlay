@@ -69,7 +69,8 @@ pub use session::{
 };
 pub use spells::{
     preload_embedded as preload_spell_indexes, referential_path, resolve_cast, resolve_spell,
-    MonsterSpellIndex, ResolvedSpell, SpellEntry, SpellIndex, SpellTable,
+    EffectEntry, EffectIndex, EffectKind, MonsterSpellIndex, ResolvedSpell, SpellEntry, SpellIndex,
+    SpellTable,
 };
 pub use watchlist::{
     watchlist_from_settings_json, WatchlistAlert, WatchlistAlertReason, WatchlistEntry,

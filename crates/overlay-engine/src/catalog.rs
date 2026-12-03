@@ -69,6 +69,11 @@ pub enum IconKind {
     /// Icône d'une quête ou d'un exploit (`wakassets/achievements/{n}.png`) — le numéro d'icône
     /// de `assets/quests.json` (`crate::quests`). Même circuit que les autres variantes.
     Achievement,
+    /// Icône d'un état (`wakassets/states/{n}.png`, sinon `cdn/states/` de l'overlay) — la
+    /// tuile d'un état, d'un effet nommé ou d'un passif que le log de combat nomme comme un sort
+    /// (« Enflammé », « Technique Suprême du Lardoss »), résolue par `crate::spells::EffectIndex`
+    /// depuis `assets/effects.json`. Même circuit que [`IconKind::Spell`].
+    State,
 }
 
 /// Référence suffisante pour construire le chemin de l'icône réelle — voir `image_path`. `gfx_id` est
@@ -93,6 +98,7 @@ impl IconRef {
             IconKind::MonsterFamily => "monstersfamily",
             IconKind::BossIllustration => "bossIllustrations",
             IconKind::Achievement => "achievements",
+            IconKind::State => "states",
         }
     }
 
