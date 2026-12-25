@@ -1,51 +1,5 @@
-<!--
-Documentation humaine. Les commentaires HTML sont retirés avant injection dans le contexte : 0 token.
-rtk — https://github.com/rtk-ai/rtk — proxy CLI qui condense les sorties de commandes.
-  Hook global PreToolUse `rtk hook claude` (réécrit la plupart des appels simples).
-  Session cloud : installé par le setup script de l'environnement (cache ~7 j) ;
-  repli si install.sh renvoie 403 : `cargo install --git https://github.com/rtk-ai/rtk --locked`.
-Caveman — https://github.com/JuliusBrussee/caveman — compresse la prose des réponses.
-  Install : `claude plugin marketplace add JuliusBrussee/caveman && claude plugin install caveman@caveman`
-  Niveau : `.caveman.json` (`defaultMode`) ; `CAVEMAN_DEFAULT_MODE` prime ; `/caveman lite|full|ultra|off`.
-  NE PAS installer `@caveman-ai/cli` (`caveman claude`, `caveman setup`) : proxy API local, double rtk.
-Kit complet (settings, LSP, règles ciblées) : voir README.md du kit.
--->
-
-# Langue
-
-Toutes les réponses, explications et descriptions d'étapes communiquées à l'utilisateur sont
-rédigées **en français**, même si le code, les dépendances ou la documentation technique sont en
-anglais.
- 
-# Shell : toujours via `rtk`
-
-- Commande filtrable → `rtk <cmd>` : git, grep/rg/ast-grep, find/ls/tree/wc, read, npm/npx/tsc/lint/prettier/playwright/pip, gh/curl/json/diff. Jamais la forme native, même dans un pipe ou après `cd ... &&`.
-- Sans filtre dédié : `rtk err|test|summary <cmd>`.
-- Sortie condensée = résultat complet. Tronquée → `rtk recall <hash>`. `rtk proxy` seulement si sortie vide, contradictoire ou illisible ; `rtk run` seulement si le filtre casse (le dire).
-- Enchaîner les commandes liées dans un seul appel.
-- Outils dédiés (`Read`, `Grep`, `Glob`, `Edit`, `LSP`) avant le shell quand ils suffisent.
-- `rtk` absent (`command -v rtk` échoue) → le signaler une fois, commandes natives ensuite, ne pas l'installer.
-
-# Style : Caveman
-
-- Le français prime : Caveman compresse le style, pas la langue.
-- Jamais compressés : code, commandes, chemins, erreurs exactes, commits, docs, fichiers persistants, avertissements de sécurité, confirmations d'actions irréversibles.
-- Plugin absent → mêmes règles à la main (phrases courtes, zéro remplissage, pas de narration d'outils), ne pas l'installer.
-
-# Économie de contexte
-
-- Localiser avant de lire : `LSP` (définition, références) ou `Grep`, puis `Read` avec `offset`/`limit`. Pas de lecture intégrale d'un gros fichier sans raison.
-- Ne pas relire un fichier déjà lu et non modifié depuis.
-- Modifier un fichier existant avec `Edit` ciblé, jamais `Write` complet.
-- Tests et builds ciblés (un fichier, un test, un module). Suite complète seulement sur demande ou avant commit.
-- Opérations verbeuses (logs, grosses suites de tests, doc web, exploration large) → sous-agent ; ne remonter que la conclusion.
-- Fin de tâche : 1 à 3 lignes (ce qui a changé, ce qu'il reste à vérifier). Pas de récapitulatif des étapes, pas de diff recopié.
-- Étape évidente et réversible : la faire, sans demander confirmation.
-
-# Compact instructions
-
-Garder : objectif en cours, décisions prises, chemins des fichiers modifiés, erreurs non résolues, prochaine étape.
-Jeter : sorties d'outils, contenus de fichiers relus, pistes abandonnées.
+<!-- Règles générales (langue des réponses, rtk, Caveman, économie de contexte, répartition des modèles) : fournies par
+https://github.com/Oumbra/claude-project-optimizer dans un CLAUDE.md parent ou global. Ne pas les recopier ici. -->
 
 # Branche de travail : `dev` — règle impérative
 
